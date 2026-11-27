@@ -304,7 +304,7 @@ cmd_wrap() {   # wrap QUEUE -- COMMAND...: run the session, then ask what to do 
 # (it shares mvd-Q's windows and has its own current window), so choosing an entry only moves that client; no pane is moved, the
 # windows liveness reads stay where they are, and ending the cockpit ends no session. Its status line is off in the nested client.
 cockpit() {
-  local sock menu right cmds sumcmd
+  local sock menu right cmds sumcmd fresh="" wid
   sock=$(tm display-message -p -t "=mvd-$Q:" '#{socket_path}' 2>/dev/null) || sock=""
   [[ $sock == /* ]] || die "cockpit: queue $Q has no running tmux session (megavibe dispatch start)"
   [ -n "$TMUX_BIN" ] || TMUX_BIN=$(type -P tmux)
@@ -313,6 +313,7 @@ cockpit() {
   printf -v menu 'env MEGAVIBE_HOME=%q MEGAVIBE_DISPATCH_QUEUE=%q bash %q menu' "$MH" "$Q" "$SELF"
   printf -v right 'env -u TMUX %q -S %q attach -t \\=mvdv-%s' "$TMUX_BIN" "$sock" "$Q"
   if ! tm has-session -t "=mvdc-$Q" 2>/dev/null; then
+    fresh=1
     tm new-session -d -s "mvdc-$Q" -n cockpit -x 200 -y 50 "$menu" || die "cockpit: could not open the cockpit session"
     tm set-option -t "=mvdc-$Q:" mouse on >/dev/null
     tm set-option -t "=mvdc-$Q:" status-left "mvd-$Q " >/dev/null
@@ -326,6 +327,8 @@ cockpit() {
   [[ $cmds == *" menu"* ]] || tm split-window -hb -l 25% -t "=mvdc-$Q:cockpit" "$menu" || die "cockpit: could not open the menu pane"
   [[ $cmds == *"attach -t"* ]] || tm split-window -h -l 75% -t "=mvdc-$Q:cockpit" "$right" || die "cockpit: could not open the view pane"
   tm select-pane -t "=mvdc-$Q:cockpit.{right}" >/dev/null
+  # a cockpit just built shows the dispatcher; an existing one keeps whatever window its view is on
+  if [ -n "$fresh" ]; then live_windows; wid=$(win_id dispatcher) && tm select-window -t "=mvdv-$Q:$wid" >/dev/null 2>&1 || true; fi
 }
 attach_cockpit() {
   [ -t 0 ] && [ -t 1 ] || return 0
@@ -379,30 +382,26 @@ cmd_summary() {
 # menu: the left pane. Each session is followed by its background tasks (agents, shells, monitors: Claude Code keeps one output
 # file per task in <tmp>/claude-<uid>/<project>/<session id>/tasks/); the newest few are listed, a dot marks one written to in the
 # last minute. Up/down or j/k move. Enter on a session shows its window on the right and moves focus there; Enter on a task opens
-# its output (less +F: Ctrl-C to scroll, F to follow again, q to close) in a popup. Every other tmux session of the server is listed
-# after the queue ("tmux NAME"): Enter switches the right pane's client to it. d jumps back to the dispatcher from anywhere.
+# its output (less +F: Ctrl-C to scroll, F to follow again, q to close) in a popup. Only this queue's sessions and their tasks are
+# listed, never other tmux sessions. d jumps back to the dispatcher from anywhere.
 TASKS_SHOWN=5
 task_dir() { local d; for d in ${CLAUDE_CODE_TMPDIR:+"$CLAUDE_CODE_TMPDIR"/claude-*/*/"$1"/tasks} /private/tmp/claude-*/*/"$1"/tasks /tmp/claude-*/*/"$1"/tasks; do [ -d "$d" ] && { printf '%s' "$d"; return 0; }; done; return 1; }
 mtime() { stat -L -c %Y "$1" 2>/dev/null || stat -L -f %m "$1" 2>/dev/null || echo 0; }   # GNU stat first, then BSD; -L: an agent's output is a link to its transcript
 # view_tty: the tty of the nested client in the cockpit's right pane (the one that shows a session on the right).
 view_tty() { tm list-panes -t "=mvdc-$Q:cockpit" -F '#{pane_tty}|#{pane_start_command}' 2>/dev/null | awk -F'|' '$2 ~ /attach -t/ { print $1; exit }'; }
-# menu_go: show the selected entry (kinds, keys, sel of cmd_menu, seen through bash's dynamic scope) in the right pane and move
-# focus there. A queue window switches that nested client back to the view session, a tmux session of the machine switches it to
-# that session. Only that client moves: the outer terminal stays on the cockpit.
+# menu_go: show the selected queue window (keys, sel of cmd_menu, seen through bash's dynamic scope) in the right pane and move
+# focus there. It switches the nested client back to the view session first, so it also undoes a client that something else
+# (another session's `tmux switch-client` with no -c) moved elsewhere. Only that client moves: the outer terminal stays on the cockpit.
 menu_go() {
   local vt wid
   vt=$(view_tty) || vt=""
-  if [ "${kinds[sel]}" = x ]; then
-    { [ -n "$vt" ] && tm switch-client -c "$vt" -t "=${keys[sel]}" >/dev/null 2>&1; } || return 0
-  else
-    wid=$(win_id "${keys[sel]}") || return 0
-    { [ -n "$vt" ] && tm switch-client -c "$vt" -t "=mvdv-$Q:$wid" >/dev/null 2>&1; } || tm select-window -t "=mvdv-$Q:$wid" >/dev/null 2>&1 || return 0
-  fi
+  wid=$(win_id "${keys[sel]}") || return 0
+  { [ -n "$vt" ] && tm switch-client -c "$vt" -t "=mvdv-$Q:$wid" >/dev/null 2>&1; } || tm select-window -t "=mvdv-$Q:$wid" >/dev/null 2>&1 || return 0
   tm select-pane -R -t "${TMUX_PANE:-}" >/dev/null 2>&1 || true
 }
 cmd_menu() {
   need_queue; need tmux
-  local sel=0 top=0 kinds=() keys=() files=() sts=() l2s=() hs=() k r w line key rest wid n sid td f cnt now age mark last i j gone=0 rc avail used order cin cw cth cid prev_in=" " now_in c0 c1 nxt xs
+  local sel=0 top=0 kinds=() keys=() files=() sts=() l2s=() hs=() k r w line key rest wid n sid td f cnt now age mark last i j gone=0 rc avail used order cin cw cth cid prev_in=" " now_in c0 c1 nxt
   trap 'printf "\033[?25h"' EXIT; printf '\033[?25l'
   while :; do
     live_windows; kinds=(); keys=(); files=(); sts=(); l2s=(); hs=(); now=$(date +%s); now_in=" "
@@ -429,13 +428,6 @@ cmd_menu() {
         done < <(ls -tL "$td"/*.output 2>/dev/null)
       done
     fi
-    # every other tmux session on this server (this queue's own sessions are the windows above)
-    xs=$(tm list-sessions -F '#{session_name}|#{session_windows}' 2>/dev/null) || xs=""
-    while IFS='|' read -r k cnt; do
-      [ -n "$k" ] || continue
-      case "$k" in "mvd-$Q"|"mvdc-$Q"|"mvdv-$Q") continue ;; esac
-      kinds+=(x); keys+=("$k"); files+=("$cnt"); sts+=(""); l2s+=(""); hs+=(1)
-    done <<< "$xs"
     # a session that just began waiting for you rings the terminal bell once (tmux flags the window, a phone gets a notice)
     for k in $now_in; do case "$prev_in" in *" $k "*) ;; *) printf '\a' ;; esac; done
     prev_in="$now_in"
@@ -463,8 +455,6 @@ cmd_menu() {
         if [ "$k" = dispatcher ]; then line="dispatcher"; else r=$(row "$k"); line="#$k $(col "$r" 2) $(col "$r" 3)"; fi
         line="${line:0:$((w > 4 ? w - 4 : 1))}"
         case "${sts[i]}" in input) c1='\033[1;33m';; working) c1='\033[32m';; thinking) c1='\033[36m';; idle) c1='\033[2m';; esac
-      elif [ "${kinds[i]}" = x ]; then
-        line="tmux $k (${files[i]}w)"; line="${line:0:$((w > 4 ? w - 4 : 1))}"
       else
         f=${files[i]}; age=$((now - $(mtime "$f"))); mark=○; [ "$age" -ge 60 ] || mark=●
         last=$(tail -c 300 "$f" 2>/dev/null | tr -d '\000-\037' | tail -c 40); case "$last" in *'"'*|'{'*) last="${age}s" ;; esac   # a JSONL transcript is not readable as a tail: show its age

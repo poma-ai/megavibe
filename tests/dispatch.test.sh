@@ -111,9 +111,10 @@ sleep 4
 check "cockpit: the dispatcher's agents and tasks are listed below it" 'tmux capture-pane -p -t =mvdc-proj:.{left} | grep -q "agent a1234567" && tmux capture-pane -p -t =mvdc-proj:.{left} | grep -q "task bzzzz"'
 rm -r "/tmp/claude-mvdtest-$$"
 tmux new-session -d -s other-x "sleep 300"; sleep 4
-check "cockpit: other tmux sessions of the server are listed in the left pane, this queue's own are not" 'tmux capture-pane -p -t =mvdc-proj:.{left} | grep -q "tmux other-x" && ! tmux capture-pane -p -t =mvdc-proj:.{left} | grep -q "tmux mvd"'
-tmux send-keys -t =mvdc-proj:.{left} G; for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do tmux send-keys -t =mvdc-proj:.{left} j; done; tmux send-keys -t =mvdc-proj:.{left} Enter; sleep 1
-check "cockpit: Enter on another session switches only the right pane's client to it" 'tmux list-clients -F "#{session_name}" | grep -qx other-x'
+check "cockpit: other tmux sessions are not listed, only this queue's" '! tmux capture-pane -p -t =mvdc-proj:.{left} | grep -q "other-x"'
+VT=$(tmux list-panes -t =mvdc-proj: -F '#{pane_tty}|#{pane_start_command}' | awk -F'|' '$2 ~ /attach -t/ { print $1; exit }')
+tmux switch-client -c "$VT" -t =other-x; sleep 1
+check "cockpit: the right pane's client can be moved off the queue (what another session's switch-client does)" 'tmux list-clients -F "#{session_name}" | grep -qx other-x'
 tmux send-keys -t =mvdc-proj:.{left} d; sleep 1
 check "cockpit: d brings the right pane back to the dispatcher window" '! tmux list-clients -F "#{session_name}" | grep -qx other-x && [ "$(tmux display-message -p -t =mvdv-proj: "#{window_name}")" = dispatcher ]'
 tmux kill-session -t =other-x 2>/dev/null
