@@ -55,7 +55,9 @@ command -v python3 &>/dev/null || exit 0
 RMTRASH=$(command -v rmtrash 2>/dev/null || true)
 [ -n "$RMTRASH" ] || exit 0
 # The recording front end (scripts/trash.sh) when setup.sh installed it: same flags,
-# plus a ledger line per trashed item for the trash-watch.sh review.
+# plus arrival classification: rules mark scratch safe/droppable; a queued worker
+# copies backups and classifies unsure metadata. Only unresolved items reach review.
+# No arrival action empties the Trash; status also closes manually removed entries.
 _TRASH_SH="${HOME:-}/.megavibe/scripts/trash.sh"
 if [ -x "$_TRASH_SH" ]; then
   RMTRASH=$(printf '%q' "$_TRASH_SH")
@@ -677,7 +679,7 @@ fi
 # run_in_background and description from the call.
 CTX="[megavibe rm-to-trash] rm ran as rmtrash — deleted paths are in the Trash (~/.Trash on the boot disk, the volume's .Trashes elsewhere)"
 # Recorded for review only when trash.sh did it (plain rmtrash keeps no ledger).
-[ -x "$_TRASH_SH" ] && CTX="$CTX and recorded for review (python3 ~/.megavibe/scripts/trash-review.py status)"
+[ -x "$_TRASH_SH" ] && CTX="$CTX and classified on arrival (python3 ~/.megavibe/scripts/trash-review.py status)"
 printf '%s' "$INPUT" | jq -c --arg cmd "$NEW_CMD" \
   --arg ctx "$CTX." \
   '{hookSpecificOutput: {hookEventName: "PreToolUse", updatedInput: (.tool_input + {command: $cmd}), additionalContext: $ctx}}'
