@@ -743,7 +743,8 @@ setup command. Explicit `update` and `setup.sh` keep their behavior.
 | `route` | Guarded; even preview writes usage caches |
 | `assistant`, `personal`, `trash-greenlight` | Guarded |
 | `update`, `update --check` | Exempt intentionally, including their existing writes |
-| `help`, `version` (and flags), `doctor`, `auth`, `sessions`, `phase`, `restart-all` | Exempt; informational/reporting |
+| `help`, `version` (and flags), `doctor`, `auth`, `sessions`, `restart-all` | Exempt; informational/reporting |
+| `phase` | Exempt; writes only `~/.megavibe/phase/<session id>` |
 | `remote`, `nondev`, `megawork` | Exempt; print-only notices |
 | `reviewers` without `set`, `memory` without `set`/`unset`, `worktree`/`worktree list` | Exempt; listings (invalid forms only print usage) |
 

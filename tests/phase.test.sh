@@ -45,8 +45,8 @@ command -v jq >/dev/null && {
 # init.sh registers the hook exactly once per event, and the generated commands do what the hook does
 if command -v jq >/dev/null; then
   PR="$T/proj"; mkdir -p "$PR" "$T/home"
-  env HOME="$T/home" MEGAVIBE_HOME="$T/home/.megavibe" bash "$REPO/init.sh" "$PR" >/dev/null 2>&1
-  env HOME="$T/home" MEGAVIBE_HOME="$T/home/.megavibe" bash "$REPO/init.sh" "$PR" >/dev/null 2>&1
+  env HOME="$T/home" MEGAVIBE_HOME="$T/home/.megavibe" CLAUDE_CONFIG_DIR="$T/home/.claude" MEGAVIBE_INIT_SKIP_HEAL=1 bash "$REPO/init.sh" "$PR" </dev/null >/dev/null 2>&1
+  env HOME="$T/home" MEGAVIBE_HOME="$T/home/.megavibe" CLAUDE_CONFIG_DIR="$T/home/.claude" MEGAVIBE_INIT_SKIP_HEAL=1 bash "$REPO/init.sh" "$PR" </dev/null >/dev/null 2>&1
   for ev in SessionStart SessionEnd; do
     n=$(jq --arg e "$ev" '[.hooks[$e][].hooks[].command | select(contains("phase-state.sh"))] | length' "$PR/.claude/settings.json" 2>/dev/null)
     check "init.sh (run twice) registers phase-state.sh exactly once under $ev" '[ "$n" = 1 ]'
