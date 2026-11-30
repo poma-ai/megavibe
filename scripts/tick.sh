@@ -60,12 +60,12 @@ CONF="${MEGAVIBE_TICK_CONF:-$MV/personal/tick.conf}"
 unset TICK_LINEAR_KEY_CMD
 # shellcheck disable=SC1090
 [ -f "$CONF" ] && [ ! -L "$CONF" ] && . "$CONF"
-NAME="default"; SINCE_ARG=""; MARK=1; RESET=0; REPOS=()
+NAME="default"; SINCE_ARG=""; MARK=1; DIAGNOSTIC=0; RESET=0; REPOS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --name) [ $# -ge 2 ] || { echo "tick: --name needs a value" >&2; exit 2; }; NAME="$2"; shift ;;
-    --since) [ $# -ge 2 ] || { echo "tick: --since needs a value" >&2; exit 2; }; SINCE_ARG="$2"; MARK=0; shift ;;   # a diagnostic window: it never moves the marks
-    --no-mark) MARK=0 ;;
+    --since) [ $# -ge 2 ] || { echo "tick: --since needs a value" >&2; exit 2; }; SINCE_ARG="$2"; MARK=0; DIAGNOSTIC=1; shift ;;   # a diagnostic window: it never moves the marks
+    --no-mark) MARK=0; DIAGNOSTIC=1 ;;
     --reset) RESET=1 ;;
     -h|--help) sed -n '2,/^set -/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
     --*) echo "tick: unknown option $1" >&2; exit 2 ;;
@@ -432,6 +432,28 @@ elif [ "${TICK_LINEAR:-0}" = 1 ]; then
       if [ -n "$lines" ]; then say "linear:"; OUT="${OUT}${lines}"; FULL="${FULL}${lines}"; else say "linear: nothing new"; fi
     fi
   fi
+fi
+
+# Evaluate after network checks, before final marks and output.
+# No ledger means no subprocess, output, or state change for existing users.
+QD="${MEGAVIBE_QUOTA_DIR:-$MV/personal/quota-resets}"
+# shellcheck disable=SC2088  # matching a literal, quoted ~
+case "$QD" in "~"|"~/"*) QD="$HOME${QD#"~"}" ;; esac   # match the helper's expanduser for a quoted ~
+if [ -e "$QD" ]; then
+  QR="$SELF_DIR/quota-resets.sh"; [ -f "$QR" ] || QR="$MV/scripts/quota-resets.sh"
+  qa=(due)
+  # Only explicit diagnostics preview: damaged tick state must not disable
+  # the separate reminder ledger's receipts or desktop delivery.
+  if [ "$DIAGNOSTIC" = 1 ]; then qa+=(--peek)
+  elif [ "${MEGAVIBE_QUOTA_NOTIFY:-0}" = 1 ]; then qa+=(--notify); fi
+  if ! q=$(MEGAVIBE_QUOTA_DIR="$QD" bash "$QR" "${qa[@]}" 2>/dev/null); then
+    INCOMPLETE=1; NEED=$((NEED + 1))
+    say "! quota-reset: reminder check failed; inspect the private ledger with quota-resets.sh list (no reset performed)"
+  fi
+  # Delivery precedes receipt writes; preserve notices even if saving a later
+  # receipt fails, since earlier receipts may already have been published.
+  # Stdout only: NAME.report (written for cut lines) is not owner-only like the ledger.
+  if [ -n "$q" ]; then NEED=$((NEED + 1)); OUT="${OUT}${q}"$'\n'; fi
 fi
 
 # --- mark, then report ------------------------------------------------------
