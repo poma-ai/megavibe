@@ -940,7 +940,7 @@ require_installed_launcher() {
   exit 1
 }
 
-# Exempt: update (unchanged on purpose), read-only help/version/doctor/auth/sessions/restart-all, print-only notices and pure listings.
+# Exempt: update (unchanged on purpose), read-only help/version/doctor/auth/sessions/restart-all, phase (writes only ~/.megavibe/phase), print-only notices and pure listings.
 case "${1:-}" in
   reviewers) [ "${2:-}" != set ] || require_installed_launcher ;;
   memory) case "${2:-}" in set|unset) require_installed_launcher ;; esac ;;

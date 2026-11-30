@@ -30,17 +30,17 @@ check "no id and no env rejected" '[ $rc -ne 0 ]'
 env CLAUDE_CODE_SESSION_ID=envsid-1 MEGAVIBE_HOME="$T" bash "$S" done
 check "id defaults to CLAUDE_CODE_SESSION_ID" '[ "$(cut -f2 "$T/phase/envsid-1")" = done ]'
 command -v jq >/dev/null && {
-  hook() { printf '%s' "$1" | env MEGAVIBE_HOME="$T" bash "$H"; }
+  hook() { OUT=$(printf '%s' "$1" | env MEGAVIBE_HOME="$T" bash "$H" 2>&1); RC=$?; }
   mkdir -p "$T/scripts" && cp "$S" "$T/scripts/phase.sh"
   ph done "$SID"; hook '{"hook_event_name":"SessionStart","source":"compact","session_id":"'$SID'"}'
-  check "SessionStart compact keeps the phase" '[ "$(cut -f2 "$F")" = done ]'
+  check "SessionStart compact keeps the phase, exits 0, prints nothing" '[ "$(cut -f2 "$F")" = done ] && [ "$RC" = 0 ] && [ -z "$OUT" ]'
   hook '{"hook_event_name":"SessionStart","source":"startup","session_id":"'$SID'"}'
-  check "SessionStart startup resets to chat" '[ "$(cut -f2 "$F")" = chat ]'
+  check "SessionStart startup resets to chat, exits 0, prints nothing" '[ "$(cut -f2 "$F")" = chat ] && [ "$RC" = 0 ] && [ -z "$OUT" ]'
   hook '{"hook_event_name":"SessionEnd","session_id":"'$SID'"}'
-  check "SessionEnd removes the file" '[ ! -e "$F" ]'
+  check "SessionEnd removes the file, exits 0, prints nothing" '[ ! -e "$F" ] && [ "$RC" = 0 ] && [ -z "$OUT" ]'
   ph chat a; ph chat ab; hook '{"hook_event_name":"SessionEnd","session_id":"a\u001fb"}'
   check "control char in the id is rejected, not canonicalised to another session's file" '[ -e "$T/phase/a" ] && [ -e "$T/phase/ab" ]'
-  hook '{"hook_event_name":"SessionEnd","session_id":"../../x"}'; check "hook ignores an invalid id" '[ $? -eq 0 ]'
+  hook '{"hook_event_name":"SessionEnd","session_id":"../../x"}'; check "hook ignores an invalid id (exit 0, silent)" '[ "$RC" = 0 ] && [ -z "$OUT" ]'
 }
 # init.sh registers the hook exactly once per event, and the generated commands do what the hook does
 if command -v jq >/dev/null; then
@@ -53,16 +53,18 @@ if command -v jq >/dev/null; then
   done
   # the commands Claude Code would run for a given event and source/reason: selected by matcher, then executed
   cmds() { jq -r --arg ev "$1" --arg v "$2" '.hooks[$ev][] | select((.matcher // "") as $m | $m == "" or $m == "*" or ($v | test("^(" + $m + ")$"))) | .hooks[].command | select(contains("phase-state.sh"))' "$PR/.claude/settings.json" 2>/dev/null; }
-  fire() { local c; while IFS= read -r c; do [ -n "$c" ] && printf '%s' "$2" | env MEGAVIBE_HOME="$T" bash -c "$c"; done <<< "$1"; }
+  # FN = commands run, FRC = first non-zero exit status, FOUT = all output
+  fire() { local c o; FN=0; FRC=0; FOUT=""; while IFS= read -r c; do [ -n "$c" ] || continue; FN=$((FN + 1)); o=$(printf '%s' "$2" | env MEGAVIBE_HOME="$T" bash -c "$c" 2>&1) || { [ "$FRC" != 0 ] || FRC=$?; }; FOUT="$FOUT$o"; done <<< "$1"; }
+  QUIET='[ "$FN" -ge 1 ] && [ "$FRC" = 0 ] && [ -z "$FOUT" ]'
   for src in startup resume clear; do
     ph build "$SID"; fire "$(cmds SessionStart $src)" '{"hook_event_name":"SessionStart","source":"'$src'","session_id":"'$SID'"}'
-    check "SessionStart $src: the installed command resets to chat" '[ "$(cut -f2 "$F" 2>/dev/null)" = chat ]'
+    check "SessionStart $src: the installed command resets to chat, exits 0, prints nothing" '[ "$(cut -f2 "$F" 2>/dev/null)" = chat ] && eval "$QUIET"'
   done
   ph review "$SID"; fire "$(cmds SessionStart compact)" '{"hook_event_name":"SessionStart","source":"compact","session_id":"'$SID'"}'
-  check "SessionStart compact: the installed command keeps the phase" '[ "$(cut -f2 "$F" 2>/dev/null)" = review ]'
+  check "SessionStart compact: the installed command keeps the phase, exits 0, prints nothing" '[ "$(cut -f2 "$F" 2>/dev/null)" = review ] && eval "$QUIET"'
   for why in clear logout prompt_input_exit other; do
     ph build "$SID"; fire "$(cmds SessionEnd $why)" '{"hook_event_name":"SessionEnd","reason":"'$why'","session_id":"'$SID'"}'
-    check "SessionEnd $why: the installed command removes the phase file" '[ ! -e "$F" ]'
+    check "SessionEnd $why: the installed command removes the phase file, exits 0, prints nothing" '[ ! -e "$F" ] && eval "$QUIET"'
   done
 fi
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"; [ "$FAIL" = 0 ]
