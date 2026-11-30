@@ -10,7 +10,7 @@ argument-hint: "<feature description | github issue link or #n>"
 
 Turn a feature description into a scoped brief, a cost estimate, and a routing decision the user makes. Nothing is built here.
 
-Phase marker (best effort, ignore a failure): run `bash ~/.megavibe/scripts/phase.sh spec` first and `bash ~/.megavibe/scripts/phase.sh chat` when this skill ends.
+Phase marker (best effort, ignore a failure): run `megavibe phase spec` first and `megavibe phase chat` when this skill ends.
 
 ## The input — prose, or a ticket
 

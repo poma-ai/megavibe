@@ -68,4 +68,16 @@ if command -v jq >/dev/null; then
     check "SessionEnd $why: the installed command removes the phase file, exits 0, prints nothing" '[ ! -e "$F" ] && eval "$QUIET"'
   done
 fi
+# a symlinked phase directory must not redirect writes or deletions onto the link target
+mkdir -p "$T/lt" "$T/ln"; echo keep > "$T/lt/$SID"; chmod 755 "$T/lt"; ln -s "$T/lt" "$T/ln/phase"
+env -u CLAUDE_CODE_SESSION_ID MEGAVIBE_HOME="$T/ln" bash "$S" build "$SID" >/dev/null 2>&1; rc=$?
+check "phase.sh refuses a symlinked phase directory: exit 1, target file and mode untouched" '[ $rc = 1 ] && [ "$(cat "$T/lt/$SID")" = keep ] && [ "$(mode "$T/lt")" = 755 ]'
+command -v jq >/dev/null && {
+  printf '%s' '{"hook_event_name":"SessionEnd","session_id":"'$SID'"}' | env MEGAVIBE_HOME="$T/ln" bash "$H" > "$T/hook.out" 2>&1; rc=$?
+  check "SessionEnd hook skips a symlinked phase directory: target file kept, exit 0, silent" '[ $rc = 0 ] && [ -f "$T/lt/$SID" ] && [ ! -s "$T/hook.out" ]'
+}
+# the launcher form the skills and protocol use must work with the runtime only at $MEGAVIBE_HOME
+mkdir -p "$T/reloc/scripts" "$T/nohome"; cp "$S" "$T/reloc/scripts/phase.sh"
+env -u CLAUDE_CODE_SESSION_ID HOME="$T/nohome" MEGAVIBE_HOME="$T/reloc" bash "$REPO/megavibe" phase build "$SID" >/dev/null 2>&1; rc=$?
+check "megavibe phase works with the runtime only at MEGAVIBE_HOME (no ~/.megavibe)" '[ $rc = 0 ] && [ "$(cut -f2 "$T/reloc/phase/$SID")" = build ]'
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"; [ "$FAIL" = 0 ]

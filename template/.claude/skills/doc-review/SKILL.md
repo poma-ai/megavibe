@@ -1,7 +1,7 @@
 ---
 name: doc-review
 description: Independent multi-reviewer review of the project's MD doc set for drift, contradictions, dead pointers, and bloat. Sends CLAUDE.md + every README*.md to the allocated ship readers per the delegation skill in parallel; synthesizes findings into a single report.
-allowed-tools: Read, Write, Agent, Bash(bash ~/.megavibe/scripts/phase.sh *), Bash(ls CLAUDE.md README*.md *), Bash(find docs -maxdepth 2 -name *), Bash(bash ~/.megavibe/scripts/amass.sh *), Bash(bash ~/.megavibe/scripts/usage-route.sh *), Bash(bash ~/.megavibe/scripts/reviewers.sh *), Bash(bash ~/.megavibe/scripts/codex-progress.sh *), Bash(bash ~/.megavibe/scripts/codex-review.sh *), Bash(bash ~/.megavibe/scripts/gemini-review.sh *)
+allowed-tools: Read, Write, Agent, Bash(megavibe phase *), Bash(ls CLAUDE.md README*.md *), Bash(find docs -maxdepth 2 -name *), Bash(bash ~/.megavibe/scripts/amass.sh *), Bash(bash ~/.megavibe/scripts/usage-route.sh *), Bash(bash ~/.megavibe/scripts/reviewers.sh *), Bash(bash ~/.megavibe/scripts/codex-progress.sh *), Bash(bash ~/.megavibe/scripts/codex-review.sh *), Bash(bash ~/.megavibe/scripts/gemini-review.sh *)
 ---
 
 # Doc-review (periodic doc hygiene)
@@ -14,7 +14,7 @@ After significant docs or code edits that change the documentation surface — `
 
 ## Steps
 
-0. Phase marker (best effort, ignore a failure): `bash ~/.megavibe/scripts/phase.sh review` now, `bash ~/.megavibe/scripts/phase.sh chat` after the synthesis.
+0. Phase marker (best effort, ignore a failure): `megavibe phase review` now, `megavibe phase chat` after the synthesis.
 
 1. **Gather the MD set.** From the project root:
    ```sh

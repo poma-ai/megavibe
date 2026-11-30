@@ -10,6 +10,6 @@ case "$HEV" in
   SessionStart) [ "$SRC" != compact ] || exit 0
     P="${MEGAVIBE_HOME:-$HOME/.megavibe}/scripts/phase.sh"
     [ -f "$P" ] && bash "$P" chat "$SID" >/dev/null 2>&1 ;;
-  SessionEnd) rm -f "${MEGAVIBE_HOME:-$HOME/.megavibe}/phase/$SID" 2>/dev/null ;;
+  SessionEnd) D="${MEGAVIBE_HOME:-$HOME/.megavibe}/phase"; [ -L "$D" ] || rm -f "$D/$SID" 2>/dev/null ;;
 esac
 exit 0

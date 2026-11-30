@@ -11,6 +11,7 @@ case "$PHASE" in chat|research|spec|build|review|done) ;; *) echo "megavibe phas
 [[ $SID =~ ^[0-9A-Za-z-]{1,64}$ ]] || { echo "megavibe phase: session id missing or invalid (set CLAUDE_CODE_SESSION_ID or pass it)" >&2; exit 2; }
 DIR="${MEGAVIBE_HOME:-$HOME/.megavibe}/phase"
 umask 077
+[ ! -L "$DIR" ] || { echo "megavibe phase: $DIR is a symlink, refusing" >&2; exit 1; }
 mkdir -p "$DIR" && chmod 700 "$DIR"
 [ ! -L "$DIR/$SID" ] || rm -f "$DIR/$SID"
 TMP=$(mktemp "$DIR/.$SID.XXXXXX") || exit 1
