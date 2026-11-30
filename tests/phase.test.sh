@@ -51,9 +51,18 @@ if command -v jq >/dev/null; then
     n=$(jq --arg e "$ev" '[.hooks[$e][].hooks[].command | select(contains("phase-state.sh"))] | length' "$PR/.claude/settings.json" 2>/dev/null)
     check "init.sh (run twice) registers phase-state.sh exactly once under $ev" '[ "$n" = 1 ]'
   done
-  CMD=$(jq -r '[.hooks.SessionEnd[].hooks[].command | select(contains("phase-state.sh"))][0]' "$PR/.claude/settings.json" 2>/dev/null)
-  ph chat "$SID"
-  printf '%s' '{"hook_event_name":"SessionEnd","session_id":"'$SID'"}' | env MEGAVIBE_HOME="$T" bash -c "$CMD"
-  check "the generated SessionEnd command removes the phase file" '[ ! -e "$F" ]'
+  # the commands Claude Code would run for a given event and source/reason: selected by matcher, then executed
+  cmds() { jq -r --arg ev "$1" --arg v "$2" '.hooks[$ev][] | select((.matcher // "") as $m | $m == "" or $m == "*" or ($v | test("^(" + $m + ")$"))) | .hooks[].command | select(contains("phase-state.sh"))' "$PR/.claude/settings.json" 2>/dev/null; }
+  fire() { local c; while IFS= read -r c; do [ -n "$c" ] && printf '%s' "$2" | env MEGAVIBE_HOME="$T" bash -c "$c"; done <<< "$1"; }
+  for src in startup resume clear; do
+    ph build "$SID"; fire "$(cmds SessionStart $src)" '{"hook_event_name":"SessionStart","source":"'$src'","session_id":"'$SID'"}'
+    check "SessionStart $src: the installed command resets to chat" '[ "$(cut -f2 "$F" 2>/dev/null)" = chat ]'
+  done
+  ph review "$SID"; fire "$(cmds SessionStart compact)" '{"hook_event_name":"SessionStart","source":"compact","session_id":"'$SID'"}'
+  check "SessionStart compact: the installed command keeps the phase" '[ "$(cut -f2 "$F" 2>/dev/null)" = review ]'
+  for why in clear logout prompt_input_exit other; do
+    ph build "$SID"; fire "$(cmds SessionEnd $why)" '{"hook_event_name":"SessionEnd","reason":"'$why'","session_id":"'$SID'"}'
+    check "SessionEnd $why: the installed command removes the phase file" '[ ! -e "$F" ]'
+  done
 fi
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"; [ "$FAIL" = 0 ]
