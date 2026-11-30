@@ -51,7 +51,7 @@ jq -j '.statusLine.command' "$SETTINGS" > "$T/status-after"
 jq -j '.hooks.UserPromptSubmit[0].hooks[0].command' "$SETTINGS" > "$T/custom-after"
 check 'preserved absolute statusLine is byte-identical after re-init' 'cmp -s "$T/status-before" "$T/status-after"'
 check 'preserved custom hook command is byte-identical after re-init' 'cmp -s "$T/custom-before" "$T/custom-after"'
-jq -S '.hooks.SessionStart |= map(select(any(.hooks[]; .command | contains("restart-pickup.sh")) | not))' "$SETTINGS" > "$T/after"
+jq -S '.hooks.SessionStart |= map(select(any(.hooks[]; .command | contains("restart-pickup.sh")) | not)) | (.hooks.SessionStart, .hooks.SessionEnd) |= (map(.hooks |= map(select(.command | contains("phase-state.sh") | not))) | map(select(.hooks | length > 0)))' "$SETTINGS" > "$T/after"
 check 'upgrade changes only the new resume registration' 'cmp -s "$T/before" "$T/after"'
 cp "$SETTINGS" "$T/once"
 bash "$MEGAVIBE_HOME/init.sh" "$PROJECT" > "$T/repeat-init.log" 2>&1

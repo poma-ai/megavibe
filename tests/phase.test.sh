@@ -1,0 +1,45 @@
+#!/bin/bash
+# /bin/bash tests/phase.test.sh
+# scripts/phase.sh and template/.claude/hooks/phase-state.sh: the phase file megavibe-observer reads.
+set -u
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+S="$REPO/scripts/phase.sh"; H="$REPO/template/.claude/hooks/phase-state.sh"
+T=$(mktemp -d "${TMPDIR:-/tmp}/phase-test.XXXXXX") || exit 2
+trap 'rm -rf "$T"' EXIT
+PASS=0; FAIL=0
+check() { if eval "$2"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); printf 'FAIL: %s\n' "$1"; fi; }
+ph() { env -u CLAUDE_CODE_SESSION_ID MEGAVIBE_HOME="$T" bash "$S" "$@" 2>/dev/null; }
+SID=11111111-2222-3333-4444-555555555555; F="$T/phase/$SID"
+mode() { stat -f %Lp "$1" 2>/dev/null || stat -c %a "$1"; }
+
+ph build "$SID"
+check "valid phase writes <epoch>TAB<phase>" '[[ $(cat "$F") =~ ^[0-9]+$'"'\t'"'build$ ]]'
+check "file 600, dir 700" '[ "$(mode "$F")" = 600 ] && [ "$(mode "$T/phase")" = 700 ]'
+ph review "$SID"
+check "overwrite replaces the phase, one line, no temp left" '[ "$(cut -f2 "$F")" = review ] && [ "$(wc -l < "$F" | tr -d " ")" = 1 ] && [ "$(ls -A "$T/phase" | wc -l | tr -d " ")" = 1 ]'
+for p in chat research spec build review done; do ph "$p" "$SID"; check "phase $p accepted" '[ "$(cut -f2 "$F")" = '"$p"' ]'; done
+ph spec "$SID"
+ph bogus "$SID"; rc=$?
+check "invalid phase exits non-zero and keeps the file" '[ $rc -ne 0 ] && [ "$(cut -f2 "$F")" = spec ]'
+ph build '../x'; rc=$?
+check "invalid id (path) exits non-zero, writes nothing" '[ $rc -ne 0 ] && [ ! -e "$T/x" ] && [ ! -e "$T/phase/../x" ]'
+ph build "$(printf 'a%.0s' $(seq 65))"; rc=$?
+check "id over 64 chars rejected" '[ $rc -ne 0 ]'
+ph build; rc=$?
+check "no id and no env rejected" '[ $rc -ne 0 ]'
+env CLAUDE_CODE_SESSION_ID=envsid-1 MEGAVIBE_HOME="$T" bash "$S" done
+check "id defaults to CLAUDE_CODE_SESSION_ID" '[ "$(cut -f2 "$T/phase/envsid-1")" = done ]'
+command -v jq >/dev/null && {
+  hook() { printf '%s' "$1" | env MEGAVIBE_HOME="$T" bash "$H"; }
+  mkdir -p "$T/scripts" && cp "$S" "$T/scripts/phase.sh"
+  ph done "$SID"; hook '{"hook_event_name":"SessionStart","source":"compact","session_id":"'$SID'"}'
+  check "SessionStart compact keeps the phase" '[ "$(cut -f2 "$F")" = done ]'
+  hook '{"hook_event_name":"SessionStart","source":"startup","session_id":"'$SID'"}'
+  check "SessionStart startup resets to chat" '[ "$(cut -f2 "$F")" = chat ]'
+  hook '{"hook_event_name":"SessionEnd","session_id":"'$SID'"}'
+  check "SessionEnd removes the file" '[ ! -e "$F" ]'
+  ph chat a; ph chat ab; hook '{"hook_event_name":"SessionEnd","session_id":"a\u001fb"}'
+  check "control char in the id is rejected, not canonicalised to another session's file" '[ -e "$T/phase/a" ] && [ -e "$T/phase/ab" ]'
+  hook '{"hook_event_name":"SessionEnd","session_id":"../../x"}'; check "hook ignores an invalid id" '[ $? -eq 0 ]'
+}
+printf '%s passed, %s failed\n' "$PASS" "$FAIL"; [ "$FAIL" = 0 ]
