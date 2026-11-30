@@ -1134,10 +1134,11 @@ def recorded_time(row):
         return float("inf")
 
 
-def cmd_nudge(peek=False):
+def cmd_nudge(peek=False, stop=False):
+    receipt = NUDGE + ".stop" if stop else NUDGE
     # Take the snapshot and record the stamp under one lock so simultaneous hooks
     # cannot emit the same state or overwrite a newer snapshot with an older one.
-    with open(NUDGE + ".lock", "a") as lock:
+    with open(receipt + ".lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         live = [r for r in pending() if r["in_trash"]]
         n, mb = totals(live)
@@ -1151,17 +1152,17 @@ def cmd_nudge(peek=False):
         # The ledger is appended in recording order, even when items share a timestamp.
         state = hashlib.sha256(json.dumps([mb, live[-1]["id"]]).encode()).hexdigest()
         try:
-            with open(NUDGE, encoding="utf-8") as f:
+            with open(receipt, encoding="utf-8") as f:
                 previous = json.load(f)
         except (OSError, ValueError):
             previous = None
         if state == previous:
             return
         if not peek:
-            tmp = NUDGE + ".tmp"
+            tmp = receipt + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(state, f)
-            os.replace(tmp, NUDGE)
+            os.replace(tmp, receipt)
     print(f"{n} unreviewed item(s) in the Trash, {mb} MB.")
 
 
@@ -1399,7 +1400,7 @@ def main(a):
         cmd_droppable("--json" in a)
     elif c == "nudge":
         if os.path.isfile(LEDGER):
-            cmd_nudge("--peek" in a)
+            cmd_nudge("--peek" in a, "--stop" in a)
     elif c == "group" and len(a) == 2:
         cmd_group(a[1])
     elif c == "apply" and len(a) == 2:

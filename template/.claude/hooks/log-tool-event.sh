@@ -547,7 +547,7 @@ fi
 # scan on a transition; see its header). It runs under a kernel lock on
 # .disk-lock.<sid> (perl flock held by a perl supervisor for the helper's
 # whole run, non-blocking: a second caller skips at once; a crashed owner's
-# lock is released by the kernel, so there is no reclaim code) and a 25 s
+# lock is released by the kernel, so there is no reclaim code) and a 55 s
 # deadline (the supervisor kills the helper's process group; the helper bounds
 # its probe at 10 s and its scan at 8 s). Its stdout is the message; it is written to a file,
 # not a pipe, so a stalled grandchild cannot hold the wait open. Inside the
@@ -569,7 +569,7 @@ if [ "$DISK_CHECK_NOW" -eq 1 ] && [ "$IN_COOLDOWN" -eq 0 ]; then
       # a stalled df behind.
       my $reap = sub { kill "TERM", -$pid; select(undef, undef, undef, 0.3); kill "KILL", -$pid };
       $SIG{ALRM} = sub { $reap->(); exit 75 };
-      alarm 25; waitpid($pid, 0); my $rc = $? >> 8; $reap->(); exit $rc' \
+      alarm 55; waitpid($pid, 0); my $rc = $? >> 8; $reap->(); exit $rc' \
       "$DISK_LOCK_FILE" bash "$DISK_HELPER" > "$DISK_OUT_FILE" 2>/dev/null || true
   DISK_MSG=$(cat "$DISK_OUT_FILE" 2>/dev/null); rm -f "$DISK_OUT_FILE" 2>/dev/null || true
 fi

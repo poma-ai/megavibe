@@ -6,6 +6,7 @@ RC=$REPO/scripts/review-copy.sh
 T=$(mktemp -d "${TMPDIR:-/tmp}/review-copy-test.XXXXXX"); T=$(cd "$T" && pwd -P)
 trap 'chmod -R u+rwX "$T" 2>/dev/null; rm -rf "$T"' EXIT
 export HOME=$T/home GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null TMPDIR=$T/tmp
+export MEGAVIBE_HOME="$HOME/.megavibe"
 export GIT_AUTHOR_NAME=t GIT_COMMITTER_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_EMAIL=t@example.com
 mkdir -p "$HOME" "$TMPDIR"
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
@@ -151,5 +152,19 @@ mkdir "$TMPDIR/mv-review-copy.m2"; echo nonsense > "$TMPDIR/mv-review-copy.m2/.m
 bash "$RC" remove "$TMPDIR/mv-review-copy.m2" 2>/dev/null; check "remove refuses a marker without the magic line" '[ -d "$TMPDIR/mv-review-copy.m2" ]'
 rm -rf "$TMPDIR/mv-review-copy.m2"
 check "no work directories are left behind" '[ "$(ls -d "$TMPDIR"/mv-review-work.* 2>/dev/null | wc -l | tr -d " ")" = 0 ]'
+# A torn registry append must preserve earlier identity-checked copies and report incompleteness.
+C=$(env -u TMPDIR bash "$RC" make --repo "$P")
+printf '{"path":' >> "$MEGAVIBE_HOME/storage.jsonl"
+python3 "$REPO/scripts/project-storage.py" paths >"$T/paths" 2>"$T/registry-error"; registry_rc=$?
+check "partial registry emits valid paths with incomplete status" '[ "$registry_rc" = 2 ] && grep -qF "$C" "$T/paths" && grep -q "incomplete" "$T/registry-error"'
+env -u TMPDIR bash "$RC" list >"$T/list" 2>"$T/list-error"; list_rc=$?
+check "list preserves copies and surfaces a partial registry" '[ "$list_rc" = 2 ] && grep -qF "$C" "$T/list" && grep -q "incomplete" "$T/list-error"'
+env -u TMPDIR bash "$RC" remove "$C" 2>"$T/remove-error"; remove_rc=$?
+check "remove accepts a validated copy despite another torn record" '[ "$remove_rc" = 0 ] && [ ! -e "$C" ] && grep -q "incomplete" "$T/remove-error"'
+# Subsequent registrations must not concatenate their JSON onto the torn tail.
+C=$(env -u TMPDIR bash "$RC" make --repo "$P")
+python3 "$REPO/scripts/project-storage.py" paths >"$T/paths" 2>"$T/registry-error"
+check "registration after a torn tail stays discoverable" 'grep -qF "$C" "$T/paths"'
+env -u TMPDIR bash "$RC" remove "$C" 2>/dev/null
 cd "$T"
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"; [ "$FAIL" = 0 ]

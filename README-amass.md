@@ -47,9 +47,9 @@ Use `--provider codex` when Claude is hot and Codex has headroom (or let `auto` 
 the provider on each command to force one:
 
 ```bash
-scripts/amass.sh run --provider codex --out /tmp/amass-codex-new src/parser.sh
-scripts/amass.sh dedupe --provider codex --out /tmp/amass-codex-new
-scripts/amass.sh summary --out /tmp/amass-codex-new
+scripts/amass.sh run --provider codex --out ../amass-codex-new src/parser.sh
+scripts/amass.sh dedupe --provider codex --out ../amass-codex-new
+scripts/amass.sh summary --out ../amass-codex-new
 ```
 
 Codex defaults to `gpt-5.6-luna`; `--model gpt-6-luna` also works on the tested
@@ -91,16 +91,16 @@ remain in the run directory for inspection.
 
 ## Command reference
 
-`scripts/amass.sh run --out DIR [--provider auto|mix|claude|codex] [--split N:M] [--change TEXT | --task-file F] [--model MODEL | --claude-model M --codex-model M] [--lens name=text]... [--lenses-file F] [--no-lens] [--copies 3] [--whole N] [--parallel 12] [--timeout 280] [--max-input-kb 150] [--dry-run] FILE... [--context FILE...]...`, then `amass.sh dedupe --out DIR` and `amass.sh summary --out DIR`. For `run`, --out DIR must not exist (it is claimed atomically); a wrapper that pre-creates it fails with exit 2 and an explanation. A dry run uses scratch space and does not claim the requested output directory. Each `run` and `dedupe` appends a line to `~/.megavibe/amass-usage.jsonl` (`AMASS_LEDGER` overrides).
+`scripts/amass.sh run --out DIR [--provider auto|mix|claude|codex] [--split N:M] [--change TEXT | --task-file F] [--model MODEL | --claude-model M --codex-model M] [--lens name=text]... [--lenses-file F] [--no-lens] [--copies 3] [--whole N] [--parallel 12] [--timeout 280] [--max-input-kb 150] [--dry-run] FILE... [--context FILE...]...`, then `amass.sh dedupe --out DIR` and `amass.sh summary --out DIR`. For `run`, omitting `--out` selects registered storage on the repository volume (or `MEGAVIBE_PROJECT_VOLUME`). An explicit output must be on that volume and pass disk admission. --out DIR must not exist (it is claimed atomically); a wrapper that pre-creates it fails with exit 2 and an explanation. A dry run uses scratch space and does not claim the requested output directory. Each `run` and `dedupe` appends a line to `~/.megavibe/amass-usage.jsonl` (`AMASS_LEDGER` overrides).
 
 `--context` accepts one or more files until the next option and can be repeated. Put reviewed files before the first context group, or after `--`. Quote paths containing spaces or newlines, and prefix option-like filenames with `./` (for example, `--context ./-n`). Context files follow all reviewed files in `===== CONTEXT path =====` blocks. The task tells workers that these are callers, callees or tests of the changed functions, not files under review; findings must concern the reviewed files. This instruction also applies with `--task-file`. Context shares the input-size cap and the checks for readable regular files and NUL bytes. A file supplied in both roles appears in both blocks and counts toward the cap twice.
 
 For example:
 
 ```bash
-scripts/amass.sh run --out /tmp/amass-new --change 'Handle empty input' \
+scripts/amass.sh run --out ../amass-new --change 'Handle empty input' \
   src/parser.sh --context src/caller.sh tests/parser.test.sh --context src/helper.sh
-scripts/amass.sh dedupe --out /tmp/amass-new
+scripts/amass.sh dedupe --out ../amass-new
 ```
 
 `clusters.md`, `dedupe` and `summary` show lines such as `C3 | P1 | n=7 | defect text | members: ...`, sorted by member count descending, then by id in C-locale lexical order (`C10` before `C2`). Model ids and member references stay unchanged; clusters with zero or missing members remain with `n=0`, and omitted findings are retained in the counted `CUNK` fallback cluster. The dedupe prompt asks for `[no-input]` at the end of a cluster line whose text names no concrete failing input (a specific input value, call or state that triggers it). The marker is advisory and never removes a cluster. Quoted markers in finding text stay literal, and older responses without markers still parse.

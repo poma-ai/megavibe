@@ -129,7 +129,7 @@
           {
             "type": "command",
             "command": ".claude/hooks/disk-check.sh",
-            "timeout": 15
+            "timeout": 30
           }
         ]
       },
@@ -156,7 +156,7 @@
           {
             "type": "command",
             "command": ".claude/hooks/disk-check.sh",
-            "timeout": 15
+            "timeout": 30
           },
           {
             "type": "command",
@@ -342,6 +342,11 @@
           {
             "type": "command",
             "command": ".claude/hooks/watch-background.sh"
+          },
+          {
+            "type": "command",
+            "command": ".claude/hooks/trash-watch.sh",
+            "timeout": 10
           }
         ]
       }

@@ -94,6 +94,16 @@ def main():
         if result.returncode == 0 and result.stdout.startswith(b"/"):
             bases.append(Path(os.fsdecode(result.stdout.rstrip(b"\n"))).resolve())
 
+    def managed_paths():
+        import importlib.util
+        helper = Path(__file__).with_name('project-storage.py')
+        if not helper.exists():
+            return set()
+        spec = importlib.util.spec_from_file_location('project_storage', helper)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return {path for path in module.paths() if on_boot(path, dev, folder=True)}
+
     def scratch_paths():
         # TMPDIR is a temp attribution base, not a Claude scratch override.
         scratch_bases = [DEFAULT]
@@ -111,7 +121,7 @@ def main():
 
     covered = set()
     sizes = []
-    for paths in (scratch_paths, temp_paths, lambda: worktrees(home.resolve() / "worktrees", dev)):
+    for paths in (scratch_paths, temp_paths, lambda: worktrees(home.resolve() / "worktrees", dev) | managed_paths()):
         try:
             sizes.append(measure(paths(), covered))
         except (OSError, ValueError, subprocess.SubprocessError):

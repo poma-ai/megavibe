@@ -5,8 +5,9 @@ set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd -P)
 T=$(mktemp -d "${TMPDIR:-/tmp}/scratch-budget-test.XXXXXX"); T=$(cd "$T" && pwd -P)
 trap 'chmod -R u+rwX "$T" 2>/dev/null; rm -rf "$T"' EXIT
-export HOME=$T/home TMPDIR=$T/tmp
+export HOME=$T/home TMPDIR=$T/tmp MEGAVIBE_HOME=$T/home/.megavibe
 mkdir -p "$HOME" "$TMPDIR"
+cd "$T" || exit 2
 unset MEGAVIBE_DISK_WATCH MEGAVIBE_BG_WATCH
 PASS=0 FAIL=0
 check() { if eval "$2"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); printf 'FAIL: %s\n' "$1"; fi; }
@@ -37,7 +38,11 @@ esac
 echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
 echo "/dev/x $t $((t - a)) $a $((100 - a * 100 / t))% $m"
 EOS
-chmod +x "$T/bin/df"
+cat > "$T/bin/tmutil" <<'EOS'
+#!/bin/sh
+exit 0
+EOS
+chmod +x "$T/bin/df" "$T/bin/tmutil"
 lvl() { PATH="$T/bin:$PATH" bash "$DW" level; }
 GB=1048576
 check "460 GB disk, 60 GB free (13%): LOW at the relative line" '[ "$(FAKE_TOTAL=$((460*GB)) FAKE_AVAIL=$((60*GB)) lvl)" = LOW ]'
@@ -270,12 +275,12 @@ EOS
 chmod +x "$T/partial/du"
 export BASE_DU="$T/bin/du"
 o=$(PATH="$T/partial:$PATH" stop)
-check "Stop passes on a partial measurement even with a known over-budget subtotal" '[ -z "$o" ] && [ ! -e "$T/p/.agent/LOGS/.scratch-stopped.$SID" ]'
+check "Stop reports a failed size check without blocking on its partial subtotal" 'printf "%s" "$o" | jq -e '\''has("decision") | not'\'' >/dev/null && [[ "$o" == *"measurement incomplete"* ]] && [ ! -e "$T/p/.agent/LOGS/.scratch-stopped.$SID" ]'
 o=$(PATH="$T/bin3:$PATH" stop)
 check "Stop passes on a timed-out measurement" '[ -z "$o" ] && [ ! -e "$T/p/.agent/LOGS/.scratch-stopped.$SID" ]'
 mv "$T/home/.megavibe/scripts/scratch-own.sh" "$T/home/.megavibe/scripts/scratch-own.disabled"
 o=$(stop)
-check "Stop passes on an unknown ownership measurement" '[ -z "$o" ] && [ ! -e "$T/p/.agent/LOGS/.scratch-stopped.$SID" ]'
+check "Stop reports unknown ownership without blocking" 'printf "%s" "$o" | jq -e '\''has("decision") | not'\'' >/dev/null && [[ "$o" == *"measurement incomplete"* ]] && [ ! -e "$T/p/.agent/LOGS/.scratch-stopped.$SID" ]'
 mv "$T/home/.megavibe/scripts/scratch-own.disabled" "$T/home/.megavibe/scripts/scratch-own.sh"
 mv "$S/huge.bin" "$T/disabled-size"
 o=$(stop)

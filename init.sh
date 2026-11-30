@@ -290,7 +290,9 @@ copy_if_missing() {
 # not exist yet, safety hooks included, and every tool call in the next
 # session failed on them until init.sh ran again.
 HOOKS_MISSING=0
-for hook in log-tool-event.sh block-dangerous-bash.sh block-public-push.sh rm-to-trash.sh block-stray-working-context.sh block-permission-hooks.sh nudge-native-tools.sh nudge-quiet-bash.sh enforce-pr-format.sh after-edit.sh reindex-agent.sh on-compact.sh on-pre-compact.sh on-session-start.sh on-session-end.sh scratch-end.sh scratch-tmpdir.sh scratch-orphans.sh start-context-watcher.sh start-poma-serve.sh revive-watcher.sh augment-search.sh resize-image.sh read-delta.sh read-coverage.sh truncate-verbose-bash.sh nudge-restart.sh announce-update.sh watch-background.sh redact-secrets.sh compaction-autopilot.sh compact-readiness.sh agent-log.sh cloud-token.sh disk-check.sh disk-midsession.sh usage-advisory.sh status-sync.sh rules-dedupe.sh trash-watch.sh; do
+# block-disk-growth.sh is a no-op for cached registrations in running sessions.
+# Keep syncing this retired hook so an older command parser cannot keep running.
+for hook in log-tool-event.sh block-disk-growth.sh block-dangerous-bash.sh block-public-push.sh rm-to-trash.sh block-stray-working-context.sh block-permission-hooks.sh nudge-native-tools.sh nudge-quiet-bash.sh enforce-pr-format.sh after-edit.sh reindex-agent.sh on-compact.sh on-pre-compact.sh on-session-start.sh on-session-end.sh scratch-end.sh scratch-tmpdir.sh scratch-orphans.sh start-context-watcher.sh start-poma-serve.sh revive-watcher.sh augment-search.sh resize-image.sh read-delta.sh read-coverage.sh truncate-verbose-bash.sh nudge-restart.sh announce-update.sh watch-background.sh redact-secrets.sh compaction-autopilot.sh compact-readiness.sh agent-log.sh cloud-token.sh disk-check.sh disk-midsession.sh usage-advisory.sh status-sync.sh rules-dedupe.sh trash-watch.sh; do
   if [ -f "$TEMPLATE_DIR/.claude/hooks/$hook" ]; then
     atomic_install "$TEMPLATE_DIR/.claude/hooks/$hook" "$PROJECT/.claude/hooks/$hook" 755
     echo "  synced: .claude/hooks/$hook"
@@ -527,10 +529,10 @@ else
 fi
 
 # Add megavibe entries to .gitignore (idempotent)
-GITIGNORE_ENTRIES=("CLAUDE.local.md" "events.jsonl")
+GITIGNORE_ENTRIES=("CLAUDE.local.md" "events.jsonl" "/.megavibe-work/")
 # Only add .claude/ subpaths if .claude/ isn't already gitignored as a whole
 CLAUDE_SUBPATH_ENTRIES=(".claude/hooks/" ".claude/rules/" ".claude/shared-memory-full.md" ".claude/skills/" ".claude/agents/" ".claude/settings.json")
-if [ -f "$PROJECT/.gitignore" ] || [ -d "$PROJECT/.git" ] || [ -f "$PROJECT/.git" ]; then
+if [ -d "$PROJECT" ]; then
   [ -f "$PROJECT/.gitignore" ] || touch "$PROJECT/.gitignore"
   # If .claude/ is already ignored, skip all subpath entries
   if ! grep -qxF '.claude/' "$PROJECT/.gitignore" && ! grep -qxF '.claude' "$PROJECT/.gitignore"; then
@@ -546,15 +548,9 @@ if [ -f "$PROJECT/.gitignore" ] || [ -d "$PROJECT/.git" ] || [ -f "$PROJECT/.git
       echo "  added $entry to .gitignore"
     fi
   done
-  # One deliberate exception: an allow-list .gitignore (an exact `/*` line: everything ignored unless negated)
-  # that explicitly negates the folder (an exact `!megavibe-deliverables` line, with or without slashes) tracks
-  # it on purpose, as the PA memory repo of `megavibe node memory init` does. Only the deliverables rules below
-  # are skipped there; every other entry above is still added.
-  if grep -qx '/\*' "$PROJECT/.gitignore" && grep -qxE '!/?megavibe-deliverables/?' "$PROJECT/.gitignore"; then
-    echo "  skip: megavibe-deliverables rule (an allow-list .gitignore tracks the folder on purpose)"
   # The deliverables folder needs an EXACT rule (a comment or a negation that merely mentions the name is not one).
   # No trailing slash: "name/" matches directories only, and in a worktree the folder is a symlink.
-  elif ! grep -qxE '/?megavibe-deliverables/?' "$PROJECT/.gitignore"; then
+  if ! grep -qxE '/?megavibe-deliverables/?' "$PROJECT/.gitignore"; then
     echo "megavibe-deliverables" >> "$PROJECT/.gitignore"
     echo "  added megavibe-deliverables to .gitignore"
   fi
@@ -562,8 +558,8 @@ if [ -f "$PROJECT/.gitignore" ] || [ -d "$PROJECT/.git" ] || [ -f "$PROJECT/.git
   # does not ignore the folder, append the rule again so the last match wins.
   # Only an exit status of exactly 1 means "not ignored": git answers 128 for a path behind a symlink (the folder
   # IS a symlink in a `megavibe worktree`), and that must not read as "not ignored" on every launch.
-  if [ -e "$PROJECT/.git" ] && ! { grep -qx '/\*' "$PROJECT/.gitignore" && grep -qxE '!/?megavibe-deliverables/?' "$PROJECT/.gitignore"; }; then
-    if [ -L "$PROJECT/megavibe-deliverables" ]; then _probe="megavibe-deliverables"; else _probe="megavibe-deliverables/STATUS.md"; fi
+  if [ -e "$PROJECT/.git" ]; then
+    _probe="megavibe-deliverables"
     _rc=0; git -C "$PROJECT" check-ignore -q --no-index -- "$_probe" 2>/dev/null || _rc=$?   # (set -e: capture, never abort)
     if [ "$_rc" -eq 1 ]; then
       echo "megavibe-deliverables" >> "$PROJECT/.gitignore"

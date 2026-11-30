@@ -7,7 +7,7 @@
 set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 HOOKS="$REPO/template/.claude/hooks"
-TOTAL=15500   # characters of additionalContext across one session start (README "What every session loads")
+TOTAL=15500   # model context characters (JSON additionalContext or plain stdout)
 T=$(mktemp -d "${TMPDIR:-/tmp}/start-budget.XXXXXX") || exit 2
 trap 'rm -rf "$T"' EXIT
 PASS=0; FAIL=0
@@ -17,7 +17,7 @@ share() { sed -n 's/.*start-budget share: \([0-9][0-9]*\).*/\1/p' "$HOOKS/$1" | 
 # 1. Static: which SessionStart hooks write model context, and their shares.
 start_hooks=$(jq -r '.hooks.SessionStart[] | select((.matcher // "") | split("|") | index("startup")) | .hooks[].command' "$REPO/template/.claude/settings.json" | sed 's#.*/##; s/"//g' | sort -u)
 speakers=""
-for h in $start_hooks; do grep -q additionalContext "$HOOKS/$h" 2>/dev/null && speakers="$speakers $h"; done
+for h in $start_hooks; do grep -Eq 'additionalContext|start-budget format: plain' "$HOOKS/$h" 2>/dev/null && speakers="$speakers $h"; done
 check "startup speakers are exactly the budgeted four (got:$speakers)" '[ "$(echo $speakers | tr " " "\n" | sort | tr "\n" " ")" = "disk-check.sh on-session-start.sh status-sync.sh usage-advisory.sh " ]'
 sum=0
 for h in $speakers; do
@@ -41,16 +41,26 @@ check "on-session-start keeps the pointer to the full block" '[[ "$out" == *"Ful
 cat > "$T/home/.megavibe-disk-watch" <<'STUB'
 #!/bin/bash
 case "$1" in
-  level) echo LOW ;;
-  check) echo "disk: free space is LOW"; for i in $(seq 1 200); do echo "  /some/very/long/path/number/$i  12 GB"; done ;;
+  level) echo "${FIXTURE_LEVEL:-LOW}" ;;
+  check|hygiene) printf '%6000s\n' diagnostic; exit "${FIXTURE_RC:-0}" ;;
   footprint) echo "megavibe footprint: 3 GB" ;;
 esac
 STUB
 mkdir -p "$T/home/.megavibe/scripts"; mv "$T/home/.megavibe-disk-watch" "$T/home/.megavibe/scripts/disk-watch.sh"; chmod +x "$T/home/.megavibe/scripts/disk-watch.sh"
-out=$(cd "$P" && echo '{"session_id":"s-budget"}' | HOME="$T/home" bash "$HOOKS/disk-check.sh" 2>/dev/null | jq -r '.hookSpecificOutput.additionalContext // empty')
-check "disk-check spoke" '[ -n "$out" ]'
-check "disk-check within its share (${#out} <= $(share disk-check.sh))" '[ "${#out}" -le "$(share disk-check.sh)" ]'
-check "disk-check keeps its rules and a pointer to the full report" '[[ "$out" == *"Do not empty the Trash"* ]] && [[ "$out" == *"[cut; the full report"* ]]'
+check "disk-check declares streaming plain stdout" 'grep -q "start-budget format: plain" "$HOOKS/disk-check.sh"'
+for level in LOW CRITICAL OK; do
+  for input in '{}' '{"session_id":"s-budget","hook_event_name":"SessionStart"}'; do
+    (cd "$P" && printf '%s' "$input" | env -i PATH="$PATH" HOME="$T/home" FIXTURE_LEVEL="$level" FIXTURE_RC=1 bash "$HOOKS/disk-check.sh") > "$T/disk.out" 2>/dev/null
+    out=$(cat "$T/disk.out")
+    count=$(wc -m < "$T/disk.out") # Count all newlines, including the final one.
+    check "disk-check spoke ($level, $input)" '[ -n "$out" ]'
+    check "disk-check within its share ($count <= $(share disk-check.sh))" '[ "$count" -le "$(share disk-check.sh)" ]'
+    check "disk-check keeps truncation and failure notices" '[[ "$out" == *"[cut; full report: disk-watch.sh check]"* && "$out" == *"diagnostic incomplete"* ]]'
+    if [ "$level" != OK ]; then
+      check "disk-check keeps its warning and safety rules" '[[ "$out" == "## Low disk space ($level)"* && "$out" == *"Do not empty the Trash"* && "$out" == *"Managed worktrees, review copies and sweeps refuse"* && "$out" == *"Other commands receive disk warnings only."* ]]'
+    fi
+  done
+done
 
 # 4. usage-advisory: an oversized advisory is cut at its share.
 cat > "$T/mv/scripts/usage-route.sh" <<'STUB'

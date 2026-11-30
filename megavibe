@@ -1021,7 +1021,8 @@ if [ "${1:-}" = "worktree" ]; then
 
     remove)
       NAME="${2:-}"; [ -n "$NAME" ] || { echo "usage: megavibe worktree remove <name>"; exit 2; }
-      WT="$(dirname "$MAIN")/${REPO}-${NAME}"
+      WT_BASE=$(python3 "$MEGAVIBE_HOME/scripts/project-storage.py" worktree-root "$MAIN") || exit 1
+      WT="$WT_BASE/${REPO}-${NAME}"
       # From a linked checkout, --show-toplevel returns that checkout. Recognize
       # its own name relative to the primary checkout before reporting it missing.
       if [ ! -d "$WT" ] && IFS= read -r -d '' _primary < <(git worktree list --porcelain -z); then
@@ -1076,15 +1077,19 @@ if [ "${1:-}" = "worktree" ]; then
     *)
       NAME="$1"; BRANCH="${2:-wt/$NAME}"
       case "$NAME" in */*|.*|"") echo "Pick a simple name, e.g. 'review' or 'hotfix'."; exit 2 ;; esac
-      WT="$(dirname "$MAIN")/${REPO}-${NAME}"
+      WT_BASE=$(python3 "$MEGAVIBE_HOME/scripts/project-storage.py" worktree-root "$MAIN") || exit 1
+      WT="$WT_BASE/${REPO}-${NAME}"
       [ -e "$WT" ] && { echo "$WT already exists."; exit 1; }
       [ -d "$MAIN/.agent" ] || { echo "No .agent/ in $MAIN — run 'megavibe' there once first."; exit 1; }
 
+      bash "$MEGAVIBE_HOME/scripts/disk-watch.sh" admit "$WT" || exit 1
       if git show-ref --verify --quiet "refs/heads/$BRANCH"; then
         git worktree add "$WT" "$BRANCH" || exit 1
       else
         git worktree add -b "$BRANCH" "$WT" || exit 1
       fi
+
+      python3 "$MEGAVIBE_HOME/scripts/project-storage.py" register "$WT" || exit 1
 
       # Shared context, isolated code. Link to the RESOLVED directories: run
       # from an existing worktree these are already symlinks, and a link to a
@@ -3129,18 +3134,21 @@ if [ -d "$LOCK_DIR" ]; then
         BRANCH_NAME=$(echo "$BRANCH_NAME" | tr ' ' '-' | tr -cd 'a-zA-Z0-9_./-')
       fi
       PROJECT_NAME=$(basename "$PWD")
-      WORKTREE_DIR="$MEGAVIBE_HOME/worktrees/${PROJECT_NAME}-${BRANCH_NAME}"
+      STORAGE=$(python3 "$MEGAVIBE_HOME/scripts/project-storage.py" root "$PWD") || exit 1
+      WORKTREE_DIR="$STORAGE/worktrees/${PROJECT_NAME}-${BRANCH_NAME}"
 
       # Create or reuse worktree
       if [ -d "$WORKTREE_DIR" ]; then
         echo -e "  ${YELLOW}Worktree exists:${RESET} $WORKTREE_DIR"
         echo "  Reusing it."
       else
+        bash "$MEGAVIBE_HOME/scripts/disk-watch.sh" admit "$WORKTREE_DIR" || exit 1
         if git show-ref --verify --quiet "refs/heads/$BRANCH_NAME" 2>/dev/null; then
           git worktree add "$WORKTREE_DIR" "$BRANCH_NAME"
         else
           git worktree add -b "$BRANCH_NAME" "$WORKTREE_DIR"
         fi
+        python3 "$MEGAVIBE_HOME/scripts/project-storage.py" register "$WORKTREE_DIR" || exit 1
         echo -e "  ${GREEN}Worktree created:${RESET} $WORKTREE_DIR"
       fi
 

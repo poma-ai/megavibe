@@ -229,12 +229,12 @@ cmd_status() {
   return 0
 }
 
-# The PA's deliverables must not be ignored in its memory repo (an older init.sh appended its
-# megavibe-deliverables rule to every .gitignore, an allow-list included). Prints a warning only.
+# Untracked deliverables stay local; tracked output needs explicit migration.
 deliverables_check() {
   [ -e "$M/.git" ] || return 0
-  if git -C "$M" check-ignore -q --no-index megavibe-deliverables/STATUS.md 2>/dev/null; then
-    say "  WARNING: megavibe-deliverables/ is ignored by $M/.gitignore, so new deliverables do not sync; remove the megavibe-deliverables line that comes after the allow-list."
+  python3 "$MH/scripts/git-size-guard.py" deliverables "$M"
+  if ! git -C "$M" check-ignore -q --no-index megavibe-deliverables 2>/dev/null; then
+    say "  WARNING: megavibe-deliverables/ is not ignored; run init.sh before automatic memory sync."
   fi
 }
 
@@ -274,10 +274,8 @@ memory_init_locked() {
     say "  keep    .gitignore (yours, an allow-list; the template is $TPL/memory.gitignore)"
   elif [ -e "$M/.gitignore" ]; then
     cp -p "$M/.gitignore" "$M/.gitignore.prev"
-    # Except megavibe's own `megavibe-deliverables` rule (init.sh adds it to every project): kept, it would
-    # override the allow-list's negation and the PA's deliverables would silently never sync.
-    { cat "$TPL/memory.gitignore"; printf '\n# Kept from the previous .gitignore (later rules win, so its exclusions still apply):\n'
-      LC_ALL=C grep -avxE '[[:space:]]*/?megavibe-deliverables(/|/\*|/\*\*)?[[:space:]]*' "$M/.gitignore.prev" || true; } > "$M/.gitignore.tmp"
+    # Preserve existing exclusions as well as the managed deliverables rule.
+    { cat "$TPL/memory.gitignore"; cat "$M/.gitignore.prev"; printf '\n/megavibe-deliverables\n'; } > "$M/.gitignore.tmp"
     mv -f "$M/.gitignore.tmp" "$M/.gitignore"
     say "  wrote   .gitignore (allow-list, then your previous rules; the old file is .gitignore.prev)"
   else
@@ -289,6 +287,8 @@ memory_init_locked() {
   INIT_DONE=0
   trap '[ "$INIT_DONE" = 1 ] || { rm -rf "$M/.git"; echo "megavibe node: memory init failed; the half-made repo in $M was removed, run it again once the cause is fixed" >&2; }' EXIT
   git -C "$M" symbolic-ref HEAD refs/heads/main
+  python3 "$MH/scripts/git-size-guard.py" ignore-deliverables "$M" || die "cannot ignore deliverables"
+  python3 "$MH/scripts/git-size-guard.py" worktree "$M" || die "commit size guard refused"
   files=()
   while IFS= read -r -d '' f; do files+=("$M/$f"); done < <(git -C "$M" ls-files -o --exclude-standard -z)
   [ ${#files[@]} -gt 0 ] || die "nothing to commit under the allow-list; check $M/.gitignore"
@@ -298,6 +298,7 @@ memory_init_locked() {
   say "  ${#files[@]} file(s) pass the secret scan"
   local cn ce; cn=$(conf_get COMMIT_NAME); ce=$(conf_get COMMIT_EMAIL)
   g add -A
+  python3 "$MH/scripts/git-size-guard.py" staged "$M" || die "commit size guard refused"
   g -c user.name="${cn:-megavibe node}" -c user.email="${ce:-megavibe-node@localhost}" -c commit.gpgsign=false commit -q -m "memory: first commit"
   [ -e "$origin" ] || git init -q --bare "$origin"
   g remote add origin "$origin"
@@ -438,7 +439,10 @@ handback_locked() {
     local st
     st=$(g status --porcelain) || die "git status failed in $M (a stale .git/index.lock?); nothing pushed, memory push stays set"
     if [ -n "$st" ]; then
+      python3 "$MH/scripts/git-size-guard.py" ignore-deliverables "$M" || die "cannot ignore deliverables"
+      python3 "$MH/scripts/git-size-guard.py" worktree "$M" || die "commit size guard refused"
       g add -A
+      python3 "$MH/scripts/git-size-guard.py" staged "$M" || die "commit size guard refused"
       g -c user.name="${cn:-megavibe node}" -c user.email="${ce:-megavibe-node@localhost}" -c commit.gpgsign=false commit -q -m "handback: $(date '+%F %T')"
     fi
     g push -q 2>/dev/null || die "push to origin failed; memory push stays set, so the node keeps trying. Run handback again once origin is reachable."

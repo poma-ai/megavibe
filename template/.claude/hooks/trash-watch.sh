@@ -44,7 +44,13 @@ fi
 DIR="${MEGAVIBE_TRASH_LEDGER_DIR:-${HOME:-}/.megavibe/trash}"
 REVIEW="${HOME:-}/.megavibe/scripts/trash-review.py"
 [ -f "$DIR/ledger.jsonl" ] && [ -f "$REVIEW" ] || exit 0
-OUT=$(python3 "$REVIEW" nudge 2>/dev/null) || exit 0
+EVENT=$(printf '%s' "$INPUT" | jq -r '.hook_event_name // "PostToolUse"' 2>/dev/null) || EVENT=PostToolUse
+ARGS=()
+if [ "$EVENT" = Stop ]; then
+  [ "$(printf '%s' "$INPUT" | jq -r '.stop_hook_active // false')" != true ] || exit 0
+  ARGS=(--stop)
+fi
+OUT=$(python3 "$REVIEW" nudge ${ARGS[@]+"${ARGS[@]}"} 2>/dev/null) || exit 0
 [ -n "$OUT" ] || exit 0
 
 MSG="## Trash review due
@@ -59,6 +65,10 @@ Do this now, before other work, in the main thread. If nobody is there to answer
 5. Report what was restored, backed up and marked droppable, what failed, and the unresolved, queued, manually closed and droppable totals from \`trash-review.py status\`.
 6. If \`python3 ~/.megavibe/scripts/trash-review.py status\` reports droppable items, tell the user how many and how big they are, and offer to free them by running exactly \`~/.megavibe/scripts/trash-empty.sh\` (that spelling only: no \`bash\`, no \`\$HOME\`, no variable prefix, no other command in the same call). Claude Code then asks the user for permission, on the phone too; their answer is the decision. Never add \`--all\` (it empties the whole Trash) unless the user asked for exactly that. If the prompt is denied, do nothing else and do not retry; the user can empty the Trash in Finder."
 
+if [ "$EVENT" = Stop ]; then
+  jq -n --arg msg "$MSG" '{decision: "block", reason: $msg}'
+  exit 0
+fi
 jq -n --arg msg "$MSG" --arg line "megavibe: $OUT Review queued." \
   '{systemMessage: $line, hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $msg}}'
 exit 0

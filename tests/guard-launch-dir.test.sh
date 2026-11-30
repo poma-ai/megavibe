@@ -5,12 +5,21 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/megavibe-guard-launch.XXXXXX")
 trap '/bin/rm -rf "$T"' EXIT
 T=$(cd "$T" && pwd -P)
 export HOME="$T/home" MEGAVIBE_INIT_SKIP_HEAL=1
-unset MEGAVIBE_ALLOW_KILL MEGAVIBE_ALLOW_REMOVE_LAUNCH MEGAVIBE_ALLOW_MISSING_LAUNCH CLAUDE_PROJECT_DIR TMUX
+unset MEGAVIBE_ALLOW_KILL MEGAVIBE_ALLOW_REMOVE_LAUNCH MEGAVIBE_ALLOW_MISSING_LAUNCH CLAUDE_PROJECT_DIR MEGAVIBE_PROJECT_VOLUME TMUX
 export MEGAVIBE_HOME="$HOME/.megavibe" CLAUDE_CONFIG_DIR="$HOME/.claude"
 WRAPPER="$HOME/.megavibe/scripts/guard-run.sh"
 HOOKS="$REPO/template/.claude/hooks"
-mkdir -p "$HOME/.megavibe/"{scripts,template/.claude} "$T/recreated/.agent" "$T/project/.claude/hooks"
+mkdir -p "$HOME/.megavibe/"{scripts,template/.claude} "$HOME/.Trash" "$T/bin" "$T/recreated/.agent" "$T/project/.claude/hooks"
 cp "$REPO/megavibe" "$MEGAVIBE_HOME/megavibe"
+cp "$REPO/scripts/"{project-storage.py,disk-watch.sh} "$MEGAVIBE_HOME/scripts/"
+# Worktree creation checks disk admission. Keep that real helper, with a healthy
+# fixture reading independent of the machine's disk and an empty scratch Trash.
+cat > "$T/bin/df" <<'STUB'
+#!/bin/sh
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfixture 209715200 104857600 104857600 50%% /\n'
+STUB
+chmod +x "$T/bin/df"
+export PATH="$T/bin:$PATH" MEGAVIBE_DISK_CRIT_GB=8
 cp -R "$HOOKS" "$HOME/.megavibe/template/.claude/"
 if [ -f "$REPO/scripts/guard-run.sh" ]; then cp "$REPO/scripts/guard-run.sh" "$WRAPPER"; fi
 mv "$T/project/.claude/hooks" "$T/old-hooks"

@@ -320,6 +320,17 @@ fixture 2 102400 8
 check "a new newest id re-arms the stamp in the same size bucket" '[ -n "$(hook "{\"session_id\":\"three\"}")" ]'
 fixture 2 1048576 0
 check "1 GB of young items is due" '[ -n "$(hook "{}")" ]'
+out=$(hook '{"hook_event_name":"Stop"}')
+check "Stop refuses once despite a prior PostToolUse nudge" 'printf "%s" "$out" | jq -e ".decision == \"block\"" >/dev/null'
+out=$(hook '{"hook_event_name":"Stop"}')
+check "Stop does not loop at the same due state" '[ -z "$out" ]'
+fixture 3 1048576 0
+out=$(CLAUDE_CODE_SESSION_ATTENDED=0 hook '{"hook_event_name":"Stop"}')
+check "unattended Stop never blocks" '[ -z "$out" ]'
+out=$(hook '{"hook_event_name":"Stop","stop_hook_active":true}')
+check "active Stop recursion never blocks" '[ -z "$out" ]'
+out=$(hook '{"hook_event_name":"Stop"}')
+check "a new due state re-arms Stop" 'printf "%s" "$out" | jq -e ".decision == \"block\"" >/dev/null'
 }
 HOME="$T/due-home" MEGAVIBE_TRASH_DIR="$T/due-home/.Trash" MEGAVIBE_TRASH_LEDGER_DIR="$T/due-home/.megavibe/trash" review_due_tests
 mkdir -p "$T/home/.megavibe/scripts"

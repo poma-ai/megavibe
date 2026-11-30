@@ -591,7 +591,9 @@ cmd_run() {
     esac
   done
   setup_provider
-  [ -n "${OUT:-}" ] || die "--out DIR is required"
+  if [ -z "${OUT:-}" ]; then
+    OUT="$(python3 "$(dirname "$0")/project-storage.py" root "$PWD")/amass-$(date +%Y%m%d-%H%M%S)-$$" || die "cannot select project storage"
+  fi
   [ "$MODEL_SET" = 0 ] || valid_model "$MODEL" || die "bad --model"
   valid_model "$CLAUDE_MODEL" || die "bad --claude-model"
   valid_model "$CODEX_MODEL" || die "bad --codex-model"
@@ -658,6 +660,10 @@ cmd_run() {
   # the output directory is claimed exclusively and atomically: mkdir without -p fails when
   # anything (a directory, a file, a symlink) already has that name, so two runs cannot share one
   local DRYDIR=''
+  if [ "$DRY" != 1 ]; then
+    python3 "$(dirname "$0")/project-storage.py" check-location "$PWD" "$OUT" || die "choose --out on the project volume"
+    bash "$(dirname "$0")/disk-watch.sh" admit "$OUT" || die "disk admission refused"
+  fi
   if [ "$DRY" = 1 ]; then
     OUT=$(mktemp -d "${TMPDIR:-/tmp}/amass-dry.XXXXXX") || die "cannot create a scratch directory"; DRYDIR=$OUT; CX_DRY=$OUT   # a refusal after this point must not leave the scratch directory
   else
@@ -668,6 +674,7 @@ cmd_run() {
   fi
   mkdir "$OUT/raw" "$OUT/lists" "$OUT/prompts" "$OUT/work"
   OUT=$(cd "$OUT" && pwd -P); WORK="$OUT/work"
+  [ "$DRY" = 1 ] || python3 "$(dirname "$0")/project-storage.py" register "$OUT" || die "cannot register sweep output"
   # The reader gate counts this sweep only for the candidate it read: take the fingerprint before
   # and after freezing the input; an edit in between records a value no candidate matches.
   local gate fp0=""; gate="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd -P)/amass-gate.sh"

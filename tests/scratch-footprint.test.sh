@@ -57,8 +57,7 @@ expected='megavibe: 55.0 GB of 91.0 GB used (scratch 50.0 GB, temp 2.0 GB, workt
 out=$(bash "$DW" footprint)
 [[ "$out" = "$expected" ]] || { printf 'unexpected footprint: %s\n' "$out"; exit 1; }
 out=$(printf '{}' | bash "$HOOK")
-jq -e --arg line "$expected" '.systemMessage | contains($line)' <<< "$out" >/dev/null
-jq -e --arg line "$expected" '.hookSpecificOutput.additionalContext | contains($line)' <<< "$out" >/dev/null
+[[ "$out" == *"$expected"* && "$out" == *"Low disk space"* ]]
 out=$(SCRATCH_GB=20 bash "$DW" footprint)
 [[ "$out" == *"25.0 GB of 91.0 GB used"* && "$out" == *"less than half" ]]
 out=$(printf '{}' | CLAUDE_CODE_TMPDIR= DF_LOG="$T/healthy.df" STALL=1 FAKE_FREE=65011712 bash "$HOOK")
