@@ -30,7 +30,8 @@ check "no id and no env rejected" '[ $rc -ne 0 ]'
 env CLAUDE_CODE_SESSION_ID=envsid-1 MEGAVIBE_HOME="$T" bash "$S" done
 check "id defaults to CLAUDE_CODE_SESSION_ID" '[ "$(cut -f2 "$T/phase/envsid-1")" = done ]'
 command -v jq >/dev/null && {
-  hook() { OUT=$(printf '%s' "$1" | env MEGAVIBE_HOME="$T" bash "$H" 2>&1); RC=$?; }
+  # output goes to a file: command substitution would strip a trailing newline and hide a hook that prints one
+  hook() { printf '%s' "$1" | env MEGAVIBE_HOME="$T" bash "$H" > "$T/hook.out" 2>&1; RC=$?; OUT=$([ -s "$T/hook.out" ] && echo output); }
   mkdir -p "$T/scripts" && cp "$S" "$T/scripts/phase.sh"
   ph done "$SID"; hook '{"hook_event_name":"SessionStart","source":"compact","session_id":"'$SID'"}'
   check "SessionStart compact keeps the phase, exits 0, prints nothing" '[ "$(cut -f2 "$F")" = done ] && [ "$RC" = 0 ] && [ -z "$OUT" ]'
@@ -54,7 +55,7 @@ if command -v jq >/dev/null; then
   # the commands Claude Code would run for a given event and source/reason: selected by matcher, then executed
   cmds() { jq -r --arg ev "$1" --arg v "$2" '.hooks[$ev][] | select((.matcher // "") as $m | $m == "" or $m == "*" or ($v | test("^(" + $m + ")$"))) | .hooks[].command | select(contains("phase-state.sh"))' "$PR/.claude/settings.json" 2>/dev/null; }
   # FN = commands run, FRC = first non-zero exit status, FOUT = all output
-  fire() { local c o; FN=0; FRC=0; FOUT=""; while IFS= read -r c; do [ -n "$c" ] || continue; FN=$((FN + 1)); o=$(printf '%s' "$2" | env MEGAVIBE_HOME="$T" bash -c "$c" 2>&1) || { [ "$FRC" != 0 ] || FRC=$?; }; FOUT="$FOUT$o"; done <<< "$1"; }
+  fire() { local c r; FN=0; FRC=0; FOUT=""; : > "$T/fire.out"; while IFS= read -r c; do [ -n "$c" ] || continue; FN=$((FN + 1)); printf '%s' "$2" | env MEGAVIBE_HOME="$T" bash -c "$c" >> "$T/fire.out" 2>&1; r=$?; [ "$r" = 0 ] || [ "$FRC" != 0 ] || FRC=$r; done <<< "$1"; [ -s "$T/fire.out" ] && FOUT=output; return 0; }
   QUIET='[ "$FN" -ge 1 ] && [ "$FRC" = 0 ] && [ -z "$FOUT" ]'
   for src in startup resume clear; do
     ph build "$SID"; fire "$(cmds SessionStart $src)" '{"hook_event_name":"SessionStart","source":"'$src'","session_id":"'$SID'"}'
