@@ -483,6 +483,10 @@ The document server behind `MEGAVIBE_MEMORY_DOCS` can be any MCP server that mee
 
 ## Subscription-first routing
 
+For the opt-in policy/admission prototype and proposed calibration design, see
+[Usage calibration](docs/README-usage-calibration.md). It separates actual-use
+limits from forecasts and generates worker briefs; existing routing is unchanged.
+
 Megavibe prefers the subscriptions you already pay for over anything billed per token, and uses what they report about themselves to spend them sensibly.
 
 - **API billing is barred.** A launch that would bill per token (`claude auth status` reporting `api_key` or `api_key_helper`; a subscription OAuth token is fine; a Bedrock/Vertex/Foundry or other third-party provider only gets a notice, since that is a cloud bill, not a Claude one) stops with one line on the main `megavibe` launch; `MEGAVIBE_ALLOW_API_BILLING=1` accepts it. An exported `ANTHROPIC_API_KEY` is masked for that session, as before. `megavibe assistant` starts the PA's session through this wrapper too, so it is covered; keys passed through `--settings` are not, nor the one-line workspace-trust preflight `pa-start.sh` runs with `claude -p` the first time a folder is not yet trusted.
