@@ -43,6 +43,7 @@ Subcommands:
   auth [HOURS]          Check how long the Claude login lasts
   tick ...              Run one unattended watch tick
   sessions ...          Show live Claude sessions and their parent tree
+  phase PHASE [SID]     Record the session work phase (chat|research|spec|build|review|done)
   restart-all [--dry-run] [--others]  Report sessions needing manual restart
   doctor                Diagnose split Claude memory stores
   trash-greenlight      Install managed Trash permission rules (asks for sudo)

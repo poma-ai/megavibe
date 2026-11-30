@@ -42,4 +42,18 @@ command -v jq >/dev/null && {
   check "control char in the id is rejected, not canonicalised to another session's file" '[ -e "$T/phase/a" ] && [ -e "$T/phase/ab" ]'
   hook '{"hook_event_name":"SessionEnd","session_id":"../../x"}'; check "hook ignores an invalid id" '[ $? -eq 0 ]'
 }
+# init.sh registers the hook exactly once per event, and the generated commands do what the hook does
+if command -v jq >/dev/null; then
+  PR="$T/proj"; mkdir -p "$PR" "$T/home"
+  env HOME="$T/home" MEGAVIBE_HOME="$T/home/.megavibe" bash "$REPO/init.sh" "$PR" >/dev/null 2>&1
+  env HOME="$T/home" MEGAVIBE_HOME="$T/home/.megavibe" bash "$REPO/init.sh" "$PR" >/dev/null 2>&1
+  for ev in SessionStart SessionEnd; do
+    n=$(jq --arg e "$ev" '[.hooks[$e][].hooks[].command | select(contains("phase-state.sh"))] | length' "$PR/.claude/settings.json" 2>/dev/null)
+    check "init.sh (run twice) registers phase-state.sh exactly once under $ev" '[ "$n" = 1 ]'
+  done
+  CMD=$(jq -r '[.hooks.SessionEnd[].hooks[].command | select(contains("phase-state.sh"))][0]' "$PR/.claude/settings.json" 2>/dev/null)
+  ph chat "$SID"
+  printf '%s' '{"hook_event_name":"SessionEnd","session_id":"'$SID'"}' | env MEGAVIBE_HOME="$T" bash -c "$CMD"
+  check "the generated SessionEnd command removes the phase file" '[ ! -e "$F" ]'
+fi
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"; [ "$FAIL" = 0 ]
