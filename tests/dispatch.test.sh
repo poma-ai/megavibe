@@ -118,6 +118,9 @@ check "cockpit: the right pane's client can be moved off the queue (what another
 tmux send-keys -t =mvdc-proj:.{left} d; sleep 1
 check "cockpit: d brings the right pane back to the dispatcher window" '! tmux list-clients -F "#{session_name}" | grep -qx other-x && [ "$(tmux display-message -p -t =mvdv-proj: "#{window_name}")" = dispatcher ]'
 tmux kill-session -t =other-x 2>/dev/null
+tmux new-window -d -t =mvdv-proj: -n att "env MEGAVIBE_HOME=$MEGAVIBE_HOME MEGAVIBE_DISPATCH_QUEUE=proj bash $REPO/scripts/megavibe-dispatch.sh attach; sleep 20"; sleep 3
+check "attach from inside the cockpit's own sessions refuses and leaves the nested client on the view session" 'tmux capture-pane -p -t =mvdv-proj:att | grep -q "already inside the cockpit" && [ "$(tmux list-clients -F "#{session_name}" | grep -c "^mvdc-proj$")" = 0 ] && tmux list-clients -F "#{session_name}" | grep -qx mvdv-proj'
+tmux kill-window -t =mvdv-proj:att 2>/dev/null
 NOWT=$(date +%s); mkdir -p "$HOME/.megavibe/status"; printf '%s\tinput\t%s\tBash cleanup build\n' "$NOWT" "$((NOWT - 300))" > "$HOME/.megavibe/status/$DS"
 o=$(D summary); check "summary counts a session that needs you ($o)" '[[ "$o" == "1 need you,"* ]]'
 o=$(D summary --tmux); check "summary --tmux marks the attention part ($o)" '[[ "$o" == *"#[fg=black,bg=yellow,bold] 1 need you"* ]]'
@@ -164,6 +167,9 @@ check "add with nothing to add or a bad option refuses" '! D add >/dev/null && !
 check "no skill configured: task file has no Implementation skill line" '! grep -q "^Implementation skill:" "$Q/tasks/issue-1.md"'
 D start --skill implement-and-review >/dev/null; D add 5 >/dev/null
 check "start --skill: later task files carry the Implementation skill line" 'grep -qx "Implementation skill: implement-and-review" "$Q/tasks/issue-5.md"'
+echo "6 skill:spec-first" >> "$LABELS"; echo "8 skill:../x" >> "$LABELS"; D add 6 8 >/dev/null
+check "a skill:NAME label picks that issue's skill over the queue's; an unusable label is ignored" 'grep -qx "Implementation skill: spec-first" "$Q/tasks/issue-6.md" && grep -qx "Implementation skill: implement-and-review" "$Q/tasks/issue-8.md"'
+D drop 6 >/dev/null; D drop 8 >/dev/null
 check "start --skill rejects an unusable name" '! D start --skill "a b" >/dev/null'
 check "start --skill: unknown skill name warns but still starts" 'D start --skill no-such-skill-xyz | grep -q "skill \"no-such-skill-xyz\" not found"'
 check "start --skill: plugin-form name is not checked" '! D start --skill some:plugin-skill | grep -q "not found"'
