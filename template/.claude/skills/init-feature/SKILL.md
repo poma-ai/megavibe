@@ -100,7 +100,7 @@ Report each line as a **range, `÷2` to `×3`**, with the assumptions under it. 
 
 ## Step 4 — Confirm the scope, then ask how to proceed
 
-Two `AskUserQuestion` calls. The questions have names rather than numbers, because this file has already shipped one bug from renumbering them.
+Two `AskUserQuestion` calls. The questions have names rather than numbers, so references stay valid if their order changes.
 
 ### The confirmation
 

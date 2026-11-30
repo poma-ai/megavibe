@@ -127,7 +127,7 @@ Two gotchas worth holding even without reading the script:
 - **History counts as published.** A secret deleted in a later commit is still served by GitHub at its blob URL, forever, and a force-push does not revoke it. Rotation is not optional at that point. The default scan reads all history; `--fast` skips it and is for tight loops only.
 - **The org-coupling check is a REVIEW, not a verdict.** Legitimate `poma-ai` references exist — the repo URL, the licence, the poma-memory dependency — so it never fails the run. Read the lines it prints rather than trusting the exit code for that axis.
 
-An icon and a named pilot brief (both from the since-removed Megawork profile) have each landed here once, and each cost a history rewrite; `scripts/leak-scan.sh` now flags tracked binaries and `.gitignore` guards credential-shaped files.
+Accidentally publishing binaries or sensitive briefs can require a history rewrite; `scripts/leak-scan.sh` flags tracked binaries and `.gitignore` guards credential-shaped files.
 
 ## Verification protocol
 
@@ -156,11 +156,10 @@ cd /tmp && echo '{}' | /path/to/hooks/log-tool-event.sh  # exits silently
 
 For hook logic changes, test the specific scenario (counter nudge at 15 calls, rehydration flag set/clear, on-compact JSON output with special characters).
 
+`atomic_install` is triplicated in `init.sh`, `setup.sh` and `megavibe`. If only one copy receives a fix, a stale copy can still abort `megavibe` at launch, so keep all three function bodies byte-identical and verify that their hashes match:
+
 ```bash
-# 5b. atomic_install is TRIPLICATED in init.sh, setup.sh and megavibe.
-# That triplication already caused one incident: a fix landed in init.sh only,
-# and the two stale copies kept aborting `megavibe` on the launch path. The
-# three function bodies must stay byte-identical — check it:
+# 5b. Check that the three atomic_install bodies match.
 for f in init.sh setup.sh megavibe; do
   printf '%s %s\n' "$f" "$(sed -n '/^atomic_install()/,/^}/p' "$f" | md5 -q)"
 done   # all three hashes must match
@@ -211,7 +210,7 @@ For hook changes, ask Codex — it runs the script in a scratch-write sandbox (t
 |----------|-----------|
 | `.agent/` files, not Mem0 | Megavibe's `.agent/` + Claude Code's built-in auto-memory (`~/.claude/projects/.../memory/`) cover project + cross-session context. Mem0 would be a third layer with SaaS dependency, free-tier limits, and known bugs. |
 | No swarms/antfarm | ~10 files of shell + markdown. Single-agent Claude is sufficient. Swarms add git worktree coordination for zero benefit at this scale. |
-| Re-hydration by allocation in the `delegation` skill (`reviewers.sh digest-chain` supplies availability and failure fallbacks; Gemini rails in `gemini-review.sh`) | Measured 2026-09-18 on the same 196 KB input: Codex `gpt-5.6-terra` at low effort, 23 s; Claude `summarizer`, 87 s and the richest output but 125K tokens of the calling session's own quota; Gemini flash-lite, 9 s and the thinnest, and the only one billed per token. Reversed the old Gemini-first order once Codex moved to a larger plan. Via `codex-review.sh`, not MCP: codex-cli 0.154.0 removed its MCP server. |
+| Re-hydration by allocation in the `delegation` skill (`reviewers.sh digest-chain` supplies availability and failure fallbacks; Gemini rails in `gemini-review.sh`) | Measured 2026-09-18 on the same 196 KB input: Codex `gpt-5.6-terra` at low effort, 23 s; Claude `summarizer`, 87 s and the richest output but 125K tokens of the calling session's own quota; Gemini flash-lite, 9 s and the thinnest, and the only one billed per token. Codex can take this work on plan tokens when its plan has room. Via `codex-review.sh`, not MCP: codex-cli 0.154.0 removed its MCP server. |
 | Gemini demoted from peer reviewer to Codex's fallback | Over 11 paired reviews in one day it produced 4 wrong headline findings and 5 SHIP verdicts on code with confirmed blockers, against Codex reproducing real defects in every unit. Kept in the chain, not deleted: it had 1 unique real catch, and on a machine without Codex it is the only external reviewer, joining the subagent in the default set. |
 | User-level protocol, project-level hooks | Protocol in `~/.claude/CLAUDE.md` = one source of truth everywhere. Hooks in `.claude/settings.json` = project-scoped, interact with local `.agent/`. |
 | No Context7 / Sequential Thinking MCP | No external library deps (pure shell + markdown). The Explore→Plan→Implement→Verify workflow already provides structured reasoning. |
@@ -241,4 +240,4 @@ These are NOT currently implemented but are worth considering as megavibe evolve
 
 - `init.sh` settings merge uses `jq -s` with reduce — fragile if template `settings.json` structure changes. Always test the merge path.
 - `on-compact.sh` builds JSON via `jq -Rs` — escaping is delicate. Test with content containing quotes, newlines, special chars.
-- `log-tool-event.sh` counter resets on ANY write to `.agent/*.md`. By design (prefers low false-negatives over precision) — which also means it reads 0 whenever an event or the watcher wrote, and says nothing about whether `DECISIONS.md` and `TASKS.md` are current (2026-10-18: both a day stale under a zero counter). `compact-readiness.sh` reports uncovered event identities as an advisory check; `on-pre-compact.sh` and the close-out nudges carry its report.
+- `log-tool-event.sh` counter resets on ANY write to `.agent/*.md`. By design (prefers low false-negatives over precision) — which also means it reads 0 whenever an event or the watcher wrote, and says nothing about whether `DECISIONS.md` and `TASKS.md` are current. `compact-readiness.sh` reports uncovered event identities as an advisory check; `on-pre-compact.sh` and the close-out nudges carry its report.

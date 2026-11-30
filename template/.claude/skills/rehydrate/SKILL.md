@@ -11,7 +11,7 @@ This is the heavy-duty recovery tool — it calls an AI backend and writes a fre
 
 ## Two hard rules (a rehydrate must never stall the session)
 
-A real session once hung for 19 minutes because rehydrate piped a 234 KB `FULL_CONTEXT.md` + 140 KB `DECISIONS.md` to Gemini with no timeout. Don't repeat it:
+An oversized input to Gemini without a timeout can stall the session.
 
 1. **Cap the input.** Never dump the whole `.agent/` corpus at a backend. Send a bounded slice (step 3). The full files stay the durable source.
 2. **Time-bound every backend call.** Wrap it so a stall fails over instead of hanging (step 4). macOS usually lacks `timeout`/`gtimeout`, so the portable form is `perl -e 'alarm shift; exec @ARGV' <secs> <cmd...>`.
@@ -24,7 +24,7 @@ A real session once hung for 19 minutes because rehydrate piped a 234 KB `FULL_C
 
 2. **Check backend availability and failure fallbacks**: `bash ~/.megavibe/scripts/reviewers.sh digest-chain` prints them — `codex subagent` when `codex exec` works (or the probe cannot tell), `gemini subagent` on a machine without Codex that has `$GEMINI_API_KEY` (and a non-zero Gemini cap), else `subagent`. Start with the allocated backend; retain the printed order for failure fallbacks. If `digest-chain` itself errors (an installed script older than this skill), run `codex exec --help >/dev/null 2>&1` and treat success as `codex subagent`.
 
-3. **Assemble a BOUNDED input** via Bash. The caps are in BYTES: line caps do not bound a file whose lines are long, and a whole `TASKS.md` was 4,459 lines in one project, so real inputs reached 451 KB (Gemini's general path refuses above 300 KB):
+3. **Assemble a BOUNDED input** via Bash. The caps are in BYTES: line caps do not bound a file whose lines are long, and in one sample a whole `TASKS.md` ran to 4,459 lines and the assembled input reached 451 KB (Gemini's general path refuses above 300 KB):
 
    ```bash
    SID="<your-session-id>"
