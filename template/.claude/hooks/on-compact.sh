@@ -42,7 +42,11 @@ command -v jq &>/dev/null || exit 0
 
 # Redirect stderr to debug log (avoids confusing Claude Code's hook capture)
 mkdir -p ".agent/LOGS" 2>/dev/null || true
-exec 2>".agent/LOGS/on-compact-debug.log" 2>/dev/null || exec 2>/dev/null
+if { exec 3>".agent/LOGS/on-compact-debug.log"; } 2>/dev/null; then
+  exec 2>&3 3>&-
+else
+  exec 2>/dev/null
+fi
 
 # Require jq
 command -v jq &>/dev/null || exit 0

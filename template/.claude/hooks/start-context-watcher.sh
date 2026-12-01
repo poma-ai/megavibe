@@ -34,7 +34,9 @@ WATCHER_BIN="$HOME/.megavibe/scripts/context-watcher.py"
 command -v tmux &>/dev/null || exit 0
 
 INPUT=$(cat)
-SID=$(echo "$INPUT" | jq -r '.session_id // ""' 2>/dev/null | cut -c1-12)
+SID_FULL=$(echo "$INPUT" | jq -r '.session_id // ""' 2>/dev/null)
+case "$SID_FULL" in ''|.|..|*[!A-Za-z0-9._-]*) exit 0 ;; esac
+SID=$(printf '%s' "$SID_FULL" | cut -c1-12)
 [ -n "$SID" ] || exit 0
 
 TMUX_SESSION="mvw-${SID}"
@@ -80,10 +82,11 @@ mkdir -p .agent/LOGS 2>/dev/null
 # for that second parse.
 WATCHER_BIN_Q=$(printf '%q' "$WATCHER_BIN")
 SID_Q=$(printf '%q' "$SID")
+HEALTH_SID_Q=$(printf '%q' "$SID_FULL")
 PWD_Q=$(printf '%q' "$(pwd)")
 WTRANS_Q=$(printf '%q' "$WTRANS")
 if tmux new -d -s "$TMUX_SESSION" \
-     "python3 $WATCHER_BIN_Q --session-id $SID_Q --project-dir $PWD_Q --transcript $WTRANS_Q" \
+     "python3 $WATCHER_BIN_Q --session-id $SID_Q --health-session-id $HEALTH_SID_Q --project-dir $PWD_Q --transcript $WTRANS_Q" \
      2>>"$SPAWN_LOG"; then
   echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) spawn ok" >> "$SPAWN_LOG" 2>/dev/null
 else

@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -487,25 +488,29 @@ def append_with_lock(target: Path, text: str) -> None:
 
 
 def _redact(agent_dir: Path, body: str) -> str:
-    """Run the body through .claude/hooks/redact-secrets.sh, if it is there.
-
-    The watcher's input is the session transcript — the same place environment
-    dumps live — and its output lands in .agent/events/, which is committed to
-    git. The shell write paths are filtered; this one has to be too. Any failure
-    returns the original text: losing an entry would be worse than failing to
-    redact one, and the shell callers make the same trade.
-    """
+    """Refuse to publish memory when redaction is unavailable or fails."""
     hook = agent_dir.parent / ".claude" / "hooks" / "redact-secrets.sh"
     if not os.access(hook, os.X_OK):
-        return body
+        raise RuntimeError("memory redactor is unavailable")
     try:
-        r = subprocess.run([str(hook)], input=body.encode("utf-8"),
+        r = subprocess.run([str(hook), "--strict"], input=body.encode("utf-8"),
                            capture_output=True, timeout=20)
         if r.returncode == 0 and r.stdout:
             return r.stdout.decode("utf-8", errors="replace")
-    except Exception:
-        pass
-    return body
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError("memory redaction failed") from exc
+    raise RuntimeError("memory redaction failed")
+
+
+def _redact_values(agent_dir: Path, value):
+    """Filter complete string values without changing schema keys or types."""
+    if isinstance(value, str):
+        return _redact(agent_dir, value) if value else value
+    if isinstance(value, dict):
+        return {key: _redact_values(agent_dir, item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_redact_values(agent_dir, item) for item in value]
+    return value
 
 
 def append_event(agent_dir: Path, body: str) -> Path:
@@ -520,7 +525,8 @@ def append_event(agent_dir: Path, body: str) -> Path:
     events = agent_dir / "events"
     events.mkdir(parents=True, exist_ok=True)
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    host = "".join(ch for ch in socket.gethostname() if ch.isalnum())[:12] or "host"
+    # Event filenames enter version control; keep machine names out of them.
+    host = hashlib.sha256(socket.gethostname().encode("utf-8")).hexdigest()[:8]
     out = events / f"{ts}-{host}-{uuid.uuid4().hex[:6]}.md"
     out.write_text(_redact(agent_dir, body), encoding="utf-8")
     render_full_context(agent_dir)
@@ -541,16 +547,17 @@ def render_full_context(agent_dir: Path) -> None:
         parts.append(snapshot.read_text(encoding="utf-8", errors="replace"))
     if events.is_dir():
         for f in sorted(events.glob("*.md")):
-            try:
-                parts.append(f.read_text(encoding="utf-8", errors="replace"))
-            except OSError:
-                continue
+            parts.append(f.read_text(encoding="utf-8", errors="replace"))
     tmp = agent_dir / f".FULL_CONTEXT.{os.getpid()}.tmp"
     try:
         tmp.write_text("".join(parts), encoding="utf-8")
         os.replace(tmp, agent_dir / "FULL_CONTEXT.md")
     except OSError:
-        tmp.unlink(missing_ok=True)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def apply_narrative(agent_dir: Path, narrative: str, slice_date: str) -> bool:
@@ -568,7 +575,7 @@ def apply_lessons(agent_dir: Path, lessons: list[dict]) -> int:
     chunks = []
     for l in lessons:
         chunks.append(f"- **{l.get('pattern','?')}** — {l.get('context','?')}\n")
-    append_with_lock(target, "\n" + "".join(chunks))
+    append_with_lock(target, _redact(agent_dir, "\n" + "".join(chunks)))
     return len(lessons)
 
 
@@ -576,6 +583,18 @@ def apply_tasks_patch(agent_dir: Path, tp: dict) -> dict:
     """Append new tasks; for updates, append a separate 'flush note' rather
     than try to rewrite existing rows (table editing in markdown is fragile;
     a flush note preserves intent without risk of mangling the table)."""
+    # Published fields follow the string schema. Numbers and other JSON values
+    # must not bypass redaction through implicit conversion during formatting.
+    for group, fields in (("add", ("name", "files", "verify")),
+                          ("update_status", ("match", "to")),
+                          ("comments", ("match", "comment"))):
+        for row in tp.get(group, []):
+            if any(field in row and not isinstance(row[field], str) for field in fields):
+                raise RuntimeError(f"tasks_patch.{group} fields must be strings")
+    # Filter complete values before formatting can shorten a credential in a
+    # task match beyond recognition. Keep schema keys out of the text filter.
+    if any(tp.get(key) for key in ("add", "update_status", "comments")):
+        tp = _redact_values(agent_dir, tp)
     counts = {"add": 0, "update_status": 0, "comments": 0}
     target = agent_dir / "TASKS.md"
     blocks: list[str] = []
@@ -639,6 +658,58 @@ def write_cursor(agent_dir: Path, sid: str, value: int) -> None:
     tmp = p.with_suffix(p.suffix + ".tmp")
     tmp.write_text(str(value))
     tmp.replace(p)  # atomic rename
+
+
+def record_health(args, stats: dict, failed: bool) -> None:
+    """Record published memory separately from pending proposals and liveness."""
+    path = args.agent_dir / "LOGS" / f".watcher-health.{args.health_session_id or args.session_id}"
+    try:
+        health = json.loads(path.read_text())
+        if (type(health.get("last_success")) is not int
+                or type(health.get("failures")) is not int):
+            raise ValueError("invalid health record")
+    except (OSError, ValueError, AttributeError):
+        health = {"last_success": 0, "failures": 0}
+    if failed:
+        health["failures"] += 1
+    elif (stats.get("narrative_applied") or stats.get("lessons_applied")
+          or any(stats.get("tasks", {}).values())):
+        health = {"last_success": int(time.time()), "failures": 0}
+    # Queued proposals, skipped cycles and empty results publish no memory.
+    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(health))
+        tmp.replace(path)
+    except OSError:
+        # An earlier success must not suppress reminders after health stops
+        # updating. Removing it needs no space for another status document.
+        path.unlink(missing_ok=True)
+        raise
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def checked_cycle(args, log) -> bool:
+    stats = {}
+    failed = False
+    try:
+        stats = run_cycle(args, log)
+        failed = "parse_error" in stats
+        log(f"cycle  {json.dumps(stats)}")
+    except Exception as exc:
+        failed = True
+        log(f"cycle FAILED: {type(exc).__name__}: {str(exc)[:300]}")
+    try:
+        record_health(args, stats, failed)
+    except OSError as exc:
+        log(f"health write FAILED: {exc}")
+        # Exit even if invalidating the previous record was refused. Liveness
+        # must not keep that record healthy; the spawn hook can retry later.
+        raise
+    return not failed
 
 
 _stop = False
@@ -749,6 +820,8 @@ def run_cycle(args, log) -> dict:
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--session-id", required=True)
+    p.add_argument("--health-session-id",
+                   help="Full health key when cursor and queue names use a short session key")
     p.add_argument("--project-dir", type=Path, required=True)
     p.add_argument("--transcript", type=Path, required=True)
     p.add_argument("--agent-dir", type=Path, default=None,
@@ -764,6 +837,9 @@ def main() -> int:
     p.add_argument("--once", action="store_true",
                    help="Run one cycle then exit (testing)")
     args = p.parse_args()
+    for key in (args.session_id, args.health_session_id or args.session_id):
+        if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*", key):
+            p.error("invalid session identifier")
 
     args.agent_dir = args.agent_dir or args.project_dir / ".agent"
     log_path = args.agent_dir / "LOGS" / f"watcher.{args.session_id[:12]}.log"
@@ -809,13 +885,12 @@ def main() -> int:
                 break
 
         try:
-            stats = run_cycle(args, log)
-            log(f"cycle  {json.dumps(stats)}")
-        except Exception as e:
-            log(f"cycle FAILED: {type(e).__name__}: {str(e)[:300]}")
+            succeeded = checked_cycle(args, log)
+        except OSError:
+            return 1
 
         if args.once:
-            break
+            return 0 if succeeded else 1
 
         # Sleep in small ticks so SIGTERM is responsive
         # Half the flush rate while Gemini is the backend: it is metered per token.
@@ -830,10 +905,9 @@ def main() -> int:
     # SHUTDOWN_GRACE alarm a stop signal armed.
     if not args.once and not reaped:
         try:
-            stats = run_cycle(args, log)
-            log(f"final cycle on shutdown: {json.dumps(stats)}")
-        except Exception as e:
-            log(f"final cycle FAILED: {type(e).__name__}: {str(e)[:300]}")
+            checked_cycle(args, log)
+        except OSError:
+            return 1
 
     log("watcher exit clean")
     return 0

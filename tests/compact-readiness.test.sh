@@ -747,6 +747,8 @@ usage 800000
 mkdir -p "$T/bin"
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/tmux"
 chmod +x "$T/bin/tmux"
+jq -n --argjson now "$(date +%s)" '{last_success: $now, failures: 0}' \
+  > "$P/.agent/LOGS/.watcher-health.$SID"
 echo "$(( $(date +%s) - 600 )):400000" > "$P/.agent/LOGS/.token-mark.$SID12"
 PATH="$T/bin:$PATH" tool_report
 has 'The watcher is being outrun' 'ratio reminder reaches the model'

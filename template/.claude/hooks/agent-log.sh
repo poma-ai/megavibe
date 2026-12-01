@@ -104,32 +104,27 @@ render() {
 
 case "$CMD" in
   append)
-    migrate_legacy
+    # Raw input stays outside project memory. Only successfully redacted bytes
+    # may become a committed event; failures are visible to the caller.
+    raw="$(mktemp "${TMPDIR:-/tmp}/megavibe-entry.XXXXXX")" || exit 1
+    staged=""
+    trap 'rm -f "$raw" ${staged:+"$staged"}' EXIT
+    cat > "$raw"
+    if [ ! -s "$raw" ] || [ -z "$(tr -d '[:space:]' < "$raw")" ]; then
+      exit 0
+    fi
     staged="$(mktemp "$AGENT_DIR/.entry.XXXXXX")" || exit 1
-    # Stage the raw entry FIRST, then redact into a sibling and swap only on
-    # success. .agent/events/ is committed to git, so a secret pasted into an
-    # entry would be pushed — but this script runs under `set -e`, and a
-    # redactor that exists yet exits nonzero must not abort the append and lose
-    # the entry. Guarding the call in an `if` keeps `set -e` out of it.
-    cat > "$staged"
     _redactor="$(dirname "$0")/redact-secrets.sh"
-    if [ -x "$_redactor" ]; then
-      # Size floor, not just non-empty: a redactor that truncates must not be
-      # mistaken for one that redacted a lot. Redaction only ever shortens by
-      # the length of the secrets it replaced.
-      _sz_in=$(wc -c < "$staged" 2>/dev/null || echo 0)
-      if "$_redactor" < "$staged" > "${staged}.red" 2>/dev/null \
-         && [ "$(wc -c < "${staged}.red" 2>/dev/null || echo 0)" -ge $(( _sz_in / 2 )) ] \
-         && [ -s "${staged}.red" ]; then
-        mv -f "${staged}.red" "$staged"
-      else
-        rm -f "${staged}.red"
-      fi
+    if [ ! -x "$_redactor" ] || ! "$_redactor" --strict < "$raw" > "$staged" 2>/dev/null \
+       || [ ! -s "$staged" ]; then
+      echo "agent-log: redaction failed; entry was not saved" >&2
+      exit 1
     fi
     if [ ! -s "$staged" ] || [ -z "$(tr -d '[:space:]' < "$staged")" ]; then
       rm -f "$staged"
       exit 0
     fi
+    migrate_legacy
     # Timestamp orders the entry; host and random suffix keep two writers in the
     # same second from ever choosing the same name.
     ts="$(date -u +%Y%m%dT%H%M%SZ)"

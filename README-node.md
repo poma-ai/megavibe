@@ -83,7 +83,7 @@ It writes the node folder and the plist and prints the line(s) that load the age
 launchctl bootstrap gui/<uid> ~/Library/LaunchAgents/com.megavibe.node.plist
 ```
 
-When the agent is already loaded and the plist did not change, nothing needs loading: the next run uses the refreshed `node.sh`. When the plist changed, `install` prints a `bootout` line first. To remove the node: `launchctl bootout gui/<uid>/com.megavibe.node`, then delete the plist and the folder.
+When the agent is already loaded and the plist did not change, nothing needs loading: the next run uses the refreshed `node.sh`. When the plist changed, `install` prints a `bootout` line first. To remove the node: `launchctl bootout gui/<uid>/com.megavibe.node`, then move its owned plist to Trash. Preserve or archive the node folder with the installation; it holds configuration and session state. Close running sessions separately. See README, **How do I uninstall?**, before moving the installation.
 
 Requires tmux, perl, and the `megavibe` and `claude` commands on the PATH that `node.sh` sets (`/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, system paths): a LaunchAgent does not see a shell profile, so a `claude` that lives only under nvm or a custom npm prefix needs a symlink in `~/.local/bin`. `megavibe assistant` keeps the PATH of the shell it runs in.
 

@@ -150,7 +150,7 @@ settings_match() {
       (.[1] | capture("^(?<gate>.*?)(?<path>\\.claude/hooks/[A-Za-z0-9._-]+\\.sh)$")) as $hook |
       $hook.path as $path |
       .[1] = ((if .[0] == "PreToolUse" and ($path | test("/(block-dangerous-bash|block-public-push|rm-to-trash|enforce-pr-format|block-stray-working-context|block-permission-hooks)\\.sh$"))
-               then $runner else $hook.gate end) + "\"" + $root + "/" + $path + "\"")
+               then $runner else $hook.gate end) + (($root + "/" + $path) | @sh))
     ))' "$project/.claude/settings.json" >/dev/null
 }
 runner='"$HOME/.megavibe/scripts/guard-run.sh" '
@@ -166,7 +166,7 @@ for project in "$T/fresh project" "$T/existing"; do
 done
 check 'init installs an executable wrapper' test -x "$T/init-home/.megavibe/scripts/guard-run.sh"
 project="$T/fresh project"
-registered=$(jq -r '.hooks.PreToolUse[].hooks[].command | select(endswith("/block-dangerous-bash.sh\""))' "$project/.claude/settings.json")
+registered=$(jq -r '.hooks.PreToolUse[].hooks[].command | select(contains("/block-dangerous-bash.sh"))' "$project/.claude/settings.json")
 RC=0
 OUT=$(payload "$project" 'sudo pkill -9 node' | HOME="$T/init-home" bash -c "$registered" 2>&1) || RC=$?
 check 'init-registered wrapper invokes the project guard' verdict 2 'Blocked:'
@@ -189,7 +189,7 @@ git -C "$T/repo" worktree add --detach -q "$T/repo-feature" HEAD
 ln -s "$T/repo/.claude" "$T/repo-feature/.claude"
 HOME="$T/init-home" bash "$REPO/init.sh" "$T/repo-feature" > "$T/init.log" 2>&1
 check 'linked worktree init writes its paths to shared settings' settings_match "$T/repo-feature" "$runner"
-registered=$(jq -r '.hooks.PreToolUse[].hooks[].command | select(endswith("/block-dangerous-bash.sh\""))' "$T/repo/.claude/settings.json")
+registered=$(jq -r '.hooks.PreToolUse[].hooks[].command | select(contains("/block-dangerous-bash.sh"))' "$T/repo/.claude/settings.json")
 mv "$T/repo-feature" "$T/repo-feature-away"
 RC=0
 OUT=$(payload "$T/repo" 'echo hello' | HOME="$T/init-home" CLAUDE_PROJECT_DIR="$T/repo" bash -c "$registered" 2>&1) || RC=$?

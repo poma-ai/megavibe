@@ -18,8 +18,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
+import os
+import subprocess
 import sys
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -118,8 +122,8 @@ def main() -> int:
             print(f"  {f.name}: {len(pending)} pending")
         return 0
 
-    next_num = next_decision_number(decisions_md)
-    accepted_blocks: list[str] = []
+    accepted_rows: list[dict] = []
+    reviewed_files: dict[Path, list[tuple[int, dict, dict]]] = {}
     counts = {"accepted": 0, "rejected": 0, "skipped": 0}
 
     for f in files:
@@ -127,6 +131,7 @@ def main() -> int:
         pending_idx = [i for i, r in enumerate(rows) if r.get("status") == "pending"]
         if not pending_idx:
             continue
+        reviewed_files[f] = []
 
         for n, i in enumerate(pending_idx, 1):
             row = rows[i]
@@ -136,38 +141,72 @@ def main() -> int:
                 choice = prompt_user(row, n, len(pending_idx))
 
             if choice == "q":
-                # Persist whatever we decided so far in this file before exiting
-                write_rows(f, rows)
-                if accepted_blocks:
-                    _flush_accepted(decisions_md, accepted_blocks)
-                _summary(counts)
-                return 0
+                return _finish_review(decisions_md, accepted_rows, reviewed_files, counts)
             elif choice == "a":
-                accepted_blocks.append(render_decision_row(next_num, row))
-                rows[i]["status"] = "accepted"
-                rows[i]["reviewed_at"] = datetime.now(timezone.utc).isoformat()
-                next_num += 1
+                accepted_rows.append(row)
+                reviewed_files[f].append((i, row, {
+                    "status": "accepted", "reviewed_at": datetime.now(timezone.utc).isoformat()}))
                 counts["accepted"] += 1
             elif choice == "r":
-                rows[i]["status"] = "rejected"
-                rows[i]["reviewed_at"] = datetime.now(timezone.utc).isoformat()
+                reviewed_files[f].append((i, row, {
+                    "status": "rejected", "reviewed_at": datetime.now(timezone.utc).isoformat()}))
                 counts["rejected"] += 1
             else:  # s = skip — leave as pending
                 counts["skipped"] += 1
 
-        write_rows(f, rows)
+    return _finish_review(decisions_md, accepted_rows, reviewed_files, counts)
 
-    if accepted_blocks:
-        _flush_accepted(decisions_md, accepted_blocks)
+
+def _finish_review(decisions_md: Path, accepted_rows: list[dict],
+                   reviewed_files: dict[Path, list[tuple[int, dict, dict]]], counts: dict) -> int:
+    try:
+        # Validate every reviewed queue before publishing anything. Keep the
+        # watcher locks through publication, ordered to avoid review deadlocks.
+        with ExitStack() as locks:
+            updated_queues = []
+            for path, changes in sorted(reviewed_files.items()):
+                if not changes:
+                    continue
+                lock = locks.enter_context(path.with_suffix(path.suffix + ".lock").open("a"))
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                rows = load_rows(path)
+                for index, original, update in changes:
+                    if index >= len(rows) or rows[index] != original:
+                        raise RuntimeError(f"reviewed row changed in {path}; queue left unchanged")
+                    rows[index].update(update)
+                updated_queues.append((path, rows))
+            # Keep the queues retryable until redacted decisions have been saved.
+            if accepted_rows:
+                _flush_accepted(decisions_md, accepted_rows)
+            for path, rows in updated_queues:
+                write_rows(path, rows)
+    except (OSError, RuntimeError) as exc:
+        print(f"review-decisions: {exc}", file=sys.stderr)
+        return 1
     _summary(counts)
     return 0
 
 
-def _flush_accepted(decisions_md: Path, blocks: list[str]) -> None:
+def _flush_accepted(decisions_md: Path, rows: list[dict]) -> None:
+    hook = decisions_md.parent.parent / ".claude/hooks/redact-secrets.sh"
+    if not os.access(hook, os.X_OK):
+        raise RuntimeError("memory redactor is unavailable; accepted decisions were not saved")
     decisions_md.parent.mkdir(parents=True, exist_ok=True)
-    with decisions_md.open("a") as f:
-        f.write("\n" + "".join(blocks))
-    print(f"\n  appended {len(blocks)} row(s) → {decisions_md}")
+    with decisions_md.with_suffix(decisions_md.suffix + ".lock").open("a") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        next_num = next_decision_number(decisions_md)
+        blocks = [render_decision_row(next_num + i, row) for i, row in enumerate(rows)]
+        try:
+            result = subprocess.run([str(hook), "--strict"],
+                                    input=("\n" + "".join(blocks)).encode("utf-8"),
+                                    capture_output=True, timeout=20)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError("memory redaction failed; accepted decisions were not saved") from exc
+        if result.returncode != 0 or not result.stdout:
+            raise RuntimeError("memory redaction failed; accepted decisions were not saved")
+        with decisions_md.open("a", encoding="utf-8") as f:
+            f.write(result.stdout.decode("utf-8", errors="replace"))
+    print(f"\n  appended {len(rows)} row(s) → {decisions_md}")
 
 
 def _summary(counts: dict) -> None:

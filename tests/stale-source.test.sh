@@ -18,6 +18,8 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 # Source repo: this tree, two commits (A older, B newer), plus a diverged side branch.
 SRC="$T/src"; mkdir -p "$SRC"
 for f in init.sh template; do cp -R "$REPO/$f" "$SRC/$f"; done
+mkdir -p "$SRC/scripts"
+cp "$REPO/scripts/guard-run.sh" "$REPO/scripts/project-files.py" "$SRC/scripts/"
 git -C "$SRC" init -q -b main
 git -C "$SRC" add -A >/dev/null; git -C "$SRC" commit -q -m A
 A=$(git -C "$SRC" rev-parse HEAD)
@@ -72,7 +74,7 @@ run_init "$T/wtA" "$B" MEGAVIBE_INIT_ALLOW_STALE=0
 check "ALLOW_STALE=0 still refuses" '[ "$LAST_RC" = 1 ]'
 
 # Non-git copy of the older tree.
-rm -rf "$T/plain"; mkdir -p "$T/plain"; cp -R "$T/wtA/init.sh" "$T/wtA/template" "$T/plain/"
+rm -rf "$T/plain"; mkdir -p "$T/plain"; cp -R "$T/wtA/init.sh" "$T/wtA/template" "$T/wtA/scripts" "$T/plain/"
 run_init "$T/plain" "$B"
 check "non-git copy proceeds" '[ "$LAST_RC" = 0 ] && installed'
 

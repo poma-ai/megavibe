@@ -8,7 +8,8 @@ PASS=0; FAIL=0
 ok() { PASS=$((PASS + 1)); }
 bad() { FAIL=$((FAIL + 1)); printf 'FAIL: %s\n' "$1"; }
 eq() { if [ "$2" = "$3" ]; then ok; else bad "$1: got [$2] want [$3]"; fi; }
-H="$T/h"; mkdir -p "$H/.megavibe/scripts"; cp "$REPO/scripts/memory-config.sh" "$H/.megavibe/scripts/"
+H="$T/h"; mkdir -p "$H/.megavibe/scripts"
+cp "$REPO/scripts/memory-config.sh" "$REPO/scripts/project-files.py" "$H/.megavibe/scripts/"
 cp "$REPO/megavibe" "$H/.megavibe/megavibe"
 F="$H/.claude/settings.json"
 mv_() { HOME="$H" MEGAVIBE_HOME="$H/.megavibe" CLAUDE_CONFIG_DIR="$H/.claude" bash "$H/.megavibe/megavibe" memory "$@" 2>&1; }

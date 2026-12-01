@@ -303,11 +303,10 @@ COUNT=$(cat "$COUNTER_FILE" 2>/dev/null || echo "0")
 
 # --- Context pressure: tiered nudges + watcher ratio nudge ---
 # Runs on EVERY PostToolUse. Two distinct paths now:
-#   (a) Claude-facing tier nudges (50/75/90% of harness threshold) — only
-#       when the context-watcher is OFF; otherwise the watcher keeps
-#       .agent/ fresh and tier nudges become noise.
-#   (b) Model-facing nudge (the "ratio nudge") — fires once per
-#       session when the watcher IS on but context has grown faster than
+#   (a) Tier reminders (50/75/90% of harness threshold) when the watcher
+#       lacks a recent successful flush or has repeated failures.
+#   (b) The ratio reminder fires once per
+#       session when the watcher is healthy but context has grown faster than
 #       the watcher can keep up with (>400K tokens AND token-gain-per-hour
 #       to agent-write-per-hour ratio is poor). The statusline already
 #       shows token usage continuously, so this is rare and informational.
@@ -333,15 +332,16 @@ if [ "$IN_COOLDOWN" -eq 1 ] && [ -f "$COMPACT_TIER_FILE" ]; then
   echo "0" > "$COMPACT_TIER_FILE" 2>/dev/null || true
 fi
 
-# Watcher gate: if the context-watcher daemon is alive for this session
-# (named tmux session 'mvw-<sid>'), it is keeping .agent/ files fresh
-# between turns and Claude doesn't need in-session nudges to flush.
-# Suppress tier nudges entirely when watcher is active — they become noise
-# without value. The user can still see context size in the statusline.
-# When watcher is OFF (opted-out or prerequisites missing), tier nudges
-# remain the safety net.
+# Suppress reminders only after a durable flush within the last 15 minutes.
+# Two failed cycles restore reminders even while the tmux session stays alive.
+# Missing, malformed, future or expired health records keep the safety net on.
 WATCHER_ACTIVE=0
-if command -v tmux >/dev/null 2>&1 && tmux has-session -t "mvw-${SID}" 2>/dev/null; then
+if jq -e --argjson now "$(date +%s)" '
+     (.last_success | type) == "number" and (.failures | type) == "number"
+     and .last_success > 0 and .last_success <= $now
+     and ($now - .last_success) <= 900 and .failures >= 0 and .failures < 2
+   ' "$LOGDIR/.watcher-health.${SID_FULL}" >/dev/null 2>&1 \
+   && command -v tmux >/dev/null 2>&1 && tmux has-session -t "mvw-${SID}" 2>/dev/null; then
   WATCHER_ACTIVE=1
 fi
 
@@ -588,9 +588,8 @@ if [ "$IN_COOLDOWN" -eq 1 ]; then
   POST_COMPACT_GRACE=1
 fi
 
-# Threshold nudge (first hit) — suppressed during post-compact grace AND
-# when the context-watcher is alive (the watcher writes .agent/ between
-# turns; nagging Claude to flush is redundant and noisy).
+# Threshold reminders are suppressed during post-compact grace and while the
+# watcher has recent successful writes with fewer than two failed cycles.
 if [ "$POST_COMPACT_GRACE" -eq 0 ] && [ "$WATCHER_ACTIVE" -eq 0 ] && [ -z "$_TE_AGENT" ]; then
   if [ "$COUNT" -eq "$NUDGE_THRESHOLD" ] 2>/dev/null; then
     NUDGE_MSG="⚠️ $COUNT tool calls since last .agent/ update. Record current state now: .claude/hooks/agent-log.sh append (never edit FULL_CONTEXT.md, it is rendered), plus DECISIONS.md and TASKS.md where they changed."

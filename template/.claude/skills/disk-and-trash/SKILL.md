@@ -5,7 +5,9 @@ description: Disk space and Trash mechanics. Load when disk space is low or a di
 
 # Disk space and the Trash: mechanics
 
-The rules (deletions go to the Trash and never bypass it, never empty the Trash, a remote host has no Trash, a round is not done while its copies exist, the scratch budget) are in the protocol, `~/.claude/CLAUDE.md`, "Deletions go to the Trash" and "Disk space is finite". This skill holds the mechanics.
+The rules (ordinary deletions go to Trash, with the documented permanent managed-cleanup exceptions, never empty the Trash, a remote host has no Trash, a round is not done while its copies exist, the scratch budget) are in the protocol, `~/.claude/CLAUDE.md`, "Ordinary deletions go to Trash" and "Disk space is finite". This skill holds the mechanics.
+
+Managed cleanup bypasses Trash: marked review copies have no age delay; session unit cleanup has no age delay for eligible attributed temp; session-end cleanup retains changes from the last hour; the orphan sweep defaults to 24 hours; verified worktree removal has no age delay. Short session temp and session scratchpad cleanup honor `.keep`, but review-copy removal and shared-temp registrations provide no general `.keep` guarantee. These helpers do not create Trash recovery copies. Preserve needed files elsewhere first. See README, **Permanent managed cleanup exceptions**, for ownership boundaries and limits.
 
 ## Disk warnings
 
