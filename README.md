@@ -555,7 +555,7 @@ Not in your home directory: there `.claude/` is your user-level config, so hooks
 | Project hooks, including the Stop check, periodic report and SessionEnd cleanup | `.claude/hooks/` |
 | Rules (3 files) | `.claude/rules/`: the `shared-memory` stub (eager) and two path-scoped rules (`deliverables`, `claude-md-authoring`). Rule files megavibe used to ship there (`delegation`, `spinouts`, `process-discipline`, `prod-access-discipline`) are now skills; `rules-dedupe.sh --init` removes their untracked copies (those still carrying megavibe's heading) from the project and from megavibe parents. Claude Code also loads the rules of every parent directory, so a megavibe project nested in another (`~/dev/proj` under `~/dev`) keeps no copy of the rules the parent carries: `rules-dedupe.sh` (run by `init.sh` and on session start and resume) removes the project's untracked copies (identical ones at session start, any under `init.sh`, which always overwrote them) and reinstalls one, from the next session, if no copy exists anywhere up the tree. Copies tracked by git, linked, or edited (outside `init.sh`) are kept |
 | Plan storage | `.agent/PLANS/` (native `plansDirectory`) |
-| Skills (10 commands, 7 procedures) | `.claude/skills/`. A skill's description is listed in every session; its body loads only when the task matches it |
+| Skills (10 commands, 7 procedures) | `.claude/skills/`. A model-invocable skill's description is listed in every session and its body loads only when the task matches it; a manual-only skill (such as `retro`) is not offered to the model and loads when the user types it |
 | Agents (1 fallback) | `.claude/agents/` |
 | Hook config | `.claude/settings.json` |
 | Context structure | `.agent/` |
@@ -596,11 +596,11 @@ Everything in the protocol (`~/.claude/CLAUDE.md`) and every unscoped file in `.
 | `prod-access-discipline` | exec is a write, request classification, staging on production data, incident response | touching a live production system |
 | `compaction-lifecycle` | the readiness check, compaction hooks, nudges, the watcher, which command when | `compact-readiness.sh`, `agent-log.sh fold` |
 | `disk-and-trash` | disk thresholds, session temp, worktree audit, startup sweep, Trash review | low disk, scratch over budget, a Trash review |
-| `debugging` | building a red feedback loop before hypotheses, running shell as the product runs it, fixing the shared cause, verifying | a bug, regression or flaky result that is not obvious on first read |
+| `debugging` | building a red feedback loop before hypotheses, running shell as the product runs it, fixing the shared cause, verifying | a bug, regression or flaky result that is not obvious on first read (no protocol pointer: loads by description only) |
 
 `deliverables` and `claude-md-authoring` stay rules but are path-scoped (`paths:` front matter): Claude Code loads them when a matching file (`megavibe-deliverables/**`, a `CLAUDE.md`, a `SKILL.md`) is read. The protocol carries the deliverables rules a session needs before that (the `Asked for` row, D-blocks, the phone copy).
 
-Measured on this repository's template (bytes of text loaded eagerly into a downstream project; tokens from `/context`, which counted the 54,287-byte protocol as 19.1k tokens, about 2.84 bytes per token):
+Measured on this repository's template before `debugging` added its one 62-character description to the skill listing (bytes of text loaded eagerly into a downstream project; tokens from `/context`, which counted the 54,287-byte protocol as 19.1k tokens, about 2.84 bytes per token):
 
 | | Protocol | Unscoped rules | Skill listing | Style prompt | Total |
 |---|---|---|---|---|---|
