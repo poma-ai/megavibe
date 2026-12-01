@@ -6,6 +6,7 @@
 # (template/.claude/hooks/phase-state.sh). `chat` = reported, not working; no file = never reported.
 # Session id defaults to $CLAUDE_CODE_SESSION_ID. Exit 2 on a bad phase or id, 1 when the file cannot be written.
 set -euo pipefail
+[ "${MEGAVIBE_PHASE:-}" != 0 ] || exit 0
 PHASE="${1:-}"; SID="${2:-${CLAUDE_CODE_SESSION_ID:-}}"
 case "$PHASE" in chat|research|spec|build|review|done) ;; *) echo "megavibe phase: phase must be chat|research|spec|build|review|done" >&2; exit 2 ;; esac
 [[ $SID =~ ^[0-9A-Za-z-]{1,64}$ ]] || { echo "megavibe phase: session id missing or invalid (set CLAUDE_CODE_SESSION_ID or pass it)" >&2; exit 2; }

@@ -73,6 +73,16 @@ command -v jq >/dev/null && {
   hook '{"hook_event_name":"SessionStart","source":"startup","session_id":"'$SID'"}'
   check "SessionStart prunes phase files older than 7 days, keeps recent ones, silent" '[ ! -e "$T/phase/old-sid" ] && [ -e "$T/phase/new-sid" ] && [ "$RC" = 0 ] && [ -z "$OUT" ]'
 }
+rm -rf "$T/off"
+env -u CLAUDE_CODE_SESSION_ID MEGAVIBE_PHASE=0 MEGAVIBE_HOME="$T/off" bash "$S" build "$SID" >/dev/null 2>&1; rc=$?
+check "MEGAVIBE_PHASE=0: phase.sh exits 0 and writes nothing" '[ $rc = 0 ] && [ ! -e "$T/off" ]'
+command -v jq >/dev/null && {
+  mkdir -p "$T/off/scripts" "$T/off/phase"; cp "$S" "$T/off/scripts/phase.sh"; echo keep > "$T/off/phase/$SID"
+  printf '%s' '{"hook_event_name":"SessionEnd","session_id":"'$SID'"}' | env MEGAVIBE_PHASE=0 MEGAVIBE_HOME="$T/off" bash "$H" > "$T/hook.out" 2>&1; rc=$?
+  check "MEGAVIBE_PHASE=0: SessionEnd hook leaves the file, exit 0, silent" '[ $rc = 0 ] && [ -f "$T/off/phase/$SID" ] && [ ! -s "$T/hook.out" ]'
+  printf '%s' '{"hook_event_name":"SessionStart","source":"startup","session_id":"'$SID'"}' | env MEGAVIBE_PHASE=0 MEGAVIBE_HOME="$T/off" bash "$H" > "$T/hook.out" 2>&1
+  check "MEGAVIBE_PHASE=0: SessionStart does not write chat" '[ "$(cat "$T/off/phase/$SID")" = keep ] && [ ! -s "$T/hook.out" ]'
+}
 # a symlinked phase directory must not redirect writes or deletions onto the link target
 mkdir -p "$T/lt" "$T/ln"; echo keep > "$T/lt/$SID"; chmod 755 "$T/lt"; ln -s "$T/lt" "$T/ln/phase"
 env -u CLAUDE_CODE_SESSION_ID MEGAVIBE_HOME="$T/ln" bash "$S" build "$SID" >/dev/null 2>&1; rc=$?

@@ -2,6 +2,7 @@
 # DO NOT use set -e — advisory hook, always exits 0, prints nothing.
 # SessionStart (startup|resume|clear) -> phase chat; SessionEnd -> remove the phase file. Runs in every initialised project and every session in it
 # (no .agent guard, not tied to dispatch; without jq it does nothing, so a stale file stays until the session id is reused): megavibe-observer reads ~/.megavibe/phase/<session id>. A compact keeps the phase.
+[ "${MEGAVIBE_PHASE:-}" != 0 ] || exit 0   # MEGAVIBE_PHASE=0 (env block of settings, user or project) switches the feature off
 command -v jq &>/dev/null || exit 0
 INFO=$(cat | jq -r '[(.hook_event_name // ""), (.session_id // ""), (.source // "")] | map(tostring) | if any(.[]; test("[\u0000-\u001f\u007f]")) then "" else join("\u001f") end' 2>/dev/null) || exit 0
 IFS=$'\037' read -r HEV SID SRC <<< "$INFO"
