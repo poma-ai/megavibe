@@ -10,7 +10,7 @@ set -euo pipefail
 # 1. Checks setup (installs if missing)
 # 2. Inits/updates current directory (hooks synced, .agent/ preserved)
 # 3. Shows open task hint if applicable
-# 4. Launches claude --dangerously-skip-permissions
+# 4. Launches Claude with bypass permissions by default
 #
 # Session management is handled entirely via slash commands inside Claude:
 #   /catchup  — review project state + open tasks from previous work
@@ -2066,10 +2066,8 @@ if [ -n "$SOURCE_TEMPLATE" ] && [ -f "$SOURCE_TEMPLATE/CLAUDE.md" ]; then
 fi
 
 # The personal assistant's folder ($MEGAVIBE_HOME/personal) is a project too,
-# but nothing launches `megavibe` in it, so its hooks stayed at whatever an
-# earlier init.sh run wrote: found four months stale, without rm-to-trash, on a
-# session that runs with --dangerously-skip-permissions. Sync it here after
-# the templates and init.sh are synced.
+# and defaults to --dangerously-skip-permissions. Keep its guard hooks
+# current by syncing after the templates and init.sh are synced.
 #
 # "Due" is a comparison, not a flag: a checksum of the installed init.sh and
 # template tree against the one recorded by the last successful sync. The sum
@@ -2691,8 +2689,8 @@ fi
 
 # Never in the home directory. Its .claude/ is the user scope: init.sh would put
 # every project hook there, where it fires in all projects (twice where a project
-# has its own), and a session here would run with bypassed permissions but none
-# of the guard hooks. init.sh refuses too; this stops the launch before the lock
+# has its own), and a session here would lack guard hooks in any permission
+# mode. init.sh refuses too; this stops the launch before the lock
 # creates ~/.agent. -ef compares the inode (symlinks, case variants on APFS).
 if [ -n "${HOME:-}" ] && [ . -ef "$HOME" ]; then
   echo -e "  ${YELLOW}megavibe does not run in your home directory${RESET} (its .claude/ is your user-level config)."
@@ -3083,6 +3081,21 @@ if $IS_RESUME; then
   exit 0
 fi
 
+# Only normal project launches use the environment preference. PA/node folders
+# keep bypass; the dedicated resume path above is unchanged.
+PERMISSION_MODE=bypassPermissions
+if ! [ . -ef "$MEGAVIBE_HOME/personal" ] && ! [ . -ef "$MEGAVIBE_HOME/node" ]; then
+  PERMISSION_MODE="${MEGAVIBE_PERMISSION_MODE-bypassPermissions}"
+fi
+case "$PERMISSION_MODE" in
+  bypassPermissions) PERMISSION_ARGS=(--dangerously-skip-permissions) ;;
+  acceptEdits|auto|manual|dontAsk|plan)
+    PERMISSION_ARGS=(--permission-mode "$PERMISSION_MODE") ;;
+  *)
+    echo "megavibe: invalid MEGAVIBE_PERMISSION_MODE; expected bypassPermissions, acceptEdits, auto, manual, dontAsk or plan" >&2
+    exit 1 ;;
+esac
+
 # ─── Fresh start: check for existing lock ────────────────────────────
 
 if [ -d "$LOCK_DIR" ]; then
@@ -3298,7 +3311,11 @@ fi
 # ─── Startup tips ────────────────────────────────────────────────────
 
 echo ""
-echo -e "  ${BOLD}Permissions auto-approved.${RESET} Press ${BOLD}Shift+Tab${RESET} to toggle manual approval."
+case "$PERMISSION_MODE" in
+  bypassPermissions)
+    echo -e "  ${BOLD}Permissions auto-approved.${RESET} Press ${BOLD}Shift+Tab${RESET} to toggle manual approval." ;;
+  *) echo -e "  ${BOLD}Permission mode: $PERMISSION_MODE.${RESET}" ;;
+esac
 # Probe poma-memory in the current Python env. Distinguishes "binary exists
 # but not importable" (common pyenv-per-project gotcha) from "not installed".
 # Keeps the startup echo honest — don't promise what isn't there.
@@ -3371,7 +3388,7 @@ compute_router_args "$@"
 [ -n "$ROUTER_NOTE" ] && [ "$ROUTER_NOTE" != "normal: no change" ] && echo -e "  ${DIM}router: ${ROUTER_NOTE}  (MEGAVIBE_ROUTER=0 to disable; --model/--effort to choose yourself)${RESET}"
 
 while true; do
-  CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX="$(rc_name_prefix)" launch_claude --dangerously-skip-permissions --remote-control ${STYLE_ARGS[@]+"${STYLE_ARGS[@]}"} ${ROUTER_ARGS[@]+"${ROUTER_ARGS[@]}"} ${CLAUDE_EXTRA_ARGS[@]+"${CLAUDE_EXTRA_ARGS[@]}"} &
+  CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX="$(rc_name_prefix)" launch_claude ${PERMISSION_ARGS[@]+"${PERMISSION_ARGS[@]}"} --remote-control ${STYLE_ARGS[@]+"${STYLE_ARGS[@]}"} ${ROUTER_ARGS[@]+"${ROUTER_ARGS[@]}"} ${CLAUDE_EXTRA_ARGS[@]+"${CLAUDE_EXTRA_ARGS[@]}"} &
   CLAUDE_PID=$!
   # Patch the lock with claude's actual PID (not the bash wrapper's $$)
   update_lock_pid "$CLAUDE_PID"

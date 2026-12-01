@@ -20,9 +20,8 @@ Megavibe is installed with `curl | bash` and then changes how Claude Code runs.
 Stated plainly, because you should decide before pasting:
 
 - **Permission prompts are disabled by default.** The `megavibe` wrapper launches
-  Claude with `--dangerously-skip-permissions`, so the agent acts without asking.
-  That is the point (unattended runs), and it is a real trade — run plain `claude`
-  in a project if you want prompts back.
+  Claude with `--dangerously-skip-permissions` unless you choose another
+  [permission mode](#permission-modes). Guard hooks remain active in every mode.
 - **Commits get a co-author trailer** (`megavibe <megavibe@poma-ai.com>`) so
   agent-assisted commits are identifiable. Change it in
   `~/.claude/settings.json` under `attribution`, or clear it.
@@ -101,6 +100,36 @@ default `~/.megavibe`). Commands that do not bootstrap, including help, version,
 update and node, still work there.
 
 ---
+
+## Permission modes
+
+For normal project sessions, run `MEGAVIBE_PERMISSION_MODE=auto megavibe`
+or export `MEGAVIBE_PERMISSION_MODE` in your shell. The default is unchanged:
+unset or `bypassPermissions` keeps
+`--dangerously-skip-permissions`; other values pass `--permission-mode MODE`.
+Empty or unknown values fail before Claude starts. Megavibe does not read this
+preference from settings files or provide a new launcher flag.
+
+| Mode | Unattended sessions |
+|------|---------------------|
+| `bypassPermissions` | Skips ordinary permission prompts; guard hooks still block or ask about guarded actions. |
+| `auto` | Automatically assesses actions and can deny them when no human can approve. |
+| `acceptEdits` | Automatically accepts file edits; other actions can still need approval. |
+| `manual` | Uses ordinary permission rules and prompts; work can wait for approval. |
+| `dontAsk` | Denies actions that would need a permission prompt. |
+| `plan` | Starts with read-only planning; approval is needed before implementation. |
+
+Do not combine this variable with Claude permission flags (`--permission-mode`,
+`--dangerously-skip-permissions`, or `--allow-dangerously-skip-permissions`).
+Megavibe forwards those arguments unchanged; Claude Code decides how to handle
+any combination. Guard hooks remain active in every mode.
+
+PA and node launches, including their template scripts and folders, keep
+`--dangerously-skip-permissions`. Attaching, the dedicated `--resume` path,
+and restart helpers are unchanged; no permission choice is saved for a restart.
+A new normal project launch uses the default unless the variable is still set.
+The dedicated resume path still passes `--dangerously-skip-permissions`,
+including when a restart uses it.
 
 ## What Does It Actually Do?
 
@@ -322,9 +351,9 @@ The hook speaks only when **unresolved `unsure` and `restore-candidate` items** 
 | Back up | moved to `MEGAVIBE_TRASH_BACKUP_DIR`, by default `megavibe-trash-backup/` in iCloud Drive (or in `~` without iCloud), under the date and the original path |
 | Mark droppable | left in the Trash and reported by `status`, so the user can empty the Trash knowing what is in it; the review itself never deletes it; only the user, or the Trash greenlight script behind a permission prompt (below), empties it |
 
-Nothing in the review deletes. Megavibe sessions run with permissions bypassed, and an agent can forge any consent check it runs itself (environment overrides, appends to the session transcript, a pseudo-terminal), so no consent check lives in the review: "droppable" items stay in the Trash, and `status` reports how many and how big they are so emptying the Trash is an informed choice. The emptying is a separate script behind a permission prompt the human answers (next paragraph), or Finder. Keep and Mark droppable leave an item reviewable: a later group can still restore or back it up (`pending --all` lists them). Review restore/backup actions first move the recorded entry atomically into a private claim directory and checks its inode there, so nothing can swap it between the check and the action; checks that can fail (creating the parent, the backup directory) run before the claim, a failure after it puts the item back, and the next `apply` puts back anything an interrupted run left behind. A move to another volume copies (with `ditto`: resource forks, extended attributes, ACLs; a symlink as a symlink) to an exclusively created staging name, publishes with a no-replace rename, and leaves the original in the Trash: removing it would be a real delete. `status` reports unresolved count/size, queued classification or backups, droppable count/size, interrupted claims, and the cumulative number closed after manual emptying or putting back. Accessible missing entries are closed quietly by `status`, `pending` and the arrival worker (never by the per-call hook, which only skips them); unmounted volumes and claims are retained. A rename within the Trash is followed by identity when unambiguous. Groups are registered with `trash-review.py group`, which prints a summary line per group to quote in the question. `python3 ~/.megavibe/scripts/trash-review.py status` (counts) and `pending` (the items) work from any terminal. The ledger is best effort: without `python3`, or for an item whose entry cannot be found in its volume's Trash afterwards, the delete still goes to the Trash. `MEGAVIBE_TRASH_REVIEW=0` switches the hook off. Tests: `/bin/bash tests/trash.test.sh` and `/bin/bash tests/trash-arrival.test.sh` (scratch homes only).
+Nothing in the review deletes. Megavibe sessions default to bypassed permissions, and an agent can forge any consent check it runs itself (environment overrides, appends to the session transcript, a pseudo-terminal), so no consent check lives in the review: "droppable" items stay in the Trash, and `status` reports how many and how big they are so emptying the Trash is an informed choice. The emptying is a separate script behind a permission prompt the human answers (next paragraph), or Finder. Keep and Mark droppable leave an item reviewable: a later group can still restore or back it up (`pending --all` lists them). Review restore/backup actions first move the recorded entry atomically into a private claim directory and checks its inode there, so nothing can swap it between the check and the action; checks that can fail (creating the parent, the backup directory) run before the claim, a failure after it puts the item back, and the next `apply` puts back anything an interrupted run left behind. A move to another volume copies (with `ditto`: resource forks, extended attributes, ACLs; a symlink as a symlink) to an exclusively created staging name, publishes with a no-replace rename, and leaves the original in the Trash: removing it would be a real delete. `status` reports unresolved count/size, queued classification or backups, droppable count/size, interrupted claims, and the cumulative number closed after manual emptying or putting back. Accessible missing entries are closed quietly by `status`, `pending` and the arrival worker (never by the per-call hook, which only skips them); unmounted volumes and claims are retained. A rename within the Trash is followed by identity when unambiguous. Groups are registered with `trash-review.py group`, which prints a summary line per group to quote in the question. `python3 ~/.megavibe/scripts/trash-review.py status` (counts) and `pending` (the items) work from any terminal. The ledger is best effort: without `python3`, or for an item whose entry cannot be found in its volume's Trash afterwards, the delete still goes to the Trash. `MEGAVIBE_TRASH_REVIEW=0` switches the hook off. Tests: `/bin/bash tests/trash.test.sh` and `/bin/bash tests/trash-arrival.test.sh` (scratch homes only).
 
-**Trash greenlight.** `~/.megavibe/scripts/trash-empty.sh` deletes the items arrival classification or the review marked droppable; `trash-empty.sh --all` empties the whole Trash, including what the ledger never saw. It is the supported path for emptying Trash from a session. The commands under **Permanent managed cleanup exceptions** also permanently delete files outside Trash. What gates it is not a check the agent could run itself from a Bash command but Claude Code's own permission prompt. `setup.sh` (macOS) adds three `permissions.ask` rules to `~/.claude/settings.json` (and to `$CLAUDE_CONFIG_DIR/settings.json` when that is set), as a union with the ones you already have, never replacing a list: `Bash(~/.megavibe/scripts/trash-empty.sh *)`, the same path with `$HOME` expanded, and the catch-all `Bash(*trash-empty*)`. Per Claude Code's documentation an ask rule still prompts under `bypassPermissions` (the mode `megavibe` launches with), the `Monitor` tool follows the same Bash rules, and under Remote Control the prompt is forwarded to the phone: your Yes or No there is the decision. In a plain `claude` session in `dontAsk` mode the call is denied instead of prompting. Check it once on your machine: ask Claude to run the script while nothing is droppable; a prompt must appear in the terminal and on the phone, and No must leave `empty.log` unchanged.
+**Trash greenlight.** `~/.megavibe/scripts/trash-empty.sh` deletes the items arrival classification or the review marked droppable; `trash-empty.sh --all` empties the whole Trash, including what the ledger never saw. It is the supported path for emptying Trash from a session. The commands under **Permanent managed cleanup exceptions** also permanently delete files outside Trash. What gates it is not a check the agent could run itself from a Bash command but Claude Code's own permission prompt. `setup.sh` (macOS) adds three `permissions.ask` rules to `~/.claude/settings.json` (and to `$CLAUDE_CONFIG_DIR/settings.json` when that is set), as a union with the ones you already have, never replacing a list: `Bash(~/.megavibe/scripts/trash-empty.sh *)`, the same path with `$HOME` expanded, and the catch-all `Bash(*trash-empty*)`. Per Claude Code's documentation an ask rule still prompts under `bypassPermissions` (the default mode in `megavibe`), the `Monitor` tool follows the same Bash rules, and under Remote Control the prompt is forwarded to the phone: your Yes or No there is the decision. In `dontAsk` mode the call is denied instead of prompting. Check it once on your machine: ask Claude to run the script while nothing is droppable; a prompt must appear in the terminal and on the phone, and No must leave `empty.log` unchanged.
 
 What this guarantees, stated precisely: **the script runs only when Claude Code's own shell was given exactly the approved command, which Claude Code prompts for, unless the agent has rewritten Claude Code's own configuration (permission hooks, settings, plugins) or writes deleting code of its own.** It does not prove that a human answered the prompt. Those two cases are a documented boundary, not something this feature chases to the end; the cheap guards are below, and managed settings close the settings-file route for the ask rules but not for hooks (`allowManagedHooksOnly` would, and would also switch off megavibe's own hooks).
 
@@ -546,7 +575,7 @@ A session hands you work in one visible place instead of burying it in the hidde
 
 ### Per-project (automatic on first `megavibe` run)
 
-Not in your home directory: there `.claude/` is your user-level config, so hooks installed into it would fire in every project, and a session there would run with bypassed permissions but no guard hooks. `megavibe` refuses to start in `~` (cd into a project, or run plain `claude`), and `init.sh ~` installs nothing. In a folder that is not a repo but holds several (an umbrella like `~/dev`), the launcher names the repos whose own `.agent/` log is newest: there, memory and `.agent/` are one bucket for all of them and, by default, no repo's own decisions, lessons or tasks are read (`MEGAVIBE_EXTRA_AGENT_DIRS` adds other repos' `.agent/` to search only), so launch inside the repo you change and reach a second one with `--add-dir`. If an older launch from `~` already installed hooks, `setup.sh` says which registrations in `~/.claude/settings.json` to delete; it then archives `~/.claude/hooks` on the next run.
+Not in your home directory: there `.claude/` is your user-level config, so hooks installed into it would fire in every project, and a session there would lack guard hooks in any permission mode. `megavibe` refuses to start in `~` (cd into a project, or run plain `claude`), and `init.sh ~` installs nothing. In a folder that is not a repo but holds several (an umbrella like `~/dev`), the launcher names the repos whose own `.agent/` log is newest: there, memory and `.agent/` are one bucket for all of them and, by default, no repo's own decisions, lessons or tasks are read (`MEGAVIBE_EXTRA_AGENT_DIRS` adds other repos' `.agent/` to search only), so launch inside the repo you change and reach a second one with `--add-dir`. If an older launch from `~` already installed hooks, `setup.sh` says which registrations in `~/.claude/settings.json` to delete; it then archives `~/.claude/hooks` on the next run.
 
 `init.sh` and the launcher's repo sync refuse to install from a checkout whose HEAD is older than the commit recorded in `~/.megavibe/version` (a working copy left on an old branch would overwrite newer hooks and rules): `init.sh` exits 1 naming the three ways out, the launcher skips its repo sync for that launch with one stderr line, and `MEGAVIBE_INIT_ALLOW_STALE=1` overrides both (per run, not remembered). The version compared is the one recorded at install or update, so it moves only then. Not a git tree, an unknown or non-commit version, and equal, newer or diverged checkouts install as before.
 

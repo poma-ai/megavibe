@@ -36,8 +36,8 @@ to another volume COPIES (a symlink as a symlink) and leaves the original in the
 
 Nothing in this file deletes. "droppable" leaves the item in the Trash and counts it in
 `status`, so the user can empty the Trash knowing what is in it. Megavibe sessions
-run with permissions bypassed, and three review rounds found every agent-run
-consent check forgeable (env overrides, transcript appends, pseudo-terminals), so
+default to bypassed permissions. Consent checks inside a tool call are forgeable
+(environment overrides, transcript appends, pseudo-terminals), so
 no consent check lives here. The permanent delete is scripts/trash-empty.sh, a shell
 script that runs only behind a Claude Code permission prompt (an ask rule, honoured
 under bypass and forwarded to the phone); it reads the droppable list from here, and
