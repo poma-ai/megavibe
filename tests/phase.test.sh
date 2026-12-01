@@ -68,6 +68,11 @@ if command -v jq >/dev/null; then
     check "SessionEnd $why: the installed command removes the phase file, exits 0, prints nothing" '[ ! -e "$F" ] && eval "$QUIET"'
   done
 fi
+command -v jq >/dev/null && {
+  mkdir -p "$T/phase"; : > "$T/phase/old-sid"; : > "$T/phase/new-sid"; touch -t 202001010000 "$T/phase/old-sid"
+  hook '{"hook_event_name":"SessionStart","source":"startup","session_id":"'$SID'"}'
+  check "SessionStart prunes phase files older than 7 days, keeps recent ones, silent" '[ ! -e "$T/phase/old-sid" ] && [ -e "$T/phase/new-sid" ] && [ "$RC" = 0 ] && [ -z "$OUT" ]'
+}
 # a symlinked phase directory must not redirect writes or deletions onto the link target
 mkdir -p "$T/lt" "$T/ln"; echo keep > "$T/lt/$SID"; chmod 755 "$T/lt"; ln -s "$T/lt" "$T/ln/phase"
 env -u CLAUDE_CODE_SESSION_ID MEGAVIBE_HOME="$T/ln" bash "$S" build "$SID" >/dev/null 2>&1; rc=$?

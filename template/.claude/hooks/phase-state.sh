@@ -9,7 +9,9 @@ IFS=$'\037' read -r HEV SID SRC <<< "$INFO"
 case "$HEV" in
   SessionStart) [ "$SRC" != compact ] || exit 0
     P="${MEGAVIBE_HOME:-$HOME/.megavibe}/scripts/phase.sh"
-    [ -f "$P" ] && bash "$P" chat "$SID" >/dev/null 2>&1 ;;
+    [ -f "$P" ] && bash "$P" chat "$SID" >/dev/null 2>&1
+    D="${MEGAVIBE_HOME:-$HOME/.megavibe}/phase"   # files of killed or crashed sessions never see SessionEnd: drop those untouched for 7 days
+    [ -d "$D" ] && [ ! -L "$D" ] && find "$D" -maxdepth 1 -type f -mtime +7 -exec rm -f {} + >/dev/null 2>&1 ;;
   SessionEnd) D="${MEGAVIBE_HOME:-$HOME/.megavibe}/phase"; [ -L "$D" ] || rm -f "$D/$SID" 2>/dev/null ;;
 esac
 exit 0
