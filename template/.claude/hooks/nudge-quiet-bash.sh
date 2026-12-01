@@ -14,8 +14,8 @@ set -u
 # Exit 0 ALWAYS — advisory only, never blocks (invariant #3; the only
 # intentional-block hooks are block-dangerous-bash.sh and enforce-pr-format.sh).
 #
-# Rationale: on bypass/yolo the only consumer of a script's stdout is the
-# model on its next turn — and the model authored the script, so echoing
+# Rationale: shell stdout enters the next turn in every permission mode.
+# The script is already in context, so echoing
 # "Starting…/Step 1 complete/banners" narrates its own plan back to itself.
 # That costs tokens twice (authored INTO the script + re-ingested as output)
 # and tells the next turn nothing it can't read from the source.
@@ -90,7 +90,7 @@ if [ -f "$SEEN_FLAG" ]; then
 fi
 touch "$SEEN_FLAG" 2>/dev/null || true
 
-MSG="[megavibe] This shell narrates its own steps to stdout (banners / progress / 'step complete' chatter). On bypass the only reader is you next turn — and you wrote the script, so this costs tokens twice (authored in + re-ingested) and tells you nothing the source didn't. Quiet by default: emit only errors, computed values, and an explicit verification verdict (quiet != correct — print the check, don't infer success from silence). Gate real breadcrumbs behind VERBOSE=1 or send them to stderr/a log. (One-time nudge per session — call still runs.)"
+MSG="[megavibe] This shell narrates its own steps to stdout (banners / progress / 'step complete' chatter). The output enters your next turn in every permission mode. You wrote the script, so this costs tokens twice (authored in + re-ingested) and tells you nothing the source didn't. Quiet by default: emit only errors, computed values, and an explicit verification verdict (quiet != correct; print the check, don't infer success from silence). Gate real breadcrumbs behind VERBOSE=1 or send them to stderr/a log. (One-time nudge per session; call still runs.)"
 
 jq -n --arg msg "$MSG" --arg u "megavibe: nudged Claude to keep shell output quiet (once per session)" \
   '{systemMessage: $u, hookSpecificOutput: {hookEventName: "PreToolUse", additionalContext: $msg}}' 2>/dev/null || true

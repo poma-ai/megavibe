@@ -120,7 +120,7 @@ ctl status; check "status counts the registered sessions" '[[ "$o" == *"2 regist
 ctl session resume beta; check "resume of a session that still runs: refused" '[ "$RC" = 1 ] && [ "$(tmux list-windows -a -F "#{@mv_session}" | grep -cx beta)" = 1 ]'
 ctl session start alpha --dir "$D" --task "$TASK"; check "start of a vanished session: refused, points to resume" '[ "$RC" = 1 ] && [[ "$o" == *"session resume alpha"* ]]'
 ctl session resume alpha
-check "resume: the recorded conversation, same name and model, in a new stamped window ($o)" '[ "$RC" = 0 ] && called "^--no-normalize --name alpha --model sonnet --resume $SID Your session ended unexpectedly.*$TASK.*Personal Assistant" && [ "$(tmux list-windows -a -F "#{@mv_session}" | grep -cx alpha)" = 1 ] && [ "$(rec alpha sid)" = "$SID" ] && [ -n "$(rec alpha resumed)" ]'
+check "resume: the recorded conversation and name, without a model override, in a new stamped window" '[ "$RC" = 0 ] && called "^--no-normalize --name alpha --resume $SID Your session ended unexpectedly.*$TASK.*Personal Assistant" && [ "$(tmux list-windows -a -F "#{@mv_session}" | grep -cx alpha)" = 1 ] && [ "$(rec alpha sid)" = "$SID" ] && [ -n "$(rec alpha resumed)" ]'
 ctl session check; check "check after the resume: ok" '[ "$RC" = 0 ]'
 TMUX_NOSERVER=1 ctl session check
 check "no visible window, every process alive: exit 2, nothing called vanished ($o)" '[ "$RC" = 2 ] && [[ "$o" == "UNSEEN (2 of 2)"* ]] && [[ "$o" != *VANISHED* ]]'

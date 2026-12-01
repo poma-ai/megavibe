@@ -10,9 +10,9 @@
 # `megavibe node pa session <id>` records one that was started another way. Without a node folder the
 # start is fresh every time, as before, rebuilding from the PA's notes.
 #   pa-start.sh --running   exit 0 when a PA already runs from the personal folder, else 1; starts nothing
-# Model: PA_MODEL in the node folder's node.conf (unset: Claude's own default once a session id is
-# chosen here, because the wrapper's usage router leaves a start with a chosen id alone); switch with
-# /model inside the session.
+# Model: PA_MODEL in the node folder's node.conf applies to new sessions only. Unset means Claude's
+# own default once a session id is chosen here, because the wrapper's usage router leaves that start
+# alone. Switch with /model inside the session. Restarts and resumes keep the session's last live model.
 # SHORTCUT: a resume that ends within 30 s counts as "could not be resumed" (the conversation is gone
 # from this Mac) and a fresh PA is started in its place; a PA the user ends within 30 s of a resume is
 # replaced by a fresh one too. The one exit status the wrapper reports is 3 (another live process still
@@ -81,7 +81,7 @@ SID=""
 if [ -n "$SID" ]; then
   MIN="${MEGAVIBE_NODE_TEST_RESUME_SECS:-30}"; [[ $MIN =~ ^[0-9]+$ ]] || MIN=30
   T0=$SECONDS; RC=0
-  megavibe --no-normalize ${PA_MODEL:+--model "$PA_MODEL"} --name "$PA_NAME" --resume "$SID" "Your session ended (a crash, a tmux restart or an exit) and was restarted: this is your previous conversation, resumed under the same session name. Read ../node/restart-note.txt if present for the last restart and secret-sync status. Your notes may have moved on without you: re-read megavibe-deliverables/STATUS.md. Check that your scheduled ticks and watches are back and set them up again if not, run 'megavibe node session check' to find repo sessions that vanished meanwhile, then tell the user in one line that you are back and what was interrupted." || RC=$?
+  megavibe --no-normalize --name "$PA_NAME" --resume "$SID" "Your session ended (a crash, a tmux restart or an exit) and was restarted: this is your previous conversation, resumed under the same session name. Read ../node/restart-note.txt if present for the last restart and secret-sync status. Your notes may have moved on without you: re-read megavibe-deliverables/STATUS.md. Check that your scheduled ticks and watches are back and set them up again if not, run 'megavibe node session check' to find repo sessions that vanished meanwhile, then tell the user in one line that you are back and what was interrupted." || RC=$?
   [ $((SECONDS - T0)) -ge "$MIN" ] && exit 0
   # 3 = the launcher refused: another live process still has this conversation open (the old PA
   # is still running or still exiting). Starting a fresh PA would make a second one: keep the record.

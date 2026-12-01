@@ -14,6 +14,7 @@
 #   usage-route.sh pace       provider|used|elapsed_pct|linear_proj|recent_pts_per_day|recent_proj|remaining_days
 #                             display only; linear from 5% elapsed, recent from samples within the last 6h that span at least 2h
 #   usage-route.sh forecast   provider|used|fc_pace_per_h|forecast|spare|spend_per_h|basis|forecast_7d (see below; read-only)
+#     --peek --credit-display adds a labelled credit-deadline forecast when available.
 #   usage-route.sh status-pace internal: status fields followed by pace fields from one history snapshot
 #   usage-route.sh windows    which Claude windows Claude Code reports (five_hour / seven_day), from the statusline's key-name record
 #   usage-route.sh sprint     provider|state|hours_left|used|forecast|spare|spend_per_h|basis|reason|five_hour_projected (end-of-window sprint, see below; read-only)
@@ -101,6 +102,10 @@ NOW="${MEGAVIBE_NOW:-$(date +%s 2>/dev/null)}"
 SETTINGS="${MEGAVIBE_USER_SETTINGS:-$HOME/.claude/settings.json}"
 UP="${MEGAVIBE_ROUTER_UP:-opus}"
 MODE="${1:-claude}"; PEEK=0; [ "${2:-}" = "--peek" ] && PEEK=1   # --peek: report, never advance the hysteresis state
+CREDIT_DISPLAY=0
+if [ "$MODE" = forecast ]; then
+  for opt in "${@:2}"; do [ "$opt" != --credit-display ] || CREDIT_DISPLAY=1; done
+fi
 case "$MODE" in pace|forecast|sprint|sprint-advice) PEEK=1 ;; esac   # display must never update routing state or trim history
 FCMODE=0; case "$MODE" in forecast|sprint) FCMODE=1 ;; esac          # modes that read the long history a forecast needs
 FSTALE=""; SPRINT_BURST=0                                            # set by sprint mode only, never taken from the environment
@@ -364,6 +369,42 @@ emit_forecast() {
   ' <<<"$HISTORY" 2>/dev/null
 }
 
+# Optional display only. Read validated saved credits; never import observations,
+# write receipts, or use credit metadata in the weekly forecast or decisions.
+credit_forecast_text() {
+  local directory="${MEGAVIBE_QUOTA_DIR:-$MV/personal/quota-resets}" helper credits deadline expiry stamp rate used reset
+  case "$directory" in \~) directory="$HOME" ;; \~/*) directory="$HOME/${directory#\~/}" ;; esac
+  [ -d "$directory" ] || return 0
+  helper="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/quota-resets.sh"
+  credits=$(MEGAVIBE_NOW="$NOW" bash "$helper" list 2>/dev/null) || return 0
+  deadline=$(jq -er --arg provider "$PROVIDER" --argjson now "$NOW" --argjson decision "$DECISION" '
+    [.credits[] | select(.provider == $provider and .window == "weekly" and .status == "available")
+      | .expires_at | select(. > $now and . < $decision.mx.sd.r)] | min
+    | select(. != null) | [., strftime("%Y-%m-%d %H:%M:%S UTC")] | join("|")
+  ' <<<"$credits" 2>/dev/null) || return 0
+  IFS='|' read -r expiry stamp <<<"$deadline"
+  IFS='|' read -r rate _ <<<"$FC"
+  IFS='|' read -r used reset < <(jq -r '[.wk.used, .mx.sd.r] | join("|")' <<<"$DECISION")
+  LC_ALL=C awk -v who="$PROVIDER" -v now="$NOW" -v end="$expiry" -v stamp="$stamp" -v reset="$reset" -v used="$used" -v rate="$rate" '
+    function number(x) { return x ~ /^[0-9]+([.][0-9]+)?$/ }
+    BEGIN {
+      known = number(rate) && number(used)
+      projected = used + rate * (end - now) / 3600
+      forecast = sprintf("%.1f", projected > 999 ? 999 : projected); sub(/[.]0$/, "", forecast)
+      printf "%s credit-deadline forecast: %s by %s (in %.1f h)", (who == "codex" ? "Codex" : "Claude"), (known ? "~" forecast "%" : "unknown"), stamp, (end - now) / 3600
+      if (known) printf " at %s pts/h", rate
+      printf "; 99%% point "
+      if (!known) printf "unknown"
+      else if (used >= 99) printf "already reached"
+      else if (rate == 0) printf "not reached at current pace"
+      else {
+        at = now + (99 - used) / rate * 3600
+        printf "in %.1f h%s", (at - now) / 3600, (at > reset ? " (after credit deadline and week end)" : at > end ? " (after credit deadline)" : "")
+      }
+      printf "\n"
+    }'
+}
+
 # one advice sentence from a sprint row held in $p (provider) $hl $u $fc $spare $spend $fhu
 sprint_sentence() {
   LC_ALL=C awk -v who="$p" -v hl="$hl" -v u="$u" -v fc="$fc" -v spare="$spare" -v spend="$spend" -v fhu="${fhu:-}" -v t="$STARGET" -v ot="$TARGET" 'BEGIN {
@@ -571,6 +612,7 @@ fi
 if [ "$MODE" = forecast ]; then
   FC=$(emit_forecast) || FC=""; [ -n "$FC" ] || FC="|||||"
   printf '%s|%s|%s\n' "$PROVIDER" "$(jq -r '(.wk.used // "")' <<<"$DECISION")" "$FC"
+  [ "$CREDIT_DISPLAY" = 0 ] || credit_forecast_text
   exit 0
 fi
 if [ "$MODE" = sprint ]; then
