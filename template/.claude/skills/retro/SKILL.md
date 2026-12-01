@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # Retro
 
-Read how a session went and propose changes to the environment that would have made it cheaper or more correct. The output is a ranked list of candidates. Edit nothing until the user picks.
+Read how a session went and propose changes to the environment that would have made it cheaper or more correct. The output is a ranked list of candidates. Leave steering files, hooks and lessons unchanged until the user picks.
 
 ## Steps
 
