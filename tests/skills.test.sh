@@ -4,7 +4,7 @@
 # are explicitly unsupported. No launcher, skill command or backend is run.
 set -eu
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-INVENTORY='catchup clip compaction-lifecycle delegation disk-and-trash doc-review finish-feature init-feature megavibe-restart process-discipline prod-access-discipline prune-context rehydrate spinouts watch'
+INVENTORY='catchup clip compaction-lifecycle debugging delegation disk-and-trash doc-review finish-feature init-feature megavibe-restart process-discipline prod-access-discipline prune-context rehydrate retro spinouts watch'
 
 validate_skill() {
   awk -v skill="$2" '
@@ -19,6 +19,8 @@ validate_skill() {
       golden["init-feature"]="Bash"
       golden["megavibe-restart"]=""
       golden["prune-context"]=""
+      golden["retro"]=""
+      golden["debugging"]=""
       golden["rehydrate"]=""
       # Procedure skills moved out of the eager rules: read-only text, no grants.
       golden["compaction-lifecycle"]=""
@@ -125,9 +127,9 @@ validate_skill() {
       for(g in actual) if(!(g in expected)) fail("unexpected Bash grant: " g)
       for(g in expected) if(!(g in actual)) fail("missing Bash grant: " g)
       if(value["user-invocable"] == "false") fail(skill " must remain user-invocable")
-      if(skill ~ /^(rehydrate|catchup|doc-review|init-feature|watch|compaction-lifecycle|delegation|disk-and-trash|process-discipline|prod-access-discipline|spinouts)$/ && value["disable-model-invocation"] == "true")
+      if(skill ~ /^(rehydrate|catchup|doc-review|init-feature|watch|compaction-lifecycle|delegation|disk-and-trash|process-discipline|prod-access-discipline|spinouts|debugging)$/ && value["disable-model-invocation"] == "true")
         fail(skill " must remain model-invocable")
-      if(skill ~ /^(megavibe-restart|finish-feature|prune-context)$/ && value["disable-model-invocation"] != "true")
+      if(skill ~ /^(megavibe-restart|finish-feature|prune-context|retro)$/ && value["disable-model-invocation"] != "true")
         fail(skill " must remain manual-only")
       if(skill ~ /^(megavibe-restart|finish-feature)$/ && value["user-invocable"] != "true")
         fail(skill " must remain user-invocable")
@@ -270,7 +272,7 @@ for name in rehydrate catchup doc-review init-feature watch; do
     check "$name rejects manual-only value: $value" expect_failure 'must remain model-invocable'
   done
 done
-for name in megavibe-restart finish-feature prune-context; do
+for name in megavibe-restart finish-feature prune-context retro; do
   reset_fixture
   set_field "$name" disable-model-invocation 'false # model may start it'
   check "$name rejects model invocation" expect_failure 'must remain manual-only'

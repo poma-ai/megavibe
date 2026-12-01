@@ -423,6 +423,7 @@ Inside a megavibe session, type the commands below. `/megavibe-restart` and `/fi
 | `/megavibe-restart` | Update megavibe and restart the session so new hooks/rules/skills apply. When an update landed, the resumed session's start-up message carries a short note of what it changed (see [Updating](#updating)) |
 | `/init-feature <description \| issue link>` | **Before starting a feature** — takes prose or a GitHub issue link; produces a scoped summary and a complexity/token estimate you confirm or send back, then you pick: write a spec or vibe it, and whether to post the result to that ticket or open a new one |
 | `/finish-feature [base]` | **After finishing one** — measures turns, tool calls and tokens actually spent from the transcript, scores them against what `/init-feature` predicted, comments the result on the PR and offers to merge it |
+| `/retro [session]` | **After a session that went badly or slowly** — manual-only. Reads the transcript, `.agent/events/` and LESSONS.md and proposes environment changes (pointers, checks, hooks, reviewer rules, steering cuts) as a ranked list; edits nothing |
 | `/clip` | Copy content to the clipboard, formatted for the target (Slack, Markdown, plain text) |
 | `/watch [interval] [org/repo ...]` | **Before leaving a session unattended** — schedules `tick.sh` as a recurring prompt (30 min default): review requests, pushes, reviews and comments from others on the watched repos, Linear comments, orphaned sessions, the login lifetime, both subscriptions' usage; the session acts on it. `/watch status`, `/watch off`. See "Unattended windows" |
 | `/rc` | Get a QR code to connect from your phone (Claude app) |
@@ -595,8 +596,9 @@ Everything in the protocol (`~/.claude/CLAUDE.md`) and every unscoped file in `.
 | `prod-access-discipline` | exec is a write, request classification, staging on production data, incident response | touching a live production system |
 | `compaction-lifecycle` | the readiness check, compaction hooks, nudges, the watcher, which command when | `compact-readiness.sh`, `agent-log.sh fold` |
 | `disk-and-trash` | disk thresholds, session temp, worktree audit, startup sweep, Trash review | low disk, scratch over budget, a Trash review |
+| `debugging` | building a red feedback loop before hypotheses, running shell as the product runs it, fixing the shared cause, verifying | a bug, regression or flaky result that is not obvious on first read |
 
-`deliverables` and `claude-md-authoring` stay rules but are path-scoped (`paths:` front matter): Claude Code loads them when a matching file (`megavibe-deliverables/**`, a `CLAUDE.md`) is read. The protocol carries the deliverables rules a session needs before that (the `Asked for` row, D-blocks, the phone copy).
+`deliverables` and `claude-md-authoring` stay rules but are path-scoped (`paths:` front matter): Claude Code loads them when a matching file (`megavibe-deliverables/**`, a `CLAUDE.md`, a `SKILL.md`) is read. The protocol carries the deliverables rules a session needs before that (the `Asked for` row, D-blocks, the phone copy).
 
 Measured on this repository's template (bytes of text loaded eagerly into a downstream project; tokens from `/context`, which counted the 54,287-byte protocol as 19.1k tokens, about 2.84 bytes per token):
 
