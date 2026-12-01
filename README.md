@@ -600,7 +600,7 @@ Everything in the protocol (`~/.claude/CLAUDE.md`) and every unscoped file in `.
 
 `deliverables` and `claude-md-authoring` stay rules but are path-scoped (`paths:` front matter): Claude Code loads them when a matching file (`megavibe-deliverables/**`, a `CLAUDE.md`, a `SKILL.md`) is read. The protocol carries the deliverables rules a session needs before that (the `Asked for` row, D-blocks, the phone copy).
 
-Measured on this repository's template before `debugging` added its one 62-character description to the skill listing (bytes of text loaded eagerly into a downstream project; tokens from `/context`, which counted the 54,287-byte protocol as 19.1k tokens, about 2.84 bytes per token):
+Measured on this repository's template before `debugging` added its description to the skill listing (bytes of text loaded eagerly into a downstream project; tokens from `/context`, which counted the 54,287-byte protocol as 19.1k tokens, about 2.84 bytes per token):
 
 | | Protocol | Unscoped rules | Skill listing | Style prompt | Total |
 |---|---|---|---|---|---|
