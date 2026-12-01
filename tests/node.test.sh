@@ -388,7 +388,7 @@ check "pa-start with pa.session: resumes that id under the fixed name, once, no 
 check "pa-start resume: the prompt says it was resumed and points at the session check" 'grep -q "resumed" "$T/megavibe.args" && grep -q "megavibe node session check" "$T/megavibe.args" && ! grep -q "/rehydrate" "$T/megavibe.args"'
 check "pa-start resume: pa.session unchanged" '[ "$(cat "$N/pa.session")" = "$SID1" ]'
 echo "PA_MODEL=opus" >> "$N/node.conf"; bash "$N/pa-start.sh"
-check "pa-start resume: PA_MODEL still passed" 'grep -qx opus "$T/megavibe.args" && grep -qx -- --resume "$T/megavibe.args"'
+check "pa-start resume: PA_MODEL is not passed" '! grep -qx -- --model "$T/megavibe.args" && grep -qx -- --resume "$T/megavibe.args"'
 : > "$T/megavibe.calls"; echo 0 > "$T/megavibe.sleep"
 bash "$N/pa-start.sh"
 SID2=$(cat "$N/pa.session" 2>/dev/null)

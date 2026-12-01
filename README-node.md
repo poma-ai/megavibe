@@ -12,7 +12,9 @@ A node keeps a Mac reachable for other Claude sessions and keeps the Personal As
 | `CLAUDE.md` | `~/.megavibe/node/` | The node session's role: takes no work, relays to the PA, never runs setup for another session. |
 | `node.conf` | `~/.megavibe/node/` | Settings, `KEY=value`, read by the scripts and never sourced; a value that fails its pattern is logged to `node.log` and replaced by the default. |
 
-Settings and defaults: `NODE_MODEL=sonnet`, `PA_MODEL=` (empty: Claude's own default; set `opus` to pin the PA), `TMUX_SESSION=main`, `NODE_PREFIX=NODE-`, `COMMIT_NAME=megavibe node`, `COMMIT_EMAIL=megavibe-node@localhost` (the memory repo's automatic commits).
+Settings and defaults: `NODE_MODEL=sonnet`, `PA_MODEL=` (empty: Claude's own default for new sessions; set `opus` to start new PA sessions on Opus), `TMUX_SESSION=main`, `NODE_PREFIX=NODE-`, `COMMIT_NAME=megavibe node`, `COMMIT_EMAIL=megavibe-node@localhost` (the memory repo's automatic commits).
+
+`PA_MODEL` applies only to new sessions. Restarts and resumes keep the last live model, including changes made with `/model`. Node sessions are recreated as new sessions, so each uses `NODE_MODEL`. Registered repo sessions also keep their last model on resume; `--fresh` uses their saved launch-time model.
 
 Switch files in `~/.megavibe/node/` (set them with the commands, not by hand):
 
@@ -123,7 +125,7 @@ Returning to the writer: when the writer boots, its node restarts its PA (`pa.on
 
 - Liveness is "the tmux window exists", for the node, the PA and registered sessions alike: a hung session keeps its window and is neither restarted nor reported. A session registered with `session add` that runs from a shell prompt leaves its window open when it ends.
 - `/clear` inside the PA begins a conversation `pa.session` does not know; until it is recorded (`megavibe node pa session <id>`) a restart resumes the conversation from before the `/clear`.
-- With a session id chosen by `pa-start.sh`, an unset `PA_MODEL` means Claude's own default model, not the usage router's choice.
+- For fresh PA sessions with a recorded conversation, an unset `PA_MODEL` means Claude's own default model, not the usage router's choice. Resumes keep the session's last live model.
 - The login warning is typed into the node window; if the session is not at its prompt, that day's line is lost or mangled.
 - The pull checks for a running PA at the start of the run; a PA started by another route in the seconds before the merge is not seen (`takeover` avoids this for its own start).
 - Each helper runs under a deadline that ends the helper, not its children.
