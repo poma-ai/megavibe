@@ -1697,7 +1697,7 @@ if [ "${1:-}" = "usage" ]; then
   case "${1:-}" in
     probe) shift; [ -f "$_s" ] || { echo "megavibe usage: usage-probe.sh not installed; run bash ~/.megavibe/setup.sh" >&2; exit 1; }; exec bash "$_s" "$@" ;;
     forecast) [ -f "$_r" ] || { echo "megavibe usage: usage-route.sh not installed" >&2; exit 1; }
-      for _p in claude codex; do MEGAVIBE_ROUTER_PROVIDER=$_p bash "$_r" forecast --peek; done; exit 0 ;;
+      for _p in claude codex; do MEGAVIBE_ROUTER_PROVIDER=$_p bash "$_r" forecast --peek --credit-display; done; exit 0 ;;
     sprint) [ -f "$_r" ] || { echo "megavibe usage: usage-route.sh not installed" >&2; exit 1; }
       # --peek and a shape check: an older installed router has no sprint mode and would run its default, state-writing one
       _out=""
