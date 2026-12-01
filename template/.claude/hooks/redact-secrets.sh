@@ -1,8 +1,8 @@
 #!/bin/bash
 # Megavibe — stdin -> stdout secret redactor. Helper, not a registered hook.
 #
-# DO NOT use set -e: callers pipe log writes through this, and a failure here
-# must never cost a log line.
+# --strict refuses unfiltered output on failure for committed memory. Other
+# callers retain the best-effort behavior used for diagnostic logs.
 #
 # Why it exists: .agent/LOGS/tool-events.*.jsonl records every tool input and
 # response verbatim, and .agent/events/ is committed to git. Any command that
@@ -41,6 +41,7 @@
 # A missing perl means everything below is a no-op. Say so once, rather than
 # letting a disabled control look like a working one.
 if ! command -v perl &>/dev/null; then
+  [ "${1:-}" != --strict ] || exit 1
   _flag="${HOME}/.megavibe/.redaction-off"
   if [ ! -f "$_flag" ]; then
     mkdir -p "${HOME}/.megavibe" 2>/dev/null
@@ -52,14 +53,23 @@ if ! command -v perl &>/dev/null; then
 fi
 
 exec perl -e '
+  use Errno qw(ENOENT);
+  my $strict = ($ARGV[0] // "") eq "--strict";
   # Names the operator has declared secret outright, for variables no heuristic
   # can recognise (TIGER_ADMIN, GOOGLE_ADS_API_CLIENT). Comma or whitespace
   # separated in $MEGAVIBE_REDACT_VARS, one per line in ~/.megavibe/redact-vars.
   my %declared;
   for my $n (split /[,\s]+/, ($ENV{MEGAVIBE_REDACT_VARS} // "")) { $declared{uc $n} = 1 if length $n }
-  if (open(my $fh, "<", ($ENV{HOME} // "") . "/.megavibe/redact-vars")) {
+  my $config = ($ENV{HOME} // "") . "/.megavibe/redact-vars";
+  if (open(my $fh, "<", $config)) {
+    local $! = 0;
     while (my $l = <$fh>) { chomp $l; $l =~ s/#.*//; $l =~ s/^\s+|\s+$//g; $declared{uc $l} = 1 if length $l }
-    close $fh;
+    my $read_error = $!;
+    my $closed = close $fh;
+    exit 1 if $strict && ($read_error || !$closed);
+  } elsif ($strict && $! != ENOENT) {
+    # An absent optional file is fine; an unreadable one can hide declarations.
+    exit 1;
   }
 
   my @pairs;
@@ -146,9 +156,12 @@ exec perl -e '
     # port and path stay readable in the log.
     $buf =~ s{(://[^/\@\s:]+:)[^/\@\s]+\@}{$1\[REDACTED\]\@}g;
     1;
-  } or do { $buf = $orig };           # any runtime error -> original bytes
+  } or do {
+    exit 1 if $strict;
+    $buf = $orig;
+  };
   # An unchecked print can truncate on a write error while still exiting 0,
   # which would let agent-log.sh swap a complete staged entry for a partial one.
   print($buf) or exit 1;
   close(STDOUT) or exit 1;
-' 
+' -- "${1:-}"

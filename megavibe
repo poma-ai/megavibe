@@ -1269,6 +1269,11 @@ fi
 # invalid JSON already in the file stops the write instead of being replaced.
 rv_write() {
   local file="$1" value="$2" key="${3:-MEGAVIBE_REVIEWERS}" dir tmp _mode hops=0 link
+  if [ -f "$MEGAVIBE_HOME/scripts/project-files.py" ] && command -v python3 >/dev/null 2>&1; then
+    python3 "$MEGAVIBE_HOME/scripts/project-files.py" set-env "$file" --key "$key" --value "$value"
+    return $?
+  fi
+  # Older installations without the helper retain their existing writer.
   # Resolve a SYMLINKED settings.json to the file it points at, and rename
   # onto that. Without this the atomic mv below replaces the link with a
   # regular file: a settings.json symlinked into a dotfiles repo silently
@@ -2126,7 +2131,7 @@ if [ -d "$MEGAVIBE_HOME/personal/.agent" ] && [ -f "$MEGAVIBE_HOME/personal/.cla
           --slurpfile p "$MEGAVIBE_HOME/personal/.claude/settings.json" '
         def expand($e): if startswith(".claude/hooks/") then
           (if $e == "PreToolUse" and test("^\\.claude/hooks/(block-dangerous-bash|block-public-push|rm-to-trash|enforce-pr-format|block-stray-working-context|block-permission-hooks)\\.sh$")
-           then $runner else "" end) + "\"" + $root + . + "\""
+           then $runner else "" end) + (($root + .) | @sh)
           else . end;
         def regs(x; $template): [x.hooks // {} | to_entries[] | .key as $e | .value[]? | (.matcher // "" | tostring) as $m
                          | .hooks[]? | (.command // "" | if $template then expand($e) else . end) as $c

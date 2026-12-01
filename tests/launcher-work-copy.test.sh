@@ -57,7 +57,7 @@ fixture() {
   printf '\n# work copy fixture\n' >> "$SOURCE/megavibe"
   chmod +x "$INSTALL/megavibe" "$SOURCE/megavibe"
   cp "$REPO/init.sh" "$SOURCE/init.sh"
-  cp "$REPO/scripts/guard-run.sh" "$SOURCE/scripts/guard-run.sh"
+  cp "$REPO/scripts/guard-run.sh" "$REPO/scripts/project-files.py" "$SOURCE/scripts/"
   cp -R "$REPO/template" "$SOURCE/template"
   printf '<!-- megavibe-v3 -->\nnew protocol\n<!-- /megavibe-v3 -->\n' > "$SOURCE/template/CLAUDE.md"
   cat > "$SOURCE/setup.sh" <<'STUB'
@@ -68,7 +68,7 @@ STUB
   cp "$SOURCE/setup.sh" "$INSTALL/setup.sh"
   cp "$SOURCE/init.sh" "$INSTALL/init.sh"
   printf '\n# installed init fixture\n' >> "$INSTALL/init.sh"
-  cp "$SOURCE/scripts/guard-run.sh" "$INSTALL/scripts/guard-run.sh"
+  cp "$SOURCE/scripts/guard-run.sh" "$SOURCE/scripts/project-files.py" "$INSTALL/scripts/"
   cp -R "$SOURCE/template" "$INSTALL/template"
   printf '<!-- megavibe-v3 -->\nold protocol\n<!-- /megavibe-v3 -->\n' > "$INSTALL/template/CLAUDE.md"
   cp "$INSTALL/template/CLAUDE.md" "$TEST_HOME/.claude/CLAUDE.md"

@@ -21,6 +21,9 @@ build/
 /.claude/skills/
 /.claude/agents/
 /.claude/settings.json
+/.claude/settings.json.megavibe-backup*
+/.claude/settings.local.json.megavibe-backup*
+/.claude/megavibe-files.json
 /.claude/shared-memory-full.md
 /.claude/verify.sh
 /.claude/verify.sh.example

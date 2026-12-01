@@ -3,7 +3,10 @@
 # disk-watch.sh (relative warn line, scratch volume, session scratch budget), and the Stop check on the budget.
 set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd -P)
-T=$(mktemp -d "${TMPDIR:-/tmp}/scratch-budget-test.XXXXXX"); T=$(cd "$T" && pwd -P)
+# Shared-temp fixtures must stay outside the caller's short session TMPDIR,
+# whose children are deliberately skipped by the ownership scan.
+T=$(mktemp -d /tmp/scratch-budget-test.XXXXXX) || exit 2
+T=$(cd "$T" && pwd -P) || exit 2
 trap 'chmod -R u+rwX "$T" 2>/dev/null; rm -rf "$T"' EXIT
 export HOME=$T/home TMPDIR=$T/tmp MEGAVIBE_HOME=$T/home/.megavibe
 mkdir -p "$HOME" "$TMPDIR"
@@ -256,14 +259,31 @@ o=$(stop); check "Stop under budget: allowed" '[ -z "$o" ]'
 mkdir "$S/mv-review-copy.inside"
 printf 'mv-review-copy-v1\nsession %s\n' "$SID" > "$S/mv-review-copy.inside/.megavibe-review-copy"
 head -c 32768 /dev/zero > "$S/mv-review-copy.inside/data"
-baseline=$(CLAUDE_CODE_TMPDIR=$T/moved bash "$DW" scratch-kb "$SID")
-nested=$(TMPDIR="$S" CLAUDE_CODE_TMPDIR=$T/moved bash "$DW" scratch-kb "$SID")
-check "an owned entry inside a measured session directory is counted once" '[ "$baseline" = "$nested" ]'
-# A real partial measurement has a valid over-budget row and a failed own entry.
-mkdir "$TMPDIR/mv-review-copy.partial" "$TMPDIR/unrelated"
-printf 'mv-review-copy-v1\nsession %s\n' "$SID" > "$TMPDIR/mv-review-copy.partial/.megavibe-review-copy"
+# Fixed sizes isolate overlap accounting from allocation changes between reads.
+mkdir "$T/dedup"
+cat > "$T/dedup/du" <<'EOS'
+#!/bin/bash
+target=${@: -1}
+case "$target" in
+  "$DEDUP_SESSION") printf '100\t%s\n' "$target" ;;
+  "$DEDUP_SESSION/scratchpad/mv-review-copy.inside") printf '32\t%s\n' "$target" ;;
+  *) exec /usr/bin/du "$@" ;;
+esac
+EOS
+chmod +x "$T/dedup/du"
+baseline=$(PATH="$T/dedup:$PATH" DEDUP_SESSION="${S%/scratchpad}" CLAUDE_CODE_TMPDIR=$T/moved bash "$DW" scratch-kb "$SID")
+nested=$(PATH="$T/dedup:$PATH" DEDUP_SESSION="${S%/scratchpad}" TMPDIR="$S" CLAUDE_CODE_TMPDIR=$T/moved bash "$DW" scratch-kb "$SID")
+check "an owned entry inside a measured session directory is counted once" '[ "$baseline" = 100 ] && [ "$nested" = 100 ]'
+# A valid overage blocks and records the measured size, regardless of other temp usage.
+mkdir "$TMPDIR/unrelated"
 touch "$S/huge.bin" "$TMPDIR/unrelated/other-huge"
-rm -f "$T/p/.agent/LOGS/.scratch-stopped.$SID"
+rm -f "$latch"
+o=$(stop)
+check "Stop blocks on a validated overage and records its size" 'printf "%s" "$o" | jq -e '\''.decision == "block"'\'' >/dev/null && [ "$(cat "$latch")" = 1100000 ]'
+
+# A failed owned size check leaves the subtotal incomplete and keeps the prior latch.
+mkdir "$TMPDIR/mv-review-copy.partial"
+printf 'mv-review-copy-v1\nsession %s\n' "$SID" > "$TMPDIR/mv-review-copy.partial/.megavibe-review-copy"
 mkdir "$T/partial"
 cat > "$T/partial/du" <<'EOS'
 #!/bin/bash
@@ -274,17 +294,24 @@ exec "$BASE_DU" "$@"
 EOS
 chmod +x "$T/partial/du"
 export BASE_DU="$T/bin/du"
+printf '1100000' > "$latch"
 o=$(PATH="$T/partial:$PATH" stop)
-check "Stop reports a failed size check without blocking on its partial subtotal" 'printf "%s" "$o" | jq -e '\''has("decision") | not'\'' >/dev/null && [[ "$o" == *"measurement incomplete"* ]] && [ ! -e "$T/p/.agent/LOGS/.scratch-stopped.$SID" ]'
+check "Stop reports a failed size check without blocking or clearing the latch" 'printf "%s" "$o" | jq -e '\''has("decision") | not'\'' >/dev/null && [[ "$o" == *"measurement incomplete"* ]] && [ "$(cat "$latch")" = 1100000 ]'
+printf '1100000' > "$latch"
 o=$(PATH="$T/bin3:$PATH" stop)
-check "Stop passes on a timed-out measurement" '[ -z "$o" ] && [ ! -e "$T/p/.agent/LOGS/.scratch-stopped.$SID" ]'
+check "Stop allows a timeout or incomplete warning without clearing the latch" '([ -z "$o" ] || printf "%s" "$o" | jq -e '\''(has("decision") | not) and (.systemMessage | contains("measurement incomplete"))'\'' >/dev/null) && [ "$(cat "$latch")" = 1100000 ]'
 mv "$T/home/.megavibe/scripts/scratch-own.sh" "$T/home/.megavibe/scripts/scratch-own.disabled"
+printf '1100000' > "$latch"
 o=$(stop)
-check "Stop reports unknown ownership without blocking" 'printf "%s" "$o" | jq -e '\''has("decision") | not'\'' >/dev/null && [[ "$o" == *"measurement incomplete"* ]] && [ ! -e "$T/p/.agent/LOGS/.scratch-stopped.$SID" ]'
+check "Stop reports unknown ownership without blocking or clearing the latch" 'printf "%s" "$o" | jq -e '\''has("decision") | not'\'' >/dev/null && [[ "$o" == *"measurement incomplete"* ]] && [ "$(cat "$latch")" = 1100000 ]'
+rm -f "$latch"
+o=$(stop)
+check "Stop with unknown ownership does not create a new latch" 'printf "%s" "$o" | jq -e '\''has("decision") | not'\'' >/dev/null && [[ "$o" == *"measurement incomplete"* ]] && [ ! -e "$latch" ]'
 mv "$T/home/.megavibe/scripts/scratch-own.disabled" "$T/home/.megavibe/scripts/scratch-own.sh"
 mv "$S/huge.bin" "$T/disabled-size"
+printf '1100000' > "$latch"
 o=$(stop)
-check "Stop passes when only other temp is over budget" '[ -z "$o" ] && [ ! -e "$T/p/.agent/LOGS/.scratch-stopped.$SID" ]'
+check "Stop clears the latch when measured usage recovers and only other temp is over budget" '[ -z "$o" ] && [ ! -e "$latch" ]'
 report=$(CLAUDE_CODE_TMPDIR=$T/moved bash "$DW" scratch "$SID")
 check "scratch output reports other temp by name, size and age" 'printf "%s" "$report" | grep -q "other temp usage: unrelated (1100000 kB, [0-9]* min old)"'
 touch -t 200001010000 "$T/mid/LOGS/stamp"
