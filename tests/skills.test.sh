@@ -157,7 +157,7 @@ validate_docs() {
       }
       {
         line=tolower($0); gsub(/`/, "", line)
-        command="/(megavibe-restart|finish-feature)([^[:alnum:]_-]|$)"
+        command="/(megavibe-restart|finish-feature|retro)([^[:alnum:]_-]|$)"
         imperative="(^|[^[:alnum:]_-])(run|invoke|start|launch)[ \t]+" command
         # Explicit user typing and offers are allowed; this is a line-level
         # prose tripwire, not a natural-language parser.
@@ -428,7 +428,8 @@ for path in CLAUDE.md template/CLAUDE.md README.md README-watcher.md template/.c
 done
 for sentence in \
   'Use `/megavibe-restart` automatically.' \
-  'Use `/finish-feature` yourself.'; do
+  'Use `/finish-feature` yourself.' \
+  'After a costly session, invoke `/retro` automatically.'; do
   reset_fixture
   printf '\n%s\n' "$sentence" >> "$FIXTURE/template/CLAUDE.md"
   check "same-line manual-only violation: $sentence" expect_failure 'model must not invoke manual-only command'

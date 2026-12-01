@@ -11,7 +11,7 @@ Read how a session went and propose changes to the environment that would have m
 
 ## Steps
 
-1. Pick the sources: the session id the user names (a UUID; refuse anything else), else the current one (`$CLAUDE_CODE_SESSION_ID`). The transcript directory is `~/.claude/projects/` plus the working directory with `/` and `.` replaced by `-`; `ls -t` there lists sessions newest first when the user gave no id and the variable is empty. Take the transcript (`<that directory>/<session-id>.jsonl`), `.agent/events/` and `.agent/LESSONS.md`. Read slices with `jq`, `grep` or `head`/`tail`, never a whole transcript. When counting tokens, deduplicate on `message.id` first: one reply writes one line per content block, each carrying the same usage.
+1. Pick the sources: the session id the user names (a UUID; refuse anything else), else the current one (`$CLAUDE_CODE_SESSION_ID`). The transcript directory is `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/` plus the working directory with `/` and `.` replaced by `-`; `ls -t *.jsonl` there lists sessions newest first when the user gave no id and the variable is empty. Take the transcript (`<that directory>/<session-id>.jsonl`), `.agent/events/` and `.agent/LESSONS.md`. Read slices with `jq`, `grep` or `head`/`tail`, never a whole transcript. When counting tokens, deduplicate on `message.id` first: one reply writes one line per content block, each carrying the same usage.
 2. Before judging steering text, read `claude-md-authoring.md` (in `.claude/rules/`, or the copy in a parent directory's `.claude/rules/`). It applies to skills and the protocol too.
 3. For each category below, collect candidates that have evidence in the sources: a turn, a path, a quoted correction. A category with no evidence yields nothing.
 4. Rank by cost avoided per change and number them with reference codes (`F1`, `F2`, ...). Each carries the evidence, the proposed change and the file it lands in. Close with the one change worth doing first. Where the project has a `megavibe-deliverables/` folder, write the list to `megavibe-deliverables/<date>-retro.md` and log it in `STATUS.md`'s `Asked for` table, as the protocol requires of a requested retrospective; otherwise answer in chat.
@@ -28,6 +28,6 @@ Read how a session went and propose changes to the environment that would have m
 
 ## Boundaries
 
-- Redact secrets, tokens and personal data in anything you quote (`<REDACTED>`). Transcripts contain pasted credentials.
+- Redact secrets, tokens and personal data in anything you quote, save or put in a deliverable or `STATUS.md` row (`<REDACTED>`). Transcripts contain pasted credentials: select fields with `jq` (type, tool name, short text slices) rather than printing whole lines, and name an evidence turn by number instead of pasting it.
 - Leave steering files, hooks and lessons unchanged during the retro. Accepted candidates become their own change, with the usual review.
 - Pair every proposed addition to always-loaded text with what it replaces.
