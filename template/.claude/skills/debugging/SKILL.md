@@ -14,7 +14,7 @@ Pick the cheapest that reaches the bug, in this order:
 1. A failing test at the narrowest seam that still reaches it.
 2. A command with a fixture input, diffing output against a known-good result.
 3. A recorded real input (payload, event, log) replayed through the code path alone.
-4. A bisection: `git bisect run` over a script that exits 0 (good) or 1 to 124 (bad), or 125 for a commit that cannot be tested (skipped), in its own detached worktree (`git worktree add --detach <path outside the repo>`), never in a dirty or shared checkout: bisect moves HEAD for every session using that directory. Clean up with `git worktree remove`; one dirtied by build output is deleted as a directory (to the Trash) followed by `git worktree prune`.
+4. A bisection: `git bisect run` over a script that exits 0 (good), 1 (bad) or 125 (cannot test this commit: skip), with a guard that turns any other status into 125, because git reads 2 to 127 as bad and 126 or 127 (script not runnable) would blame an innocent commit, in its own detached worktree (`git worktree add --detach <path outside the repo>`), never in a dirty or shared checkout: bisect moves HEAD for every session using that directory. Clean up with `git worktree remove`; one dirtied by build output is deleted as a directory (to the Trash) followed by `git worktree prune`.
 5. A differential run: same input through the old and new version (each in a worktree as in 4, or from `git archive`), or two configs.
 6. A throwaway harness around one function or one hook.
 7. A script that drives a person through the manual steps and captures what they see. Last resort.
