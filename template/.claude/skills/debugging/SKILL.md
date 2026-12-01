@@ -1,6 +1,6 @@
 ---
 name: debugging
-description: Debugging discipline for a bug, regression or flaky result that is not obvious on first read. Build a red feedback loop before forming hypotheses.
+description: Debugging a bug, regression or flaky result that is not obvious on first read.
 ---
 
 # Debugging
@@ -14,7 +14,7 @@ Pick the cheapest that reaches the bug, in this order:
 1. A failing test at the narrowest seam that still reaches it.
 2. A command with a fixture input, diffing output against a known-good result.
 3. A recorded real input (payload, event, log) replayed through the code path alone.
-4. A bisection: `git bisect run` over a script that exits 0 or 1.
+4. A bisection: `git bisect run` over a script that exits 0 or 1, in its own worktree (`git worktree add`), never in a dirty or shared checkout: bisect moves HEAD for every session using that directory.
 5. A differential run: same input through the old and new version, or two configs.
 6. A throwaway harness around one function or one hook.
 7. A script that drives a person through the manual steps and captures what they see. Last resort.

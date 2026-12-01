@@ -1,6 +1,7 @@
 ---
 name: retro
 description: Session retrospective that proposes improvements to the agent's environment (steering files, checks, hooks, skills), not to the code. User-typed only.
+argument-hint: "[session id or description; default: this session]"
 disable-model-invocation: true
 ---
 
@@ -11,21 +12,22 @@ Read how a session went and propose changes to the environment that would have m
 ## Steps
 
 1. Pick the sources: the session the user names, else the current one. Take the transcript (`~/.claude/projects/<project-slug>/<session-id>.jsonl`), `.agent/events/` and `.agent/LESSONS.md`. Read slices with `jq`, `grep` or `head`/`tail`, never a whole transcript. When counting tokens, deduplicate on `message.id` first: one reply writes one line per content block, each carrying the same usage.
-2. Before judging any steering text, read the authoring rules in `.claude/rules/claude-md-authoring.md` (it applies to skills and the protocol too).
+2. Before judging steering text, read `claude-md-authoring.md` (in `.claude/rules/`, or the copy in a parent directory's `.claude/rules/`). It applies to skills and the protocol too. The transcript directory is `~/.claude/projects/` plus the working directory with `/` and `.` replaced by `-`; `ls -t` there gives the newest session.
 3. For each category below, collect candidates that have evidence in the sources: a turn, a path, a quoted correction. A category with no evidence yields nothing.
-4. Rank by cost avoided per change and present them with reference codes (`F1`, `F2`, ...). Each carries the evidence, the proposed change and the file it lands in. Close with the one change worth doing first.
+4. Rank by cost avoided per change and number them with reference codes (`F1`, `F2`, ...). Each carries the evidence, the proposed change and the file it lands in. Close with the one change worth doing first. Where the project has a `megavibe-deliverables/` folder, write the list to `megavibe-deliverables/<date>-retro.md` and log it in `STATUS.md`'s `Asked for` table, as the protocol requires of a requested retrospective; otherwise answer in chat.
 
 ## Categories
 
 - Navigation: the session spent many calls finding a file or fact. Candidate: a pointer in CLAUDE.md or the relevant skill, placed where the agent already looks.
 - Automated checks: an error the agent made late that a test, linter, hook or CI job would have caught early. Read the project's own check command and CI workflow first. A check that exists but is unwired or broken is the finding, not a new one.
 - Standards: classify the violation. A mechanical one (fixed pattern, banned call, file location) gets a deterministic check. A judgement call goes into the reviewer brief, not the implementer's always-loaded text: the implementer is under the most context pressure, the reviewer under the least.
-- Steering size: instructions that are long, duplicated across files, or a no-op because the agent already does it by default. Candidate: cut, or move behind a pointer. Use this category whenever `template/CLAUDE.md` or a skill grew in the period.
+- Steering size: instructions that are long, duplicated across files, or a no-op because the agent already does it by default. Candidate: cut, or move behind a pointer. Use this category whenever the protocol, a project `CLAUDE.md` or a skill grew in the period.
 - Recurring corrections: the same correction appears in LESSONS.md more than once, or twice in one session. Prose did not hold it. Candidate: promote it to a hook or a check, and keep the lesson line as the reason.
 - Tool economy: an expensive call whose output was mostly discarded. Candidate: a narrower command, a pipe, a wrapper.
 - Information access: a fact the agent needed was unavailable (a log not teed, a service not readable). Candidate: grant read access or capture the output.
 
 ## Boundaries
 
-- Do not edit steering files, add hooks or write lessons during the retro. Accepted candidates become their own change, with the usual review.
-- Do not propose an addition to the eager protocol without naming what it replaces.
+- Redact secrets, tokens and personal data in anything you quote (`<REDACTED>`). Transcripts contain pasted credentials.
+- Leave steering files, hooks and lessons unchanged during the retro. Accepted candidates become their own change, with the usual review.
+- Pair every proposed addition to always-loaded text with what it replaces.
