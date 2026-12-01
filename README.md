@@ -412,7 +412,7 @@ A subagent's prompt cache lives 5 minutes by default (the main thread's usually 
 
 ### Slash commands
 
-Inside a megavibe session, type the commands below. `/megavibe-restart` and `/finish-feature` are manual-only: Claude may offer them, but only a command typed by the user starts the skill. `/rehydrate`, `/catchup`, `/doc-review`, `/init-feature`, and `/watch` remain model-invocable; Claude still runs `/rehydrate` itself when post-compaction recovery requires it.
+Inside a megavibe session, type the commands below. `/megavibe-restart`, `/finish-feature`, `/prune-context` and `/retro` are manual-only: Claude may offer them, but only a command typed by the user starts the skill. `/rehydrate`, `/catchup`, `/doc-review`, `/init-feature`, and `/watch` remain model-invocable; Claude still runs `/rehydrate` itself when post-compaction recovery requires it.
 
 | Command | When to use |
 |---------|------------|

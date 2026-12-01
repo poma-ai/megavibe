@@ -11,8 +11,8 @@ Read how a session went and propose changes to the environment that would have m
 
 ## Steps
 
-1. Pick the sources: the session the user names, else the current one. Take the transcript (`~/.claude/projects/<project-slug>/<session-id>.jsonl`), `.agent/events/` and `.agent/LESSONS.md`. Read slices with `jq`, `grep` or `head`/`tail`, never a whole transcript. When counting tokens, deduplicate on `message.id` first: one reply writes one line per content block, each carrying the same usage.
-2. Before judging steering text, read `claude-md-authoring.md` (in `.claude/rules/`, or the copy in a parent directory's `.claude/rules/`). It applies to skills and the protocol too. The transcript directory is `~/.claude/projects/` plus the working directory with `/` and `.` replaced by `-`; `ls -t` there gives the newest session.
+1. Pick the sources: the session the user names, else the current one. The transcript directory is `~/.claude/projects/` plus the working directory with `/` and `.` replaced by `-`; `ls -t` there gives the newest session. Take the transcript (`<that directory>/<session-id>.jsonl`), `.agent/events/` and `.agent/LESSONS.md`. Read slices with `jq`, `grep` or `head`/`tail`, never a whole transcript. When counting tokens, deduplicate on `message.id` first: one reply writes one line per content block, each carrying the same usage.
+2. Before judging steering text, read `claude-md-authoring.md` (in `.claude/rules/`, or the copy in a parent directory's `.claude/rules/`). It applies to skills and the protocol too.
 3. For each category below, collect candidates that have evidence in the sources: a turn, a path, a quoted correction. A category with no evidence yields nothing.
 4. Rank by cost avoided per change and number them with reference codes (`F1`, `F2`, ...). Each carries the evidence, the proposed change and the file it lands in. Close with the one change worth doing first. Where the project has a `megavibe-deliverables/` folder, write the list to `megavibe-deliverables/<date>-retro.md` and log it in `STATUS.md`'s `Asked for` table, as the protocol requires of a requested retrospective; otherwise answer in chat.
 
