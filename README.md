@@ -586,7 +586,7 @@ poma-memory uses brute-force cosine similarity on numpy arrays — no external v
 
 ### What every session loads
 
-Everything in the protocol (`~/.claude/CLAUDE.md`) and every unscoped file in `.claude/rules/` enters context when a session opens and again after every compaction. Megavibe therefore keeps there only the invariants (verification, the review floor and ship gate, never dropping uncommitted changes, deletions to the Trash, the public-push gate, production access, process hygiene) plus a "load the X skill before Y" pointer for each procedure. The procedures themselves are skills, whose description is listed in every session and whose body loads only when a task matches it:
+Everything in the protocol (`~/.claude/CLAUDE.md`) and every unscoped file in `.claude/rules/` enters context when a session opens and again after every compaction. Megavibe therefore keeps there only the invariants (verification, the review floor and ship gate, never dropping uncommitted changes, deletions to the Trash, the public-push gate, production access, process hygiene) plus a "load the X skill before Y" pointer for each procedure except `debugging`, which loads by description only. The procedures themselves are skills, whose description is listed in every session and whose body loads only when a task matches it:
 
 | Skill | Holds | Loaded before |
 |-------|-------|---------------|

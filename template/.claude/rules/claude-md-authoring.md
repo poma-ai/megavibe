@@ -3,6 +3,7 @@ paths:
   - "**/CLAUDE.md"
   - "**/CLAUDE.local.md"
   - "**/SKILL.md"
+  - ".claude/skills/**/SKILL.md"
 ---
 
 # CLAUDE.md authoring
