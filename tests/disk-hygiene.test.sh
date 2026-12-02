@@ -270,13 +270,13 @@ if FAKE_TRASH=1 bash "$DW" admit "$PWD" >"$T/out" 2>&1; then exit 1; fi
 grep -q 'Trash exceeds' "$T/out"
 if FAKE_TRASH=1 MEGAVIBE_ALLOW_CRITICAL_DISK=1 bash "$DW" admit "$PWD" >"$T/out" 2>&1; then exit 1; fi
 grep -q 'Trash exceeds' "$T/out"
-if FAKE_PARTIAL=1 bash "$DW" admit "$PWD" >"$T/out" 2>&1; then exit 1; fi
-grep -q 'Trash size incomplete' "$T/out"
-grep -q MEGAVIBE_ALLOW_UNMEASURED_TRASH "$T/out"
-if FAKE_PARTIAL=1 MEGAVIBE_ALLOW_CRITICAL_DISK=1 bash "$DW" admit "$PWD" >"$T/out" 2>&1; then exit 1; fi
-grep -q 'Trash size incomplete' "$T/out"
+# A partial measurement is a lower bound, not a refusal (tests/trash-gate.test.sh covers
+# slow and unreadable Trash, the cache and the ledger basis). The over-cap fake above was
+# a complete measurement and is cached, so it would rightly still count here: clear it.
+rm -f "$HOME/.megavibe/trash"/size-*
+FAKE_PARTIAL=1 bash "$DW" admit "$PWD" >"$T/out" 2>&1
+grep -q 'not fully measured (measuring was incomplete' "$T/out"
 FAKE_PARTIAL=1 MEGAVIBE_ALLOW_UNMEASURED_TRASH=1 bash "$DW" admit "$PWD" >"$T/out" 2>&1
-grep -q 'Trash size incomplete' "$T/out"
 if FAKE_CRITICAL=1 FAKE_PARTIAL=1 MEGAVIBE_ALLOW_UNMEASURED_TRASH=1 bash "$DW" admit "$PWD" >"$T/out" 2>&1; then exit 1; fi
 grep -q CRITICAL "$T/out"
 if FAKE_TRASH=1 MEGAVIBE_ALLOW_UNMEASURED_TRASH=1 bash "$DW" admit "$PWD" >"$T/out" 2>&1; then exit 1; fi
