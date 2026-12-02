@@ -325,6 +325,15 @@
             "command": ".claude/hooks/usage-advisory.sh"
           }
         ]
+      },
+      {
+        "matcher": "Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".claude/hooks/block-dangerous-bash.sh"
+          }
+        ]
       }
     ],
     "Stop": [
