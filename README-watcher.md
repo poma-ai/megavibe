@@ -93,7 +93,7 @@ stale success active. The revival hook can retry on a later tool call.
 
 ## The ratio nudge (model-facing)
 
-With the watcher running and the launcher's 500K cap removed, context can grow much larger before the harness auto-compacts. Most of the time that's fine — the watcher is flushing knowledge as you work. But occasionally context grows faster than the watcher can keep up with: a long exploration burst, a wall of tool output, etc.
+With the watcher running and sessions on the model's full window (the launcher sets it unless you chose a window yourself), context can grow much larger before the harness auto-compacts. Most of the time that's fine — the watcher is flushing knowledge as you work. But occasionally context grows faster than the watcher can keep up with: a long exploration burst, a wall of tool output, etc.
 
 For that case `log-tool-event.sh` fires a **once-per-session** reminder to the model when:
 

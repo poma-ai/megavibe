@@ -41,10 +41,10 @@ LOGDIR=".agent/LOGS"
 NUDGE_THRESHOLD=8
 NUDGE_REPEAT=20
 # Tiered proactive-compaction nudges (escalating urgency). Tier values are
-# computed at runtime as 50% / 75% / 90% of the model's effective auto-compact
-# threshold (set by the megavibe launcher via CLAUDE_CODE_AUTO_COMPACT_WINDOW;
-# clamps to model-native context). This guarantees all tiers fire BEFORE the
-# harness compacts, regardless of model size (1M Opus vs 200K Sonnet/Haiku).
+# computed at runtime as 50% / 75% / 90% of the point where this session
+# auto-compacts (compact-window.sh: the window in force, capped at the model's
+# context, less 33K). This keeps every tier BEFORE the harness compacts,
+# whatever the model size or the window the user or Claude Code chose.
 # Each tier fires AT MOST once per session until a higher tier is crossed;
 # the tier counter resets after an actual compaction event.
 TOKEN_COOLDOWN_SECS=300
@@ -368,30 +368,9 @@ if [ "$IN_COOLDOWN" -eq 0 ] && [ "$WATCHER_ACTIVE" -eq 0 ] && [ -z "$_TE_AGENT" 
       fi
     fi
 
-    # Effective threshold = min(launcher WINDOW, model native) - 33K buffer.
-    # The harness clamps WINDOW to native context; tiers follow whichever is
-    # smaller. Sentinel 0 = "env unset" → use native ctx directly (no
-    # megavibe-imposed cap). Used to default to 533000 here; removed because
-    # the context-watcher now keeps .agent/ fresh out-of-band, and capping a
-    # 1M-context model at 500K wastes half the window.
-    COMPACT_WIN="${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-0}"
-
-    # Cache missing (statusline hasn't rendered yet for this session): infer
-    # from the launcher window. The harness clamps COMPACT_WIN to model-native
-    # context, so a >200K window can only mean a 1M-context model. Otherwise
-    # assume 200K-native — safe baseline for Sonnet/Haiku without [1m] variant.
-    # If COMPACT_WIN is also 0 (no env, no settings), we can't distinguish —
-    # default to 1M (Opus is the common 1M case; Sonnet/Haiku 200K users get
-    # statusline cache early and self-correct downward below).
-    if [ "$EFFECTIVE_CTX" -eq 0 ] 2>/dev/null; then
-      if [ "$COMPACT_WIN" -gt 200000 ] 2>/dev/null; then
-        EFFECTIVE_CTX=1000000
-      elif [ "$COMPACT_WIN" -eq 0 ] 2>/dev/null; then
-        EFFECTIVE_CTX=1000000
-      else
-        EFFECTIVE_CTX=200000
-      fi
-    fi
+    # Statusline not rendered yet for this session: assume 1M. A 200K model
+    # gets the statusline cache early and self-corrects downward.
+    [ "$EFFECTIVE_CTX" -eq 0 ] 2>/dev/null && EFFECTIVE_CTX=1000000
 
     # Empirical self-correct: if observed tokens exceed the supposed window
     # without any auto-compact firing, the cache is provably wrong (model was
@@ -403,12 +382,23 @@ if [ "$IN_COOLDOWN" -eq 0 ] && [ "$WATCHER_ACTIVE" -eq 0 ] && [ -z "$_TE_AGENT" 
       EFFECTIVE_CTX=1000000
     fi
 
-    # COMPACT_WIN=0 (sentinel for unset) means "no megavibe cap" → use native ctx.
-    if [ "$COMPACT_WIN" -gt 0 ] 2>/dev/null; then
-      EFFECTIVE_WIN=$(( COMPACT_WIN < EFFECTIVE_CTX ? COMPACT_WIN : EFFECTIVE_CTX ))
-    else
-      EFFECTIVE_WIN=$EFFECTIVE_CTX
-    fi
+    # The window compaction really uses in this session, which can be well
+    # below the context window (Claude Code's own "auto" is near 400K on
+    # current 1M models). compact-window.sh reads the variable, the launcher's
+    # --autocompact value and the settings files; "auto" on a 1M model is an
+    # assumption, since Claude Code tunes that window and does not expose it.
+    MODEL_ID=$(cat ".agent/LOGS/.model-id.${SID}" 2>/dev/null || true)
+    WIN_INFO=$(bash "$(dirname "$0")/compact-window.sh" window "$EFFECTIVE_CTX" "$MODEL_ID" 2>/dev/null) || WIN_INFO=""
+    EFFECTIVE_WIN=${WIN_INFO%%$'\t'*}
+    WIN_BASIS=$(printf '%s' "$WIN_INFO" | cut -f2)
+    # Helper missing or failed: the variable if it is a size, else the full
+    # window, or 400K on a 1M model (Claude Code's own default): early, not late.
+    case "$EFFECTIVE_WIN" in ''|*[!0-9]*)
+      WIN_BASIS=unknown; EFFECTIVE_WIN=${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}
+      case "$EFFECTIVE_WIN" in ''|*[!0-9]*|??????????*) EFFECTIVE_WIN=$EFFECTIVE_CTX; [ "$EFFECTIVE_CTX" -ge 1000000 ] && EFFECTIVE_WIN=400000 ;; esac
+      [ "$EFFECTIVE_WIN" -lt 100000 ] && EFFECTIVE_WIN=100000
+      [ "$EFFECTIVE_WIN" -gt "$EFFECTIVE_CTX" ] && EFFECTIVE_WIN=$EFFECTIVE_CTX ;;
+    esac
     THRESHOLD=$(( EFFECTIVE_WIN - 33000 ))
     [ "$THRESHOLD" -lt 50000 ] 2>/dev/null && THRESHOLD=50000  # sanity floor
     THRESHOLD_K=$(( THRESHOLD / 1000 ))
@@ -425,6 +415,10 @@ if [ "$IN_COOLDOWN" -eq 0 ] && [ "$WATCHER_ACTIVE" -eq 0 ] && [ -z "$_TE_AGENT" 
     else
       RUNWAY_DESC="~${RUNWAY_K}K to auto-compact at ~${THRESHOLD_K}K"
     fi
+    case "$WIN_BASIS" in
+      auto) RUNWAY_DESC="${RUNWAY_DESC} (assumed: Claude Code's auto window, which a hook cannot read; /autocompact shows the real one)" ;;
+      unknown) RUNWAY_DESC="${RUNWAY_DESC} (assumed: the window in force could not be read; /autocompact shows it)" ;;
+    esac
 
     # Tier thresholds as % of effective threshold — always fire below it.
     # Ratios 50/75/90: half-way is the earliest yellow, three-quarters urgent,
