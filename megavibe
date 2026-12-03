@@ -3247,66 +3247,92 @@ if [ -d "$MEGAWORK_POLICY" ]; then
   unset _tf _n
 fi
 
-# ─── Auto-compact threshold ──────────────────────────────────────────
+# ─── Auto-compact window ─────────────────────────────────────────────
 #
-# Cap effective context window so built-in auto-compact fires earlier,
-# before answer quality degrades at ~800K tokens. Silent: claude handles
-# compaction itself; .agent/ files + on-compact hook carry state forward.
-#
-# Formula: threshold = WINDOW - 33K (20K summary output + 13K buffer).
-# We no longer impose a megavibe default — if nothing is explicitly
-# configured, the env var stays unset and claude uses its own native
-# threshold (typically ~80% of model context). The context-watcher
-# daemon now keeps .agent/ fresh out-of-band, so a hardcoded cap is
-# unnecessary and capping a 1M-context model at 500K wasted headroom.
-#
-# Precedence (matches claude binary): env var > project settings.json
-# > user settings.json > claude built-in. We only export the env var
-# when the user has set something explicitly anywhere; otherwise
-# claude is left alone.
-COMPACT_WINDOW=""
-COMPACT_SOURCE=""
-HAS_JQ=0
-command -v jq >/dev/null 2>&1 && HAS_JQ=1
-
-# Stricter jq filter: must be a number > 33000 (anything smaller would
-# yield a non-positive threshold). Rejects strings, nulls, tiny ints.
-JQ_FILTER='.autoCompactWindow | select(type=="number" and . > 33000)'
-
-if [ -n "${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}" ]; then
-  COMPACT_WINDOW="$CLAUDE_CODE_AUTO_COMPACT_WINDOW"
-  COMPACT_SOURCE="env (pre-set)"
-elif [ -f ".claude/settings.json" ] && [ "$HAS_JQ" = "1" ]; then
-  PROJ_VAL=$(jq -er "$JQ_FILTER" .claude/settings.json 2>/dev/null || true)
-  if [ -n "$PROJ_VAL" ]; then
-    export CLAUDE_CODE_AUTO_COMPACT_WINDOW="$PROJ_VAL"
-    COMPACT_WINDOW="$PROJ_VAL"
-    COMPACT_SOURCE="project settings.json"
+# Claude Code's own default window ("auto") compacts current 1M-context models
+# near 400K tokens. Megavibe sessions use the model's full window instead:
+# unless the user chose a window, the launcher exports
+# CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000 for this session only (Claude Code
+# caps it at the model's window). The variable beats --autocompact and every
+# settings file, so it is exported only when none of them sets a window; a
+# window under 1M that the user set is kept and named in a visible notice.
+# MEGAVIBE_FULL_WINDOW=0 leaves Claude Code's own window, without the notice.
+# Megavibe never writes this setting into a settings file. The hooks and the
+# status line read the window in force through compact-window.sh.
+compact_window_setup() {
+  local helper="" c kind file m raw tok label fix first="" n=0 autos="" flag="" a prev="" theirs="" unusable=""
+  local tilde='~'
+  COMPACT_LINE=""
+  # Our own export from an earlier launch (a nested megavibe): decide afresh.
+  if [ -n "${MEGAVIBE_COMPACT_EXPORTED:-}" ] && [ "${MEGAVIBE_COMPACT_EXPORTED}" = "${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}" ]; then
+    unset CLAUDE_CODE_AUTO_COMPACT_WINDOW
   fi
-fi
-if [ -z "$COMPACT_WINDOW" ] && [ -f "$HOME/.claude/settings.json" ] && [ "$HAS_JQ" = "1" ]; then
-  USER_VAL=$(jq -er "$JQ_FILTER" "$HOME/.claude/settings.json" 2>/dev/null || true)
-  if [ -n "$USER_VAL" ]; then
-    export CLAUDE_CODE_AUTO_COMPACT_WINDOW="$USER_VAL"
-    COMPACT_WINDOW="$USER_VAL"
-    COMPACT_SOURCE="user settings.json"
+  unset MEGAVIBE_COMPACT_EXPORTED MEGAVIBE_AUTOCOMPACT_FLAG
+  for a in "$@"; do
+    [ "$prev" = --autocompact ] && flag=$a
+    case "$a" in --autocompact=*) flag=${a#--autocompact=} ;; esac
+    prev=$a
+  done
+  # The hooks cannot see claude's arguments.
+  [ -n "$flag" ] && export MEGAVIBE_AUTOCOMPACT_FLAG="$flag"
+  for c in "$MEGAVIBE_HOME/template/.claude/hooks/compact-window.sh" "$SCRIPT_DIR/template/.claude/hooks/compact-window.sh"; do
+    [ -f "$c" ] && { helper=$c; break; }
+  done
+  if [ "${MEGAVIBE_FULL_WINDOW:-1}" = 0 ]; then
+    COMPACT_LINE="${DIM}Auto-compact: Claude Code's own window or yours (MEGAVIBE_FULL_WINDOW=0).${RESET}"
+    return 0
   fi
-fi
-# jq missing but a settings file exists: don't override claude's own
-# parsing of autoCompactWindow with any megavibe default. Mark unknown.
-if [ -z "$COMPACT_WINDOW" ] && [ "$HAS_JQ" = "0" ] \
-   && { [ -f ".claude/settings.json" ] || [ -f "$HOME/.claude/settings.json" ]; }; then
-  COMPACT_SOURCE="unknown (jq needed)"
-elif [ -z "$COMPACT_WINDOW" ]; then
-  # Nothing explicitly configured. Don't export anything — let claude use
-  # its own native default (~80% of model context, no megavibe-imposed cap).
-  # Used to default to 533000 here; removed because (a) the context-watcher
-  # keeps .agent/ files fresh out-of-band, so the safety reason for the
-  # hard cap is weaker, and (b) capping a 1M-context model at 500K leaves
-  # 500K of useful headroom unused. Set autoCompactWindow in settings.json
-  # if you want a project- or user-level cap.
-  COMPACT_SOURCE="claude built-in (no megavibe cap)"
-fi
+  if [ -n "$flag" ]; then
+    COMPACT_LINE="${DIM}Auto-compact: --autocompact $flag for this launch.${RESET}"
+    return 0
+  fi
+  if [ -z "$helper" ] || ! command -v jq >/dev/null 2>&1; then
+    COMPACT_LINE="${YELLOW}⚠ Auto-compact: megavibe cannot check for a window you set (it needs jq), so it sets none; Claude Code's own default compacts current 1M-context models near 400K tokens instead of near 1M.${RESET}"
+    return 0
+  fi
+  while IFS=$'\t' read -r kind file m raw tok; do
+    [ "$file" = - ] && file=""
+    [ "$m" = - ] && m=""
+    [ -n "$HOME" ] && file=${file/#"$HOME"/$tilde}
+    # Settings text can come from a cloned repository: printable characters
+    # only, since the line goes through echo -e.
+    raw=$(printf '%s' "$raw" | LC_ALL=C tr -cd 'A-Za-z0-9._ -' | cut -c1-40)
+    m=$(printf '%s' "$m" | LC_ALL=C tr -cd 'A-Za-z0-9._[]-' | cut -c1-60)
+    file=$(printf '%s' "$file" | LC_ALL=C tr -d '\\\000-\037\177')
+    # A variable Claude Code ignores (empty, "auto", not a size) is no choice.
+    if [ "$kind" = env ] && ! [[ "$tok" =~ ^[0-9]+$ ]]; then unusable=$raw; continue; fi
+    case "$kind" in
+      env) label="CLAUDE_CODE_AUTO_COMPACT_WINDOW=$raw in the environment"; fix="unset it where your shell sets it"; theirs=$label ;;
+      envblock) label="CLAUDE_CODE_AUTO_COMPACT_WINDOW=$raw in the \"env\" block of $file"; fix="remove it from that block"; theirs=$label ;;
+      model) label="autoCompactWindow=$raw for $m under \"modelSettings\" in $file"; fix="remove that entry" ;;
+      top) label="autoCompactWindow=$raw in $file"; fix="remove that key" ;;
+      *) continue ;;
+    esac
+    case "$raw" in 283000|533000) label="$label (a value older megavibe versions used)" ;; esac
+    case "$tok" in
+      auto) autos="${autos:+$autos, }$file" ;;
+      ''|invalid|*[!0-9]*) ;;
+      *) if [ "$tok" -lt 1000000 ]; then
+           n=$((n + 1))
+           [ "$tok" -lt 100000 ] && tok=100000
+           [ -z "$first" ] && first="$tok"$'\t'"$label"$'\t'"$fix"
+         fi ;;
+    esac
+  done < <(bash "$helper" sources 2>/dev/null)
+  if [ -n "$first" ]; then
+    tok=${first%%$'\t'*}; first=${first#*$'\t'}; label=${first%%$'\t'*}; fix=${first#*$'\t'}
+    COMPACT_LINE="${YELLOW}⚠ Auto-compact: ${label} makes sessions compact at about $(( (tok - 33000) / 1000 ))K tokens instead of near the model's limit (about 967K on a 1M-context model). For the full window, ${fix}; to keep it without this notice, set MEGAVIBE_FULL_WINDOW=0.${RESET}"
+    [ "$n" -gt 1 ] && COMPACT_LINE="${COMPACT_LINE} ${YELLOW}($n windows under 1M are set; Claude Code's settings precedence decides which applies.)${RESET}"
+    return 0
+  fi
+  if [ -n "$theirs" ]; then
+    COMPACT_LINE="${DIM}Auto-compact: ${theirs}.${RESET}"
+    return 0
+  fi
+  export CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000 MEGAVIBE_COMPACT_EXPORTED=1000000
+  COMPACT_LINE="${BOLD}Auto-compact:${RESET} the model's full window; megavibe sets CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000 for this session (Claude Code's own default compacts current 1M-context models near 400K${autos:+; this overrides the \"auto\" saved in $autos}${unusable:+; it replaces the unusable value \"$unusable\" that Claude Code would ignore}). MEGAVIBE_FULL_WINDOW=0 opts out."
+}
+compact_window_setup "$@"
 
 # ─── Startup tips ────────────────────────────────────────────────────
 
@@ -3327,31 +3353,7 @@ if command -v poma-memory >/dev/null 2>&1; then
     POMA_STATE="broken"
   fi
 fi
-case "$POMA_STATE" in
-  ok)      POMA_TAIL=" — tighter beats 800K autopilot; poma-memory carries the detail." ;;
-  broken|missing) POMA_TAIL="" ;;
-esac
-
-if [ -z "$COMPACT_WINDOW" ]; then
-  # Two ways to land here: "claude built-in" (intended path) or
-  # "unknown (jq needed)" (couldn't read settings.json).
-  if [[ "$COMPACT_SOURCE" == *"jq"* ]]; then
-    echo -e "  ${BOLD}Auto-compact:${RESET} ${COMPACT_SOURCE} — install jq for visibility${POMA_TAIL}"
-  else
-    echo -e "  ${BOLD}Auto-compact:${RESET} ${COMPACT_SOURCE} — context-watcher carries .agent/ between turns${POMA_TAIL}"
-  fi
-elif [[ "$COMPACT_WINDOW" =~ ^[0-9]+$ ]]; then
-  LARGE_THRESHOLD_K=$(( (COMPACT_WINDOW - 33000) / 1000 ))
-  CLAMPED=$(( COMPACT_WINDOW < 200000 ? COMPACT_WINDOW : 200000 ))
-  SMALL_THRESHOLD_K=$(( (CLAMPED - 33000) / 1000 ))
-  if [ "$LARGE_THRESHOLD_K" = "$SMALL_THRESHOLD_K" ]; then
-    echo -e "  ${BOLD}Auto-compact:${RESET} ~${LARGE_THRESHOLD_K}K threshold (${COMPACT_SOURCE})${POMA_TAIL}"
-  else
-    echo -e "  ${BOLD}Auto-compact:${RESET} ~${LARGE_THRESHOLD_K}K / ~${SMALL_THRESHOLD_K}K threshold (1M / 200K-native, ${COMPACT_SOURCE})${POMA_TAIL}"
-  fi
-else
-  echo -e "  ${BOLD}Auto-compact:${RESET} window=${COMPACT_WINDOW} (${COMPACT_SOURCE})."
-fi
+[ -n "$COMPACT_LINE" ] && echo -e "  $COMPACT_LINE"
 case "$POMA_STATE" in
   broken)
     echo -e "  ${YELLOW}⚠ poma-memory found but not importable in this Python env — likely pyenv mismatch.${RESET}"
@@ -3361,7 +3363,6 @@ case "$POMA_STATE" in
     echo -e "  ${DIM}poma-memory not installed — cross-session search disabled. Install: pip install \"poma-memory[semantic,mcp]\"${RESET}"
     ;;
 esac
-echo -e "  ${DIM}Override: \$CLAUDE_CODE_AUTO_COMPACT_WINDOW env or autoCompactWindow in .claude/settings.json. State carries via .agent/ + on-compact hook.${RESET}"
 echo ""
 if [ -d ".agent" ] && [ -f ".agent/TASKS.md" ]; then
   OPEN_TASKS=$(grep -cE "\| pending|\| in.progress" ".agent/TASKS.md" 2>/dev/null || true)

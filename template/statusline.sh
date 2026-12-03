@@ -56,6 +56,15 @@ if [ -d ".agent" ]; then
       echo "$CTX_SIZE" > "$CTX_FILE" 2>/dev/null
     fi
   fi
+  # The model id too: compact-window.sh matches it to a window saved per model.
+  MODEL_ID=$(echo "$INPUT" | jq -r '.model.id // ""' 2>/dev/null)
+  if [ -n "$SID" ] && [ -n "$MODEL_ID" ]; then
+    MODEL_FILE=".agent/LOGS/.model-id.${SID}"
+    if [ "$(cat "$MODEL_FILE" 2>/dev/null)" != "$MODEL_ID" ]; then
+      mkdir -p .agent/LOGS 2>/dev/null
+      echo "$MODEL_ID" > "$MODEL_FILE" 2>/dev/null
+    fi
+  fi
 
   # Autosave health: the context-watcher daemon keeps .agent/ fresh between
   # turns. If it SHOULD be running (not opted out, prereqs present) but its
@@ -88,8 +97,41 @@ if [ -d ".agent" ]; then
   fi
 fi
 
+# Percent of the point where this session auto-compacts, not of the context
+# window: Claude Code's used_percentage counts against the full window, and its
+# own "auto" window compacts a 1M model near 400K (about 37% of the window).
+# compact-window.sh gives the window in force; compaction runs about 33K below
+# it. When that window is below the context window, the point is shown (→367K),
+# with "?" when it is an assumption (Claude Code's auto window cannot be read).
+POINT_LABEL=""
+# Only megavibe's installed copy: the status line runs in every directory, and
+# a script inside a project must not run outside Claude Code's trust prompt.
+CW_HELPER="${MEGAVIBE_HOME:-$HOME/.megavibe}/template/.claude/hooks/compact-window.sh"
+CW_CTX=$(echo "$INPUT" | jq -r '.context_window.context_window_size // 0' 2>/dev/null)
+CW_TOK=$(echo "$INPUT" | jq -r '(.context_window.current_usage // {}) | ((.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.cache_read_input_tokens // 0))' 2>/dev/null)
+case "$CW_CTX" in ''|*[!0-9]*) CW_CTX=0 ;; esac
+case "$CW_TOK" in ''|*[!0-9]*) CW_TOK=0 ;; esac
+if [ -f "$CW_HELPER" ] && [ "$CW_CTX" -gt 0 ] && [ "$CW_TOK" -gt 0 ]; then
+  CW_INFO=$(bash "$CW_HELPER" window "$CW_CTX" "$(echo "$INPUT" | jq -r '.model.id // ""' 2>/dev/null)" 2>/dev/null) || CW_INFO=""
+  CW_WIN=${CW_INFO%%$'\t'*}
+  CW_BASIS=$(printf '%s' "$CW_INFO" | cut -f2)
+  case "$CW_WIN" in ''|*[!0-9]*) CW_WIN=0 ;; esac
+  if [ "$CW_WIN" -gt 0 ]; then
+    CW_POINT=$(( CW_WIN - 33000 ))
+    [ "$CW_POINT" -lt 50000 ] && CW_POINT=50000
+    PCT=$(( CW_TOK * 100 / CW_POINT ))
+    if [ "$CW_WIN" -lt "$CW_CTX" ]; then
+      POINT_LABEL=" →$(( CW_POINT / 1000 ))K"
+      [ "$CW_BASIS" = auto ] && POINT_LABEL="${POINT_LABEL}?"
+    fi
+  fi
+fi
+case "$PCT" in ''|*[!0-9]*) PCT=0 ;; esac
+BAR_PCT=$PCT
+[ "$BAR_PCT" -gt 100 ] && BAR_PCT=100
+
 BAR_WIDTH=10
-FILLED=$((PCT * BAR_WIDTH / 100))
+FILLED=$((BAR_PCT * BAR_WIDTH / 100))
 EMPTY=$((BAR_WIDTH - FILLED))
 
 BAR=""
@@ -106,4 +148,4 @@ else
 fi
 RESET='\033[0m'
 
-echo -e "${MODEL} ${BAR} ${COLOR}${PCT}%${RESET}${WARN}"
+echo -e "${MODEL} ${BAR} ${COLOR}${PCT}%${RESET}${POINT_LABEL}${WARN}"

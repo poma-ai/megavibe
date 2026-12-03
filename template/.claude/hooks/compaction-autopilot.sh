@@ -139,16 +139,40 @@ if [ -n "$TRANSCRIPT" ] && [ -f "$TRANSCRIPT" ]; then
     | grep 'input_tokens' | tail -1 \
     | jq '(.message.usage.input_tokens // 0) + (.message.usage.cache_creation_input_tokens // 0) + (.message.usage.cache_read_input_tokens // 0)' 2>/dev/null || echo 0)
   TOKENS="${TOKENS:-0}"
-  # Effective window, cached by statusline.sh from the harness's own
+  # Context window, cached by statusline.sh from the harness's own
   # context_window_size — the transcript's model field strips the [1m] suffix,
   # so it cannot tell a 1M session from a 200K one.
   CTX=$(cat "${LOGDIR}/.ctx-size.${SID}" 2>/dev/null || echo 0)
   case "$CTX" in ''|*[!0-9]*) CTX=0 ;; esac
   case "$TOKENS" in ''|*[!0-9]*) TOKENS=0 ;; esac
-  [ "$CTX" -gt 0 ] && [ "$TOKENS" -gt 0 ] && PCT=$(( TOKENS * 100 / CTX ))
+  if [ "$CTX" -gt 0 ] && [ "$TOKENS" -gt 0 ]; then
+    # Percent of the point where THIS session compacts, not of the context
+    # window: Claude Code's own "auto" compacts a 1M model near 400K, and a
+    # user's window can be lower still. compact-window.sh gives the window in
+    # force; compaction runs about 33K below it.
+    MODEL_ID=$(cat "${LOGDIR}/.model-id.${SID}" 2>/dev/null || true)
+    WIN_INFO=$(bash "$(dirname "$0")/compact-window.sh" window "$CTX" "$MODEL_ID" 2>/dev/null) || WIN_INFO=""
+    WIN=${WIN_INFO%%$'\t'*}
+    WIN_BASIS=$(printf '%s' "$WIN_INFO" | cut -f2)
+    WIN_WHERE=$(printf '%s' "$WIN_INFO" | cut -f3)
+    case "$WIN" in ''|*[!0-9]*) WIN=$CTX; WIN_BASIS=unknown ;; esac
+    POINT=$(( WIN - 33000 ))
+    [ "$POINT" -lt 50000 ] && POINT=50000
+    PCT=$(( TOKENS * 100 / POINT ))
+  fi
 fi
 # Could not measure → do nothing at all. Never force on a guess.
 [ "$PCT" -gt 0 ] || exit 0
+
+# Name the point the percentage is measured against, and say when it is an
+# assumption rather than a reading.
+POINT_K=$(( POINT / 1000 ))
+case "$WIN_BASIS" in
+  auto) PCT_OF="of ~${POINT_K}K, the point where Claude Code's auto window is assumed to compact (a hook cannot read that window; /autocompact shows it)" ;;
+  unknown) PCT_OF="of ~${POINT_K}K, assumed from the context window (the window in force could not be read)" ;;
+  *) [ -n "${WIN_WHERE:-}" ] || WIN_WHERE="the model's full window"
+     PCT_OF="of ~${POINT_K}K, where this session auto-compacts (${WIN_WHERE})" ;;
+esac
 
 CLOSEOUT_TASK='Save a close-out now, then continue working:
 1. Append the decisions of this session to .agent/DECISIONS.md — each with the
@@ -172,7 +196,7 @@ if [ "$EVENT" = "Stop" ] && [ "$PCT" -ge "$HARD_PCT" ]; then
   [ "$ACTIVE" = "true" ] && exit 0
   [ -f "$BLOCKED_FLAG" ] && exit 0          # once per session, never a loop
   : > "$BLOCKED_FLAG" 2>/dev/null || exit 0   # same rule as the rehydrate block
-  jq -n --arg r "Context is at ${PCT}%. ${CLOSEOUT_TASK}" \
+  jq -n --arg r "Context is at ${PCT}% ${PCT_OF}. ${CLOSEOUT_TASK}" \
     '{decision:"block", reason:$r}' 2>/dev/null || true
   exit 0
 fi
@@ -182,7 +206,7 @@ if [ "$EVENT" = "PostToolUse" ] && [ "$PCT" -ge "$SOFT_PCT" ]; then
   N=$(cat "$COUNT_FILE" 2>/dev/null || echo 0)
   case "$N" in ''|*[!0-9]*) N=0 ;; esac
   if [ "$N" -eq 0 ] || [ $(( N % REMIND_EVERY )) -eq 0 ]; then
-    jq -n --arg c "Context is at ${PCT}% (soft threshold ${SOFT_PCT}%). ${CLOSEOUT_TASK}" \
+    jq -n --arg c "Context is at ${PCT}% ${PCT_OF} (soft threshold ${SOFT_PCT}%). ${CLOSEOUT_TASK}" \
       '{hookSpecificOutput:{hookEventName:"PostToolUse", additionalContext:$c}}' 2>/dev/null || true
   fi
   echo $(( N + 1 )) > "$COUNT_FILE" 2>/dev/null || true
