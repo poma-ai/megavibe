@@ -3036,6 +3036,124 @@ restart_after_exit() {
 
 # ─── Resume path: minimal, never mutates directory ───────────────────
 
+# ─── Auto-compact window ─────────────────────────────────────────────
+#
+# Claude Code's own default window ("auto") compacts current 1M-context models
+# near 400K tokens. Megavibe sessions use the model's full window instead:
+# unless the user chose a window, the launcher exports
+# CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000 for this session only (Claude Code
+# caps it at the model's window). The variable beats --autocompact and every
+# settings file (and --settings), so it is exported only when none of them sets
+# a window in force for the launch model (--model, the router's choice,
+# ANTHROPIC_MODEL or the settings' "model"; when that cannot be told, any
+# window the deciding file sets counts); a
+# window under 1M that the user set is kept and named in a visible notice.
+# MEGAVIBE_FULL_WINDOW=0 leaves Claude Code's own window, without the notice.
+# Megavibe never writes this setting into a settings file. The hooks and the
+# status line read the window in force through compact-window.sh.
+compact_window_setup() {
+  local helper="" c kind file m raw tok label fix first="" n=0 autos="" flag="" a prev="" unusable=""
+  local model="${ANTHROPIC_MODEL:-}" sarg="" have_sarg="" eb="" ev="" sawmodel=""
+  local tilde='~'
+  COMPACT_LINE=""
+  # Our own export from an earlier launch (a nested megavibe): decide afresh.
+  if [ -n "${MEGAVIBE_COMPACT_EXPORTED:-}" ] && [ "${MEGAVIBE_COMPACT_EXPORTED}" = "${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}" ]; then
+    unset CLAUDE_CODE_AUTO_COMPACT_WINDOW
+  fi
+  unset MEGAVIBE_COMPACT_EXPORTED MEGAVIBE_AUTOCOMPACT_FLAG MEGAVIBE_SETTINGS_ARG
+  for a in "$@"; do
+    case "$prev" in
+      --autocompact) flag=$a ;;
+      --model) model=$a ;;
+      --settings) sarg=$a; have_sarg=1 ;;
+    esac
+    case "$a" in
+      --autocompact=*) flag=${a#--autocompact=} ;;
+      --model=*) model=${a#--model=} ;;
+      --settings=*) sarg=${a#--settings=}; have_sarg=1 ;;
+    esac
+    prev=$a
+  done
+  # The hooks cannot see claude's arguments. A --settings file is made absolute
+  # (with several, Claude Code uses the last).
+  [ -n "$flag" ] && export MEGAVIBE_AUTOCOMPACT_FLAG="$flag"
+  if [ -n "$have_sarg" ]; then
+    [[ "$sarg" =~ ^[[:space:]]*\{ ]] || [[ "$sarg" = /* ]] || sarg="$PWD/$sarg"
+    export MEGAVIBE_SETTINGS_ARG="$sarg"
+  fi
+  for c in "$MEGAVIBE_HOME/template/.claude/hooks/compact-window.sh" "$SCRIPT_DIR/template/.claude/hooks/compact-window.sh"; do
+    [ -f "$c" ] && { helper=$c; break; }
+  done
+  if [ "${MEGAVIBE_FULL_WINDOW:-1}" = 0 ]; then
+    COMPACT_LINE="${DIM}Auto-compact: Claude Code's own window or yours (MEGAVIBE_FULL_WINDOW=0).${RESET}"
+    return 0
+  fi
+  if [ -n "$flag" ]; then
+    COMPACT_LINE="${DIM}Auto-compact: --autocompact $flag for this launch.${RESET}"
+    return 0
+  fi
+  if [ -z "$helper" ] || ! command -v jq >/dev/null 2>&1; then
+    : # reported below
+  elif [ -z "$model" ]; then
+    model=$(bash "$helper" model 2>/dev/null) || model=""
+  fi
+  if [ -z "$helper" ] || ! command -v jq >/dev/null 2>&1; then
+    COMPACT_LINE="${YELLOW}⚠ Auto-compact: megavibe cannot check for a window you set (it needs jq), so it sets none; Claude Code's own default compacts current 1M-context models near 400K tokens instead of near 1M.${RESET}"
+    return 0
+  fi
+  while IFS=$'\t' read -r kind file m raw tok; do
+    [ "$file" = - ] && file=""
+    [ "$m" = - ] && m=""
+    [ -n "$HOME" ] && file=${file/#"$HOME"/$tilde}
+    # Settings text can come from a cloned repository: printable characters
+    # only, since the line goes through echo -e.
+    raw=$(printf '%s' "$raw" | LC_ALL=C tr -cd 'A-Za-z0-9._ -' | cut -c1-40)
+    m=$(printf '%s' "$m" | LC_ALL=C tr -cd 'A-Za-z0-9._[]-' | cut -c1-60)
+    file=$(printf '%s' "$file" | LC_ALL=C tr -d '\\\000-\037\177')
+    # A variable Claude Code ignores (empty, "auto", not a size) is no choice.
+    if [ "$kind" = env ] && ! [[ "$tok" =~ ^[0-9]+$ ]]; then unusable=$raw; continue; fi
+    case "$kind" in
+      env) label="CLAUDE_CODE_AUTO_COMPACT_WINDOW=$raw in the environment"; fix="unset it where your shell sets it" ;;
+      envblock) label="CLAUDE_CODE_AUTO_COMPACT_WINDOW=$raw in the \"env\" block of $file"; fix="remove it from that block" ;;
+      model) label="autoCompactWindow=$raw for $m under \"modelSettings\" in $file"; fix="remove that entry"; sawmodel=1 ;;
+      top) label="autoCompactWindow=$raw in $file"; fix="remove that key" ;;
+      *) continue ;;
+    esac
+    case "$raw" in 283000|533000) label="$label (a value older megavibe versions used)" ;; esac
+    case "$tok" in
+      auto) [ "$kind" = model ] || [ "$kind" = top ] && autos="${autos:+$autos, }$file" ;;
+      ''|invalid|*[!0-9]*) ;;
+      *) [ "$tok" -lt 100000 ] && tok=100000
+         c="$tok"$'\t'"$label"$'\t'"$fix"
+         # A settings "env" block replaces the shell's value, and either one
+         # beats every autoCompactWindow: the first of them decides alone.
+         case "$kind" in
+           envblock) [ -z "$eb" ] && eb=$c ;;
+           env) ev=$c ;;
+           *) if [ "$tok" -lt 1000000 ]; then
+                n=$((n + 1))
+                [ -z "$first" ] && first=$c
+              fi ;;
+         esac ;;
+    esac
+  done < <(bash "$helper" effective "$model" 2>/dev/null)
+  c=${eb:-$ev}
+  if [ -n "$c" ]; then
+    if [ "${c%%$'\t'*}" -lt 1000000 ]; then first=$c; n=1
+    else c=${c#*$'\t'}; COMPACT_LINE="${DIM}Auto-compact: ${c%%$'\t'*}.${RESET}"; return 0
+    fi
+  fi
+  if [ -n "$first" ]; then
+    tok=${first%%$'\t'*}; first=${first#*$'\t'}; label=${first%%$'\t'*}; fix=${first#*$'\t'}
+    COMPACT_LINE="${YELLOW}⚠ Auto-compact: ${label} makes sessions compact at about $(( (tok - 33000) / 1000 ))K tokens instead of near the model's limit (about 967K on a 1M-context model). For the full window, ${fix}; to keep it without this notice, set MEGAVIBE_FULL_WINDOW=0.${RESET}"
+    [ "$n" -gt 1 ] && COMPACT_LINE="${COMPACT_LINE} ${YELLOW}($n windows under 1M are set; Claude Code's settings precedence decides which applies.)${RESET}"
+    [ -z "$model" ] && [ -n "$sawmodel" ] && COMPACT_LINE="${COMPACT_LINE} ${YELLOW}(megavibe cannot tell this session's model, so it overrides no window set per model; --model decides.)${RESET}"
+    return 0
+  fi
+  export CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000 MEGAVIBE_COMPACT_EXPORTED=1000000
+  COMPACT_LINE="${BOLD}Auto-compact:${RESET} the model's full window; megavibe sets CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000 for this session (Claude Code's own default compacts current 1M-context models near 400K${autos:+; this overrides the \"auto\" saved in $autos}${unusable:+; it replaces the unusable value \"$unusable\" that Claude Code would ignore}). MEGAVIBE_FULL_WINDOW=0 opts out."
+}
+
 if $IS_RESUME; then
   # Extract session ID (follows --resume flag)
   RESUME_SID=""
@@ -3069,6 +3187,9 @@ if $IS_RESUME; then
   # Skip init.sh (LESSONS.md: never overwrite hooks mid-session)
   # Go straight to claude
   trap release_lock EXIT HUP INT TERM
+  # A resumed session gets the same window decision as a fresh one.
+  compact_window_setup "$@"
+  [ -n "$COMPACT_LINE" ] && echo -e "  $COMPACT_LINE"
   CLAUDE_EXTRA_ARGS=("$@")
   while true; do
     CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX="$(rc_name_prefix)" launch_claude --dangerously-skip-permissions --remote-control ${STYLE_ARGS[@]+"${STYLE_ARGS[@]}"} "${CLAUDE_EXTRA_ARGS[@]}" &
@@ -3247,117 +3368,10 @@ if [ -d "$MEGAWORK_POLICY" ]; then
   unset _tf _n
 fi
 
-# ─── Auto-compact window ─────────────────────────────────────────────
-#
-# Claude Code's own default window ("auto") compacts current 1M-context models
-# near 400K tokens. Megavibe sessions use the model's full window instead:
-# unless the user chose a window, the launcher exports
-# CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000 for this session only (Claude Code
-# caps it at the model's window). The variable beats --autocompact and every
-# settings file (and --settings), so it is exported only when none of them sets
-# a window in force for the launch model (--model or ANTHROPIC_MODEL, else the
-# rule compact-window.sh effective states for an unknown model); a
-# window under 1M that the user set is kept and named in a visible notice.
-# MEGAVIBE_FULL_WINDOW=0 leaves Claude Code's own window, without the notice.
-# Megavibe never writes this setting into a settings file. The hooks and the
-# status line read the window in force through compact-window.sh.
-compact_window_setup() {
-  local helper="" c kind file m raw tok label fix first="" n=0 autos="" flag="" a prev="" unusable=""
-  local model="${ANTHROPIC_MODEL:-}" sarg="" have_sarg="" eb="" ev=""
-  local tilde='~'
-  COMPACT_LINE=""
-  # Our own export from an earlier launch (a nested megavibe): decide afresh.
-  if [ -n "${MEGAVIBE_COMPACT_EXPORTED:-}" ] && [ "${MEGAVIBE_COMPACT_EXPORTED}" = "${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}" ]; then
-    unset CLAUDE_CODE_AUTO_COMPACT_WINDOW
-  fi
-  unset MEGAVIBE_COMPACT_EXPORTED MEGAVIBE_AUTOCOMPACT_FLAG MEGAVIBE_SETTINGS_ARG
-  for a in "$@"; do
-    case "$prev" in
-      --autocompact) flag=$a ;;
-      --model) model=$a ;;
-      --settings) sarg=$a; have_sarg=1 ;;
-    esac
-    case "$a" in
-      --autocompact=*) flag=${a#--autocompact=} ;;
-      --model=*) model=${a#--model=} ;;
-      --settings=*) sarg=${a#--settings=}; have_sarg=1 ;;
-    esac
-    prev=$a
-  done
-  # The hooks cannot see claude's arguments. A --settings file is made absolute
-  # (with several, Claude Code uses the last).
-  [ -n "$flag" ] && export MEGAVIBE_AUTOCOMPACT_FLAG="$flag"
-  if [ -n "$have_sarg" ]; then
-    [[ "$sarg" =~ ^[[:space:]]*\{ ]] || [[ "$sarg" = /* ]] || sarg="$PWD/$sarg"
-    export MEGAVIBE_SETTINGS_ARG="$sarg"
-  fi
-  for c in "$MEGAVIBE_HOME/template/.claude/hooks/compact-window.sh" "$SCRIPT_DIR/template/.claude/hooks/compact-window.sh"; do
-    [ -f "$c" ] && { helper=$c; break; }
-  done
-  if [ "${MEGAVIBE_FULL_WINDOW:-1}" = 0 ]; then
-    COMPACT_LINE="${DIM}Auto-compact: Claude Code's own window or yours (MEGAVIBE_FULL_WINDOW=0).${RESET}"
-    return 0
-  fi
-  if [ -n "$flag" ]; then
-    COMPACT_LINE="${DIM}Auto-compact: --autocompact $flag for this launch.${RESET}"
-    return 0
-  fi
-  if [ -z "$helper" ] || ! command -v jq >/dev/null 2>&1; then
-    COMPACT_LINE="${YELLOW}⚠ Auto-compact: megavibe cannot check for a window you set (it needs jq), so it sets none; Claude Code's own default compacts current 1M-context models near 400K tokens instead of near 1M.${RESET}"
-    return 0
-  fi
-  while IFS=$'\t' read -r kind file m raw tok; do
-    [ "$file" = - ] && file=""
-    [ "$m" = - ] && m=""
-    [ -n "$HOME" ] && file=${file/#"$HOME"/$tilde}
-    # Settings text can come from a cloned repository: printable characters
-    # only, since the line goes through echo -e.
-    raw=$(printf '%s' "$raw" | LC_ALL=C tr -cd 'A-Za-z0-9._ -' | cut -c1-40)
-    m=$(printf '%s' "$m" | LC_ALL=C tr -cd 'A-Za-z0-9._[]-' | cut -c1-60)
-    file=$(printf '%s' "$file" | LC_ALL=C tr -d '\\\000-\037\177')
-    # A variable Claude Code ignores (empty, "auto", not a size) is no choice.
-    if [ "$kind" = env ] && ! [[ "$tok" =~ ^[0-9]+$ ]]; then unusable=$raw; continue; fi
-    case "$kind" in
-      env) label="CLAUDE_CODE_AUTO_COMPACT_WINDOW=$raw in the environment"; fix="unset it where your shell sets it" ;;
-      envblock) label="CLAUDE_CODE_AUTO_COMPACT_WINDOW=$raw in the \"env\" block of $file"; fix="remove it from that block" ;;
-      model) label="autoCompactWindow=$raw for $m under \"modelSettings\" in $file"; fix="remove that entry" ;;
-      top) label="autoCompactWindow=$raw in $file"; fix="remove that key" ;;
-      *) continue ;;
-    esac
-    case "$raw" in 283000|533000) label="$label (a value older megavibe versions used)" ;; esac
-    case "$tok" in
-      auto) [ "$kind" = model ] || [ "$kind" = top ] && autos="${autos:+$autos, }$file" ;;
-      ''|invalid|*[!0-9]*) ;;
-      *) [ "$tok" -lt 100000 ] && tok=100000
-         c="$tok"$'\t'"$label"$'\t'"$fix"
-         # A settings "env" block replaces the shell's value, and either one
-         # beats every autoCompactWindow: the first of them decides alone.
-         case "$kind" in
-           envblock) [ -z "$eb" ] && eb=$c ;;
-           env) ev=$c ;;
-           *) if [ "$tok" -lt 1000000 ]; then
-                n=$((n + 1))
-                [ -z "$first" ] && first=$c
-              fi ;;
-         esac ;;
-    esac
-  done < <(bash "$helper" effective "$model" 2>/dev/null)
-  c=${eb:-$ev}
-  if [ -n "$c" ]; then
-    if [ "${c%%$'\t'*}" -lt 1000000 ]; then first=$c; n=1
-    else c=${c#*$'\t'}; COMPACT_LINE="${DIM}Auto-compact: ${c%%$'\t'*}.${RESET}"; return 0
-    fi
-  fi
-  if [ -n "$first" ]; then
-    tok=${first%%$'\t'*}; first=${first#*$'\t'}; label=${first%%$'\t'*}; fix=${first#*$'\t'}
-    COMPACT_LINE="${YELLOW}⚠ Auto-compact: ${label} makes sessions compact at about $(( (tok - 33000) / 1000 ))K tokens instead of near the model's limit (about 967K on a 1M-context model). For the full window, ${fix}; to keep it without this notice, set MEGAVIBE_FULL_WINDOW=0.${RESET}"
-    [ "$n" -gt 1 ] && COMPACT_LINE="${COMPACT_LINE} ${YELLOW}($n windows under 1M are set; Claude Code's settings precedence decides which applies.)${RESET}"
-    return 0
-  fi
-  export CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000 MEGAVIBE_COMPACT_EXPORTED=1000000
-  COMPACT_LINE="${BOLD}Auto-compact:${RESET} the model's full window; megavibe sets CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000 for this session (Claude Code's own default compacts current 1M-context models near 400K${autos:+; this overrides the \"auto\" saved in $autos}${unusable:+; it replaces the unusable value \"$unusable\" that Claude Code would ignore}). MEGAVIBE_FULL_WINDOW=0 opts out."
-}
-compact_window_setup "$@"
+# The router's --model (added only when the user chose none) decides which
+# per-model window applies.
+compute_router_args "$@"
+compact_window_setup "$@" ${ROUTER_ARGS[@]+"${ROUTER_ARGS[@]}"}
 
 # ─── Startup tips ────────────────────────────────────────────────────
 
@@ -3410,7 +3424,6 @@ fi
 # Restart loop: if a /megavibe-restart skill writes the restart marker,
 # we update megavibe, sync hooks, and resume the exact conversation.
 CLAUDE_EXTRA_ARGS=("$@")
-compute_router_args "$@"
 [ -n "$ROUTER_NOTE" ] && [ "$ROUTER_NOTE" != "normal: no change" ] && echo -e "  ${DIM}router: ${ROUTER_NOTE}  (MEGAVIBE_ROUTER=0 to disable; --model/--effort to choose yourself)${RESET}"
 
 while true; do

@@ -7,11 +7,14 @@
 #       raw value, tokens (a number, "auto" or "invalid"); "-" marks an empty field.
 #   compact-window.sh effective [MODEL]
 #       The same lines, reduced to those in force: every env and envblock line,
-#       then the settings entries of the one file that decides for MODEL. With
-#       MODEL unknown (empty, or an alias such as "opus" that names no entry),
-#       that is the first file setting a window, and its per-model entries
-#       shadow its top-level key (Claude Code writes per-model entries for the
-#       models it runs; the top-level key covers the others).
+#       then the settings entries of the one file that decides for MODEL. An
+#       alias ("opus") stands for the one per-model key of its family, or for a
+#       model with no entry when no key of that family exists. With MODEL
+#       unknown (empty, "default", or an alias matching several keys), every
+#       entry of the first file setting a window is printed: any of them may
+#       apply, so none may be overridden.
+#   compact-window.sh model
+#       The "model" the settings select (highest precedence first), if any.
 #   compact-window.sh window CTX [MODEL]
 #       The window a session with a CTX-token context window on MODEL uses, as
 #       "tokens<TAB>basis<TAB>where": basis is env, flag, settings, full (known)
@@ -41,7 +44,8 @@
 #     models use a tuned window near 400K (Claude Code 2.1.334 and later, rolled
 #     out gradually, and later in some sessions). That case is reported as
 #     basis "auto" at 400K: early rather than late, and marked as an assumption.
-#   - With MODEL unknown, the smallest window the deciding file sets is used.
+#   - With MODEL unknown, the smallest window the deciding file sets is used
+#     (early rather than late).
 # Not visible here: server-delivered managed settings, managed-settings.d files.
 set -uo pipefail
 command -v jq >/dev/null 2>&1 || exit 1
@@ -111,16 +115,45 @@ sources() {
   done < <(settings_files)
 }
 
+settings_model() {
+  local f v
+  while IFS= read -r f; do
+    if [ "$f" = --settings ]; then
+      if [[ "$MEGAVIBE_SETTINGS_ARG" =~ ^[[:space:]]*\{ ]]; then
+        v=$(printf '%s' "$MEGAVIBE_SETTINGS_ARG" | jq -r 'objects | .model | strings' 2>/dev/null)
+      else
+        v=$(jq -r 'objects | .model | strings' "$MEGAVIBE_SETTINGS_ARG" 2>/dev/null)
+      fi
+    else
+      [ -f "$f" ] || continue
+      v=$(jq -r 'objects | .model | strings' "$f" 2>/dev/null)
+    fi
+    [ -n "$v" ] && { printf '%s\n' "$v"; return 0; }
+  done < <(settings_files)
+  return 0
+}
+
 effective() {
   local model
   model=$(norm_model "${1:-}")
   sources | awk -F'\t' -v model="$model" '
     function norm(s) { s = tolower(s); sub(/\[1m\]$/, "", s); sub(/-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]$/, "", s); return s }
     { k[NR] = $1; f[NR] = $2; m[NR] = $3; l[NR] = $0
-      if ($1 == "env" || $1 == "envblock") print
-      if ($1 == "model" && model != "" && norm($3) == model) known = 1 }
+      if ($1 == "env" || $1 == "envblock") print }
     END {
-      if (model ~ /^claude-/) known = 1
+      if (model == "default" || model == "best" || model == "opusplan") model = ""
+      if (model != "" && model !~ /^claude-/) {
+        # An alias: the one per-model key of its family; none means a model
+        # without an entry; several means unknown.
+        n = 0
+        for (i = 1; i <= NR; i++) {
+          if (k[i] != "model") continue
+          c = norm(m[i])
+          if ((index(c, "-" model "-") || substr(c, length(c) - length(model)) == "-" model) && !(c in seen)) { seen[c] = 1; n++; pick = c }
+        }
+        if (n == 1) model = pick; else if (n == 0) model = "claude-" model; else model = ""
+      }
+      known = (model != "")
       dec = ""
       for (i = 1; i <= NR; i++) {
         if (k[i] != "model" && k[i] != "top") continue
@@ -133,7 +166,7 @@ effective() {
       for (i = 1; i <= NR; i++) {
         if (f[i] != dec) continue
         if (k[i] == "model" && (!known || norm(m[i]) == model)) print l[i]
-        else if (k[i] == "top" && !hasm) print l[i]
+        else if (k[i] == "top" && (!known || !hasm)) print l[i]
       }
     }'
 }
@@ -203,6 +236,7 @@ window() {
 case "${1:-}" in
   sources) sources ;;
   effective) effective "${2:-}" ;;
+  model) settings_model ;;
   window) window "${2:-}" "${3:-}" ;;
-  *) echo "usage: compact-window.sh sources | effective [model] | window <context-window-tokens> [model]" >&2; exit 2 ;;
+  *) echo "usage: compact-window.sh sources | effective [model] | model | window <context-window-tokens> [model]" >&2; exit 2 ;;
 esac

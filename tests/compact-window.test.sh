@@ -45,9 +45,19 @@ OUT=$(win 1000000 claude-haiku-5-5)
 check 'a model without an entry: the top-level key of that file' '[ "${OUT%|*}" = "533000|settings" ]'
 printf '{"autoCompactWindow":533000,"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"auto"}}}' > "$HOME/.claude/settings.json"
 OUT=$(win 1000000)
-check 'model unknown: per-model entries shadow the top-level key of their file' '[ "${OUT%|*}" = "400000|auto" ]'
+check 'model unknown: every window of the deciding file may apply, the smallest counts' '[ "${OUT%|*}" = "533000|settings" ]'
 OUT=$(win 1000000 opus)
-check 'an alias that names no entry counts as unknown' '[ "${OUT%|*}" = "400000|auto" ]'
+check 'an alias stands for the one key of its family' '[ "${OUT%|*}" = "400000|auto" ]'
+OUT=$(win 1000000 haiku)
+check 'an alias with no key of its family: the top-level key' '[ "${OUT%|*}" = "533000|settings" ]'
+OUT=$(win 1000000 default)
+check '"default" is an unknown model' '[ "${OUT%|*}" = "533000|settings" ]'
+printf '{"model":"claude-sonnet-5-5"}' > "$P/.claude/settings.json"
+OUT=$(cd "$P" && /bin/bash "$HELPER" model)
+check 'the model the settings select' '[ "$OUT" = claude-sonnet-5-5 ]'
+OUT=$(cd "$P" && MEGAVIBE_SETTINGS_ARG='{"model":"opus"}' /bin/bash "$HELPER" model)
+check 'the model --settings selects comes first' '[ "$OUT" = opus ]'
+rm "$P/.claude/settings.json"
 printf '{"autoCompactWindow":1e30}' > "$HOME/.claude/settings.json"
 OUT=$(win 1000000 x)
 check 'a huge number is clamped, not an arithmetic error' '[ "${OUT%|*}" = "1000000|settings" ]'
@@ -198,8 +208,16 @@ OUT=$(launch CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000 --)
 check 'the variable at 1M beats a settings cap: no warning about the cap' '[[ "$OUT" == *"var=1000000"* && "$OUT" == "line=D<"* && "$OUT" != *"⚠"* ]]'
 rm -f "$P/.claude/settings.json"
 printf '{"autoCompactWindow":533000,"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"auto"}}}' > "$HOME/.claude/settings.json"
+OUT=$(launch -- --model claude-opus-5-5)
+check 'a top-level number shadowed by the model'"'"'s "auto": the full window is set' '[[ "$OUT" == *"var=1000000"* && "$OUT" == *"overrides the \"auto\""* && "$OUT" != *"⚠"* ]]'
+OUT=$(launch -- --model opus)
+check 'the same through an alias' '[[ "$OUT" == *"var=1000000"* ]]'
 OUT=$(launch --)
-check 'a top-level number shadowed by a per-model "auto": the full window is set' '[[ "$OUT" == *"var=1000000"* && "$OUT" == *"overrides the \"auto\""* && "$OUT" != *"⚠"* ]]'
+check 'the model unknown: no window that may apply is overridden, and the line says why' '[[ "$OUT" == *"var=unset"* && "$OUT" == *"⚠ Auto-compact: autoCompactWindow=533000"* && "$OUT" == *"cannot tell this session'"'"'s model"* ]]'
+printf '{"model":"claude-opus-5-5"}' > "$P/.claude/settings.json"
+OUT=$(launch --)
+check 'the model chosen in settings decides' '[[ "$OUT" == *"var=1000000"* ]]'
+rm "$P/.claude/settings.json"
 OUT=$(launch -- --model claude-sonnet-5-5)
 check 'the same file for a model without an entry: the top-level cap, kept and named' '[[ "$OUT" == *"var=unset"* && "$OUT" == *"⚠ Auto-compact: autoCompactWindow=533000 in ~/.claude/settings.json"* ]]'
 rm -f "$HOME/.claude/settings.json"
@@ -215,6 +233,14 @@ rm -rf "$T/cfg"
 rm -f "$P/.claude/settings.local.json" "$HOME/.claude/settings.json"
 OUT=$(cd "$P" && env -i PATH="$PATH" HOME="$HOME" MEGAVIBE_HOME=/nonexistent bash -c 'set -euo pipefail; SCRIPT_DIR=/nonexistent; BOLD= YELLOW= DIM= RESET=; source "$0"; compact_window_setup; printf "line=%s\nvar=%s\n" "$COMPACT_LINE" "${CLAUDE_CODE_AUTO_COMPACT_WINDOW-unset}"' "$T/fn.sh")
 check 'helper missing: exports nothing, warns' '[[ "$OUT" == *"var=unset"* && "$OUT" == *"⚠ Auto-compact: megavibe cannot check"* ]]'
+
+a=$(grep -n '^compute_router_args "\$@"' "$REPO/megavibe" | cut -d: -f1); b=$(grep -n '^compact_window_setup "\$@" ' "$REPO/megavibe" | cut -d: -f1)
+check 'the router runs first and its --model reaches the window decision' '[ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] && grep -q "^compact_window_setup \"\$@\" \${ROUTER_ARGS\[@\]+" "$REPO/megavibe"'
+
+r=$(awk '/^if \$IS_RESUME; then/{inr=1} inr && /compact_window_setup "\$@"/{s=NR} inr && /launch_claude /{print (s ? "setup-first" : "launch-first"); exit}' "$REPO/megavibe")
+check 'a resumed session gets the window decision before claude starts' '[ "$r" = setup-first ]'
+f=$(grep -n '^compact_window_setup() {' "$REPO/megavibe" | cut -d: -f1); r=$(grep -n '^if \$IS_RESUME; then' "$REPO/megavibe" | cut -d: -f1)
+check 'the setup is defined before the resume branch uses it' '[ -n "$f" ] && [ -n "$r" ] && [ "$f" -lt "$r" ]'
 
 printf 'compact-window: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
