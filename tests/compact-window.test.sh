@@ -40,7 +40,30 @@ printf '{"autoCompactWindow":533000,"modelSettings":{"claude-opus-5-5":{"autoCom
 OUT=$(win 1000000 'claude-opus-5-5[1m]')
 check 'saved "auto" for the model: auto, assumed' '[ "${OUT%|*}" = "400000|auto" ]'
 OUT=$(win 1000000 claude-sonnet-5-5-20260101)
-check 'per-model window, dated id' '[ "$OUT" = "300000|settings|~/.claude/settings.json: modelSettings.claude-sonnet-5-5.autoCompactWindow" ]'
+check 'per-model window, dated id' '[ "$OUT" = "300000|settings|~/.claude/settings.json: modelSettings" ]'
+OUT=$(win 1000000 claude-haiku-5-5)
+check 'a model without an entry: the top-level key of that file' '[ "${OUT%|*}" = "533000|settings" ]'
+printf '{"autoCompactWindow":533000,"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"auto"}}}' > "$HOME/.claude/settings.json"
+OUT=$(win 1000000)
+check 'model unknown: per-model entries shadow the top-level key of their file' '[ "${OUT%|*}" = "400000|auto" ]'
+OUT=$(win 1000000 opus)
+check 'an alias that names no entry counts as unknown' '[ "${OUT%|*}" = "400000|auto" ]'
+printf '{"autoCompactWindow":1e30}' > "$HOME/.claude/settings.json"
+OUT=$(win 1000000 x)
+check 'a huge number is clamped, not an arithmetic error' '[ "${OUT%|*}" = "1000000|settings" ]'
+rm "$HOME/.claude/settings.json"; mkdir -p "$T/cfg"
+printf '{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":250000}}}' > "$T/cfg/settings.json"
+OUT=$(CLAUDE_CONFIG_DIR="$T/cfg" win 1000000 claude-opus-5-5)
+check 'user settings under CLAUDE_CONFIG_DIR' '[ "$OUT" = "250000|settings|$T/cfg/settings.json: modelSettings" ]'
+rm -rf "$T/cfg"
+printf '{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":300000}}}' > "$P/.claude/settings.json"
+OUT=$(MEGAVIBE_SETTINGS_ARG='{"autoCompactWindow":250000}' win 1000000 claude-opus-5-5)
+check '--settings JSON beats the project file' '[ "$OUT" = "250000|settings|--settings: autoCompactWindow" ]'
+printf '{"autoCompactWindow":"1M"}' > "$T/cli.json"
+OUT=$(MEGAVIBE_SETTINGS_ARG="$T/cli.json" win 1000000 claude-opus-5-5)
+check '--settings file beats the project file' '[ "${OUT%|*}" = "1000000|settings" ]'
+rm -f "$T/cli.json" "$P/.claude/settings.json"
+printf '{"autoCompactWindow":533000,"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"auto"},"claude-sonnet-5-5":{"autoCompactWindow":300000}}}' > "$HOME/.claude/settings.json"
 OUT=$(win 1000000 claude-haiku-5-5)
 check 'no entry for the model: the top-level key' '[ "$OUT" = "533000|settings|~/.claude/settings.json: autoCompactWindow" ]'
 OUT=$(win 1000000)
@@ -83,9 +106,12 @@ reset; tokens 260000
 printf '{"autoCompactWindow":300000}' > "$HOME/.claude/settings.json"
 OUT=$(hook compaction-autopilot.sh PostToolUse)
 check 'close-out, a user window of 300K in settings: 97% of ~267K, named' '[[ "$OUT" == *"Context is at 97% of ~267K, where this session auto-compacts (~/.claude/settings.json: autoCompactWindow)"* ]]'
-reset; tokens 830000; rm "$P/.claude/hooks/compact-window.sh"
+reset; tokens 330000; rm "$P/.claude/hooks/compact-window.sh"
 OUT=$(hook compaction-autopilot.sh PostToolUse)
-check 'close-out without the helper: measured against the context window, and says it is assumed' '[[ "$OUT" == *"Context is at 85% of ~967K, assumed from the context window"* ]]'
+check 'close-out without the helper: Claude Code'"'"'s default assumed on 1M (early, not late), and says so' '[[ "$OUT" == *"Context is at 89% of ~367K, an assumption (the window in force could not be read"* ]]'
+reset; tokens 830000; rm "$P/.claude/hooks/compact-window.sh"
+OUT=$(CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000 hook compaction-autopilot.sh PostToolUse)
+check 'close-out without the helper: the variable still counts' '[[ "$OUT" == *"Context is at 85% of ~967K, an assumption"* ]]'
 # Tier nudges: 50/75/90 percent of where compaction happens.
 reset; tokens 300000
 OUT=$(CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000 hook log-tool-event.sh PostToolUse)
@@ -163,6 +189,29 @@ check 'a saved "auto": overridden by the full window, and the line says so' '[[ 
 printf '{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"250000"}}' > "$P/.claude/settings.local.json"
 OUT=$(launch --)
 check 'a settings "env" block cap: notice, nothing exported' '[[ "$OUT" == *"var=unset"* && "$OUT" == *"⚠ Auto-compact: CLAUDE_CODE_AUTO_COMPACT_WINDOW=250000 in the \"env\" block of .claude/settings.local.json"* ]]'
+printf '{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"1000000"}}' > "$P/.claude/settings.local.json"
+OUT=$(launch CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000 --)
+check 'an "env" block beats the shell variable, as in Claude Code' '[[ "$OUT" == *"line=D<Auto-compact: CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000 in the \"env\" block"* && "$OUT" != *"⚠"* ]]'
+rm -f "$P/.claude/settings.local.json"
+printf '{"autoCompactWindow":300000}' > "$P/.claude/settings.json"
+OUT=$(launch CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000 --)
+check 'the variable at 1M beats a settings cap: no warning about the cap' '[[ "$OUT" == *"var=1000000"* && "$OUT" == "line=D<"* && "$OUT" != *"⚠"* ]]'
+rm -f "$P/.claude/settings.json"
+printf '{"autoCompactWindow":533000,"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"auto"}}}' > "$HOME/.claude/settings.json"
+OUT=$(launch --)
+check 'a top-level number shadowed by a per-model "auto": the full window is set' '[[ "$OUT" == *"var=1000000"* && "$OUT" == *"overrides the \"auto\""* && "$OUT" != *"⚠"* ]]'
+OUT=$(launch -- --model claude-sonnet-5-5)
+check 'the same file for a model without an entry: the top-level cap, kept and named' '[[ "$OUT" == *"var=unset"* && "$OUT" == *"⚠ Auto-compact: autoCompactWindow=533000 in ~/.claude/settings.json"* ]]'
+rm -f "$HOME/.claude/settings.json"
+OUT=$(launch -- --settings '{"autoCompactWindow":250000}')
+check 'a --settings JSON window is the user'"'"'s: kept, named' '[[ "$OUT" == *"var=unset"* && "$OUT" == *"⚠ Auto-compact: autoCompactWindow=250000 in --settings"* ]]'
+printf '{"autoCompactWindow":250000}' > "$P/cli.json"
+OUT=$(launch -- --settings=cli.json)
+check 'a --settings file window is the user'"'"'s: kept, named by its path' '[[ "$OUT" == *"var=unset"* && "$OUT" == *"autoCompactWindow=250000 in $P/cli.json"* ]]'
+rm -f "$P/cli.json"; mkdir -p "$T/cfg"; printf '{"autoCompactWindow":250000}' > "$T/cfg/settings.json"
+OUT=$(launch CLAUDE_CONFIG_DIR="$T/cfg" --)
+check 'a window in the CLAUDE_CONFIG_DIR user settings: kept, named' '[[ "$OUT" == *"var=unset"* && "$OUT" == *"autoCompactWindow=250000 in $T/cfg/settings.json"* ]]'
+rm -rf "$T/cfg"
 rm -f "$P/.claude/settings.local.json" "$HOME/.claude/settings.json"
 OUT=$(cd "$P" && env -i PATH="$PATH" HOME="$HOME" MEGAVIBE_HOME=/nonexistent bash -c 'set -euo pipefail; SCRIPT_DIR=/nonexistent; BOLD= YELLOW= DIM= RESET=; source "$0"; compact_window_setup; printf "line=%s\nvar=%s\n" "$COMPACT_LINE" "${CLAUDE_CODE_AUTO_COMPACT_WINDOW-unset}"' "$T/fn.sh")
 check 'helper missing: exports nothing, warns' '[[ "$OUT" == *"var=unset"* && "$OUT" == *"⚠ Auto-compact: megavibe cannot check"* ]]'

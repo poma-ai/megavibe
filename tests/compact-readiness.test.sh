@@ -651,7 +651,7 @@ eq "$(cat "$CP")" legacy-filename 'legacy checkpoint unchanged'
 echo "== Tier cadence and dependency failure bounds"
 tool_report() {
   OUT=$(cd "$P" && printf '{"hook_event_name":"PostToolUse","tool_name":"Bash","session_id":"%s","transcript_path":"%s","tool_input":{"command":"true"},"tool_response":{}}' \
-    "$SID" "$TR" | /bin/bash .claude/hooks/log-tool-event.sh 2>/dev/null)
+    "$SID" "$TR" | CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000 /bin/bash .claude/hooks/log-tool-event.sh 2>/dev/null)
   RC=$?
 }
 fresh

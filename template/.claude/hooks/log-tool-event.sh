@@ -391,7 +391,14 @@ if [ "$IN_COOLDOWN" -eq 0 ] && [ "$WATCHER_ACTIVE" -eq 0 ] && [ -z "$_TE_AGENT" 
     WIN_INFO=$(bash "$(dirname "$0")/compact-window.sh" window "$EFFECTIVE_CTX" "$MODEL_ID" 2>/dev/null) || WIN_INFO=""
     EFFECTIVE_WIN=${WIN_INFO%%$'\t'*}
     WIN_BASIS=$(printf '%s' "$WIN_INFO" | cut -f2)
-    case "$EFFECTIVE_WIN" in ''|*[!0-9]*) EFFECTIVE_WIN=$EFFECTIVE_CTX; WIN_BASIS=unknown ;; esac
+    # Helper missing or failed: the variable if it is a size, else the full
+    # window, or 400K on a 1M model (Claude Code's own default): early, not late.
+    case "$EFFECTIVE_WIN" in ''|*[!0-9]*)
+      WIN_BASIS=unknown; EFFECTIVE_WIN=${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}
+      case "$EFFECTIVE_WIN" in ''|*[!0-9]*|??????????*) EFFECTIVE_WIN=$EFFECTIVE_CTX; [ "$EFFECTIVE_CTX" -ge 1000000 ] && EFFECTIVE_WIN=400000 ;; esac
+      [ "$EFFECTIVE_WIN" -lt 100000 ] && EFFECTIVE_WIN=100000
+      [ "$EFFECTIVE_WIN" -gt "$EFFECTIVE_CTX" ] && EFFECTIVE_WIN=$EFFECTIVE_CTX ;;
+    esac
     THRESHOLD=$(( EFFECTIVE_WIN - 33000 ))
     [ "$THRESHOLD" -lt 50000 ] 2>/dev/null && THRESHOLD=50000  # sanity floor
     THRESHOLD_K=$(( THRESHOLD / 1000 ))
@@ -410,7 +417,7 @@ if [ "$IN_COOLDOWN" -eq 0 ] && [ "$WATCHER_ACTIVE" -eq 0 ] && [ -z "$_TE_AGENT" 
     fi
     case "$WIN_BASIS" in
       auto) RUNWAY_DESC="${RUNWAY_DESC} (assumed: Claude Code's auto window, which a hook cannot read; /autocompact shows the real one)" ;;
-      unknown) RUNWAY_DESC="${RUNWAY_DESC} (assumed: the window in force could not be read)" ;;
+      unknown) RUNWAY_DESC="${RUNWAY_DESC} (assumed: the window in force could not be read; /autocompact shows it)" ;;
     esac
 
     # Tier thresholds as % of effective threshold — always fire below it.

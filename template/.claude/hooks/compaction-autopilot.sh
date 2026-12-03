@@ -155,7 +155,14 @@ if [ -n "$TRANSCRIPT" ] && [ -f "$TRANSCRIPT" ]; then
     WIN=${WIN_INFO%%$'\t'*}
     WIN_BASIS=$(printf '%s' "$WIN_INFO" | cut -f2)
     WIN_WHERE=$(printf '%s' "$WIN_INFO" | cut -f3)
-    case "$WIN" in ''|*[!0-9]*) WIN=$CTX; WIN_BASIS=unknown ;; esac
+    # Helper missing or failed: the variable if it is a size, else the full
+    # window, or 400K on a 1M model (Claude Code's own default): early, not late.
+    case "$WIN" in ''|*[!0-9]*)
+      WIN_BASIS=unknown; WIN=${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}
+      case "$WIN" in ''|*[!0-9]*|??????????*) WIN=$CTX; [ "$CTX" -ge 1000000 ] && WIN=400000 ;; esac
+      [ "$WIN" -lt 100000 ] && WIN=100000
+      [ "$WIN" -gt "$CTX" ] && WIN=$CTX ;;
+    esac
     POINT=$(( WIN - 33000 ))
     [ "$POINT" -lt 50000 ] && POINT=50000
     PCT=$(( TOKENS * 100 / POINT ))
@@ -169,7 +176,7 @@ fi
 POINT_K=$(( POINT / 1000 ))
 case "$WIN_BASIS" in
   auto) PCT_OF="of ~${POINT_K}K, the point where Claude Code's auto window is assumed to compact (a hook cannot read that window; /autocompact shows it)" ;;
-  unknown) PCT_OF="of ~${POINT_K}K, assumed from the context window (the window in force could not be read)" ;;
+  unknown) PCT_OF="of ~${POINT_K}K, an assumption (the window in force could not be read; /autocompact shows it)" ;;
   *) [ -n "${WIN_WHERE:-}" ] || WIN_WHERE="the model's full window"
      PCT_OF="of ~${POINT_K}K, where this session auto-compacts (${WIN_WHERE})" ;;
 esac
