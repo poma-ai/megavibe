@@ -134,6 +134,8 @@ Megavibe provides slash commands for common workflows. Type `/` to see them. `/m
 - `/megavibe-restart` — update megavibe and restart this session with new hooks/rules/skills applied
 - `/watch [interval] [org/repo ...]` — unattended ticks (default every 30 min): a deterministic `tick.sh` report of review requests, comments and pushes from others, Linear comments, login lifetime and usage; act on it, one line when quiet. Before any unattended window run `~/.megavibe/scripts/claude-auth-check.sh` (`megavibe auth`): a lapsed refresh token kills the session and `/login` does not work over Remote Control. `/watch off` stops it.
 
+**Work phase.** When the kind of work changes (`research`, `spec`, `build`, `review`, `done`) the main thread runs `megavibe phase <phase>` (an older launcher without that subcommand: `bash "${MEGAVIBE_HOME:-$HOME/.megavibe}/scripts/phase.sh" <phase>`), and `chat` when it ends: a viewer reads the one file and never expires it. Hooks set `chat` at session start and remove the file at its end; a failure is ignored. Subagents do not call it.
+
 ## Doc hygiene (periodic)
 
 After significant docs or code edits that change the project's documentation surface, run **`/doc-review`** — sends the project MD set (`CLAUDE.md` + every `README*.md`) to the allocated ship set in `.claude/skills/delegation/SKILL.md` **in parallel** for an independent challenge: drift, contradictions, dead pointers, bloat. Synthesize, then act on findings. Not every session — a regular exercise after material doc changes.

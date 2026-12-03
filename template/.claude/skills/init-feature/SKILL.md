@@ -10,6 +10,8 @@ argument-hint: "<feature description | github issue link or #n>"
 
 Turn a feature description into a scoped brief, a cost estimate, and a routing decision the user makes. Nothing is built here.
 
+Phase marker (best effort, ignore a failure): run `megavibe phase spec` first and `megavibe phase chat` when this skill ends.
+
 ## The input — prose, or a ticket
 
 What came with the invocation is `$ARGUMENTS` when it is interpolated, otherwise the user's own message. If there is nothing, ask for one or two sentences and stop until they answer; everything below depends on it.
