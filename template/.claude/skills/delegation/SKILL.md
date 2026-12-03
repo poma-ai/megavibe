@@ -108,6 +108,10 @@ Iterating toward a fix is a normal round. The last one before merge is not. A ch
 
 **The floor is one independent reviewer, never zero.** On a machine with only a Claude subscription, that is the subagent on every round, because there is nothing else — the tiering removes the *second* reader on intermediate rounds, never the only one.
 
+## What a reviewer can see
+
+A command's output goes to the reviewer's provider. The script workers (`codex-review.sh`, `claude-review.sh`, amass, the watcher, the usage probe) start from an empty environment plus the allow-list in `scripts/worker-env.sh`; Codex also runs its commands without a login shell and without `KEY`/`SECRET`/`TOKEN` names. A harness that needs a project variable: pass it by name with `MEGAVIBE_REVIEWER_ENV_PASS="NAME"` (credential-like names are refused); never put a secret in a brief. The `reviewer` subagent is different: its Bash runs with this session's full environment, so `env-dump-guard.sh` is its only net there. A reviewer's sandbox can still read files in your home directory. README "What a reviewer can see".
+
 ## Model & effort steering — current state (2026-10-04/05)
 
 Formalizing what the measurements (recorded in **`README-delegation-measurements.md`**) actually settled, so it doesn't stay scattered across commits:

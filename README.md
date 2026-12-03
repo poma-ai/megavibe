@@ -46,6 +46,50 @@ Stated plainly, because you should decide before pasting:
   is a "Paid Service" (prompts not used for training); a Workspace login does
   not change that for the API, and the free tier trains on your prompts.
 
+### What a reviewer can see
+
+Anything a command prints inside an agent's tool call goes to that agent's model
+provider and into the transcript or session log. A worker megavibe starts that can
+run commands never inherits your environment, and the variables it does get are
+never on the command line of a process that stays alive (`env -i` holds them only
+until it starts the next program): `codex-review.sh` (reviews,
+`/rehydrate`, memos, `second-opinion.sh`), `claude-review.sh`, the context
+watcher's Codex call, the usage probe and amass give their worker an environment
+built from empty with only `PATH`, `HOME`, user and locale, `TMPDIR`, proxy and CA
+settings and the CLI's own configuration directory (`scripts/worker-env.sh` has the
+list). The tool-less summary calls (the launcher's update note, the trash review)
+have no tools, so no command of theirs can print the environment they keep. Codex
+additionally runs the commands it issues without a login shell and
+without names matching `KEY`, `SECRET` or `TOKEN`, so `CODEX_API_KEY`, when that
+is how Codex signs in, reaches the codex CLI and not the reviewer's commands. Every
+worker gets `ZDOTDIR=/var/empty`, so a zsh it starts does not re-read your
+`.zshenv`. Claude workers sign in with the saved claude.ai login; no key variable
+is passed. `gemini-review.sh` runs no commands; its key goes to curl in a header
+file, not on the command line, and so does `pick-gemini-model.sh`'s.
+
+A harness that needs a project variable gets it with
+`MEGAVIBE_REVIEWER_ENV_PASS="NAME1 NAME2"`; each passed name is printed to stderr
+(never the value). Refused: names that look like credentials, `ZDOTDIR`,
+`BASH_ENV` and `ENV`, and provider configuration that could redirect a CLI or load
+code into it (`OPENAI_*`, `ANTHROPIC_*`, `CODEX_*`, `CLAUDE_*`, `GEMINI_*`,
+`*BASE_URL*`, `*ENDPOINT*`, `NODE_OPTIONS`, `LD_*`, `DYLD_*`). A value that
+carries a secret under an ordinary name (a database URL with a password) is not
+recognised: pass only what the harness needs. A reviewer is told its environment is minimal
+and to report a missing variable rather than look for one.
+
+What this does not cover: files, and proxy credentials. A reviewer's sandbox can
+read your home directory, so a secret written in a dotfile or a credentials file is
+readable by a command it runs; and the proxy variables are passed as they are set,
+so a proxy URL with `user:password@` in it reaches the reviewer's commands. Nor
+does it stop a command that goes looking: a process can read the environment of
+another process of the same user (`ps eww`, `/proc/PID/environ`), your session's
+included. The allow-list keeps what a worker was never given out of what it and its
+commands print; it is not a boundary against a worker that searches. And your own Claude Code session inherits the full environment of
+the shell that started it. The plain advice that follows: **keep secrets out of the
+shell profile that agent sessions inherit, and fetch them by name at the point of
+use** (a keychain or secret-manager lookup inside the one command that needs the
+value).
+
 ## Get Started
 
 ### 1. Open a terminal
@@ -246,6 +290,8 @@ On 2026-11-25, headless Claude Code 2.1.332 started an absolute-path hook on eve
 **One session per branch, without splitting the project's memory.** Several sessions in one checkout fight over the branch: one switches, another commits onto it without noticing. `megavibe worktree review` creates `../<repo>-review` on its own branch, sharing one `.git`. The part that matters is what it does *not* isolate — `.agent/` and `.claude/` are symlinked back to the main checkout, so the event log, TASKS, DECISIONS and the memory index stay one thing across every session, and every worktree runs identical hooks. A per-worktree copy would quietly split the project's memory in half. `megavibe worktree` lists them, `megavibe worktree remove <name>` takes one away and keeps the branch.
 
 When another session is active in a Git checkout, `megavibe --parallel-branch review --no-stash` starts a parallel session without prompts. Use `--parallel-branch NAME` (or `--parallel-branch=NAME`) or set `MEGAVIBE_PARALLEL_BRANCH`. The unattended default is **not to stash**. Use `--stash` to stash tracked changes, or set `MEGAVIBE_PARALLEL_STASH` to `1`, `yes`, or `true` to stash, or `0`, `no`, or `false` to leave changes in place. Command-line options override the environment, and the last stash flag wins. Supplying only a stash choice still prompts for the branch name. These options have no effect unless another session is active in the checkout.
+
+**Environment dumps.** A tool result goes to the model provider, so a Bash command that prints the whole environment sends every secret in it. `env-dump-guard.sh` refuses `env` or `printenv` with nothing to run (`env NAME=` with no command included), bare `export`, `export -p`, `set`, `declare -p` and `declare -x`, unless the output is redirected to a file (`env > file`, or a group such as `(env) > file`); a pipe is refused whatever follows it, since no later stage can be trusted to drop the values (a name filter such as `cut -d= -f1` passes the continuation lines of a value that spans lines). Reading one named variable still works (`printenv HOME`, `$HOME`), and so do `env NAME=value cmd` and `env -i`. The refusal names the alternatives: `awk 'BEGIN{for (k in ENVIRON) print k}'` lists names without values, and `[ -n "${NAME+x}" ] && echo set` tests one variable without printing it. Heredoc bodies and quoted text are not inspected. After a Bash call, including one that exited non-zero, a result that still looks like an environment dump is reported to the session and to you at once, by variable name only, so you learn in the same turn which credentials it carried. It runs in every project. The check guards against everyday accidents, not a determined bypass: it catches the common forms before the call, the after-call name report is the net for the rest (a dump inside `bash -c`, `eval`, a script, or behind an unusual wrapper), and the worker allow-list above is the actual protection.
 
 **Secret redaction.** `.agent/LOGS/tool-events.*.jsonl` records every tool input and response verbatim, and `.agent/events/` is committed to git, so without redaction, one `env` in a Bash call can write every exported API key to disk permanently. `redact-secrets.sh` filters tool-event logs and context events using credential-like environment names, configured names in `~/.megavibe/redact-vars`, common token shapes and inline URL passwords. `agent-log.sh append`, watcher writes to `.agent/events/`, `LESSONS.md` and `TASKS.md`, and accepted rows published by `review-decisions.py` to `DECISIONS.md` require successful redaction; a missing helper, missing Perl, failed filter or empty result for nonempty input refuses the write. Task values are filtered before their display text is shortened. Append returns nonzero, and a failed watcher cycle keeps its cursor for retry. Successful replacements may be much shorter than the input. Diagnostic tool-event logs retain best-effort filtering and can remain unfiltered on infrastructure failure. Encoded values and unrecognized secrets can still escape these heuristics; inspect memory before committing it.
 

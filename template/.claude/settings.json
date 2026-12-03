@@ -77,6 +77,15 @@
             "command": ".claude/hooks/trash-watch.sh"
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".claude/hooks/env-dump-guard.sh"
+          }
+        ]
       }
     ],
     "PostToolUseFailure": [
@@ -86,6 +95,10 @@
           {
             "type": "command",
             "command": ".claude/hooks/log-tool-event.sh"
+          },
+          {
+            "type": "command",
+            "command": ".claude/hooks/env-dump-guard.sh"
           }
         ]
       }
@@ -225,6 +238,10 @@
           {
             "type": "command",
             "command": ".claude/hooks/block-dangerous-bash.sh"
+          },
+          {
+            "type": "command",
+            "command": ".claude/hooks/env-dump-guard.sh"
           },
           {
             "type": "command",

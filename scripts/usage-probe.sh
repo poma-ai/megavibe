@@ -24,7 +24,11 @@ say() { printf '%s\n' "$*"; }
 # bounded SECS CMD...: CMD in its own process group; at the deadline the whole group is ended (TERM, then KILL) and the
 # exit status is 142; after a normal exit anything CMD left behind is ended too. Never touches a process outside the group.
 bounded() {
-  perl -e 'my $t = shift; my $pid = fork(); exit 127 unless defined $pid;
+  # --env: start perl through the worker environment (env execs perl), so the
+  # variable assignments are never in the argv of a process that stays alive
+  local -a pre=()
+  if [ "${1:-}" = --env ]; then shift; pre=("${MV_WORKER_ENV[@]}"); fi
+  ${pre[@]+"${pre[@]}"} perl -e 'my $t = shift; my $pid = fork(); exit 127 unless defined $pid;
     if (!$pid) { setpgrp(0, 0); exec @ARGV; exit 127 }
     $SIG{ALRM} = sub { kill "TERM", -$pid; select(undef, undef, undef, 1.5); kill "KILL", -$pid; waitpid($pid, 0); exit 142 };
     alarm $t; waitpid($pid, 0); my $s = $?; alarm 0; kill "KILL", -$pid;
@@ -55,15 +59,21 @@ cmd_run() {
   if [ -d "$CH/sessions" ] && [ -n "$(find "$CH/sessions" -type f -name 'rollout-*.jsonl' -mmin -15 2>/dev/null | head -n 1)" ]; then
     say "skip: a Codex reading is under 15 min old"; return 0
   fi
-  local d rc model="${MEGAVIBE_PROBE_MODEL:-gpt-6-luna}"
+  local d rc model="${MEGAVIBE_PROBE_MODEL:-gpt-6-luna}" here
+  # The probe's codex gets the allow-list environment of every megavibe worker (worker-env.sh), never this one.
+  here=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+  if [ ! -f "$here/worker-env.sh" ]; then say "skip: worker-env.sh is missing next to this script (run setup.sh)"; return 0; fi
+  # shellcheck source=worker-env.sh
+  . "$here/worker-env.sh"
+  mv_worker_env codex || return 0
   d=$(mktemp -d "${TMPDIR:-/tmp}/usage-probe.XXXXXX") || return 0
   ( cd "$d" || exit 1
-    bounded 120 "$CODEX" exec -m "$model" -s read-only --skip-git-repo-check -c model_reasoning_effort=low "Reply with the single word ok." </dev/null >/dev/null 2>&1 ); rc=$?
+    bounded --env 120 "$CODEX" exec "${MV_CODEX_POLICY[@]}" -m "$model" -s read-only --skip-git-repo-check -c model_reasoning_effort=low "Reply with the single word ok." </dev/null >/dev/null 2>&1 ); rc=$?
   # retry once with the configured model only when the first call failed fast (a model not on the plan); a timeout is not retried
   if [ "$rc" != 0 ] && [ "$rc" != 142 ] && [ "$rc" != 124 ]; then
     model=configured
     ( cd "$d" || exit 1
-      bounded 120 "$CODEX" exec -s read-only --skip-git-repo-check -c model_reasoning_effort=low "Reply with the single word ok." </dev/null >/dev/null 2>&1 ); rc=$?
+      bounded --env 120 "$CODEX" exec "${MV_CODEX_POLICY[@]}" -s read-only --skip-git-repo-check -c model_reasoning_effort=low "Reply with the single word ok." </dev/null >/dev/null 2>&1 ); rc=$?
   fi
   rm -r "$d" 2>/dev/null
   : > "$U/probe.stamp"
