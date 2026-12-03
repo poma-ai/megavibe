@@ -5,23 +5,13 @@
 #       One tab-separated line per auto-compact window that is set, highest
 #       precedence first: kind (env | envblock | model | top), file, model,
 #       raw value, tokens (a number, "auto" or "invalid"); "-" marks an empty field.
-#   compact-window.sh effective [MODEL]
-#       The same lines, reduced to those in force: every env and envblock line,
-#       then the settings entries of the one file that decides for MODEL. An
-#       alias ("opus") stands for the one per-model key of its family, or for a
-#       model with no entry when no key of that family exists. With MODEL
-#       unknown (empty, "default", or an alias matching several keys), every
-#       entry of the first file setting a window is printed: any of them may
-#       apply, so none may be overridden.
-#   compact-window.sh model
-#       The "model" the settings select (highest precedence first), if any.
 #   compact-window.sh window CTX [MODEL]
 #       The window a session with a CTX-token context window on MODEL uses, as
 #       "tokens<TAB>basis<TAB>where": basis is env, flag, settings, full (known)
 #       or auto (assumed: Claude Code's tuned window cannot be read from outside).
 #
-# Not a registered hook. The launcher calls `sources` to find a window the user
-# set; log-tool-event.sh, compaction-autopilot.sh and the status line call
+# Not a registered hook. The launcher calls `sources` to find any window the
+# user set; log-tool-event.sh, compaction-autopilot.sh and the status line call
 # `window` so their percentages relate to the point where compaction happens.
 #
 # Claude Code's rules, from its documentation (model-config "Context window and
@@ -44,8 +34,8 @@
 #     models use a tuned window near 400K (Claude Code 2.1.334 and later, rolled
 #     out gradually, and later in some sessions). That case is reported as
 #     basis "auto" at 400K: early rather than late, and marked as an assumption.
-#   - With MODEL unknown, the smallest window the deciding file sets is used
-#     (early rather than late).
+#   - With MODEL unknown, any window set may apply: the smallest is used (early
+#     rather than late). The status line passes the session's model id on.
 # Not visible here: server-delivered managed settings, managed-settings.d files.
 set -uo pipefail
 command -v jq >/dev/null 2>&1 || exit 1
@@ -115,62 +105,6 @@ sources() {
   done < <(settings_files)
 }
 
-settings_model() {
-  local f v
-  while IFS= read -r f; do
-    if [ "$f" = --settings ]; then
-      if [[ "$MEGAVIBE_SETTINGS_ARG" =~ ^[[:space:]]*\{ ]]; then
-        v=$(printf '%s' "$MEGAVIBE_SETTINGS_ARG" | jq -r 'objects | .model | strings' 2>/dev/null)
-      else
-        v=$(jq -r 'objects | .model | strings' "$MEGAVIBE_SETTINGS_ARG" 2>/dev/null)
-      fi
-    else
-      [ -f "$f" ] || continue
-      v=$(jq -r 'objects | .model | strings' "$f" 2>/dev/null)
-    fi
-    [ -n "$v" ] && { printf '%s\n' "$v"; return 0; }
-  done < <(settings_files)
-  return 0
-}
-
-effective() {
-  local model
-  model=$(norm_model "${1:-}")
-  sources | awk -F'\t' -v model="$model" '
-    function norm(s) { s = tolower(s); sub(/\[1m\]$/, "", s); sub(/-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]$/, "", s); return s }
-    { k[NR] = $1; f[NR] = $2; m[NR] = $3; l[NR] = $0
-      if ($1 == "env" || $1 == "envblock") print }
-    END {
-      if (model == "default" || model == "best" || model == "opusplan") model = ""
-      if (model != "" && model !~ /^claude-/) {
-        # An alias: the one per-model key of its family; none means a model
-        # without an entry; several means unknown.
-        n = 0
-        for (i = 1; i <= NR; i++) {
-          if (k[i] != "model") continue
-          c = norm(m[i])
-          if ((index(c, "-" model "-") || substr(c, length(c) - length(model)) == "-" model) && !(c in seen)) { seen[c] = 1; n++; pick = c }
-        }
-        if (n == 1) model = pick; else if (n == 0) model = "claude-" model; else model = ""
-      }
-      known = (model != "")
-      dec = ""
-      for (i = 1; i <= NR; i++) {
-        if (k[i] != "model" && k[i] != "top") continue
-        if (!known || k[i] == "top" || norm(m[i]) == model) { dec = f[i]; break }
-      }
-      if (dec == "") exit
-      hasm = 0
-      for (i = 1; i <= NR; i++)
-        if (f[i] == dec && k[i] == "model" && (!known || norm(m[i]) == model)) hasm = 1
-      for (i = 1; i <= NR; i++) {
-        if (f[i] != dec) continue
-        if (k[i] == "model" && (!known || norm(m[i]) == model)) print l[i]
-        else if (k[i] == "top" && (!known || !hasm)) print l[i]
-      }
-    }'
-}
-
 # Canonical model name for matching modelSettings keys: lower case, no [1m]
 # tag, no date suffix.
 norm_model() {
@@ -179,7 +113,7 @@ norm_model() {
 
 window() {
   local ctx="${1:-}" model kind file m tok w="" basis="" where=""
-  local fw="" fb="" fwhere="" minw="" minfile="" nnum=0 ctok="" cfile=""
+  local fw="" fb="" fwhere="" minw="" minfile="" nnum=0 ctok="" cfile="" cwhere="" hasm=""
   case "$ctx" in ''|*[!0-9]*) exit 1 ;; esac
   [ "$ctx" -gt 0 ] || exit 1
   model=$(norm_model "${2:-}")
@@ -199,19 +133,34 @@ window() {
     # envblock: already in the process environment under Claude Code.
     [ "$kind" = envblock ] && continue
     [ -n "$fb" ] && continue
-    # The deciding file's entries; several only when the model is unknown, and
-    # then the smallest number counts (early rather than late).
-    case "$tok" in
-      auto) [ -z "$ctok" ] && { ctok=auto; cfile=$file; } ;;
-      ''|invalid|*[!0-9]*) ;;
-      *) nnum=$((nnum + 1))
-         if [ -z "$minw" ] || [ "$tok" -lt "$minw" ]; then
-           minw=$tok; minfile="$file: autoCompactWindow"
-           # The key is a project's text: keep it out of what hooks show the model.
-           [ "$kind" = model ] && minfile="$file: modelSettings"
-         fi ;;
-    esac
-  done < <(effective "$model")
+    case "$tok" in ''|invalid) continue ;; esac
+    if [ -n "$model" ]; then
+      # The highest-precedence file that sets this model's entry or the
+      # top-level key decides; in it, the model's entry beats the key.
+      [ -n "$cfile" ] && [ "$file" != "$cfile" ] && continue
+      if [ "$kind" = model ]; then
+        [ "$(norm_model "$m")" = "$model" ] || continue
+        hasm=1
+      elif [ -n "$hasm" ]; then
+        continue
+      fi
+      cfile=$file
+      # The key is a project's text: keep it out of what hooks show the model.
+      if [ "$kind" = model ]; then cwhere="$file: modelSettings"; else cwhere="$file: autoCompactWindow"; fi
+      if [ "$tok" = auto ]; then ctok=auto; minw=""; else ctok=""; minw=$tok; minfile=$cwhere; fi
+      continue
+    fi
+    # Model unknown: any window set may apply; the smallest number counts.
+    if [ "$tok" = auto ]; then
+      [ -z "$ctok" ] && { ctok=auto; cwhere="$file: autoCompactWindow auto"; }
+    else
+      nnum=$((nnum + 1))
+      if [ -z "$minw" ] || [ "$tok" -lt "$minw" ]; then
+        minw=$tok; minfile="$file: autoCompactWindow"
+        [ "$kind" = model ] && minfile="$file: modelSettings"
+      fi
+    fi
+  done < <(sources)
   [ "$nnum" -gt 1 ] && minfile="$minfile (smallest window set; model unknown)"
   if [ -z "$basis" ] && [ "$fb" = flag ]; then
     w=$fw; basis=flag; where=$fwhere
@@ -220,7 +169,8 @@ window() {
   elif [ -z "$basis" ] && [ -n "$minw" ]; then
     w=$minw; basis=settings; where=$minfile
   elif [ -z "$basis" ] && [ -n "$ctok" ]; then
-    basis=auto; where="$cfile: autoCompactWindow auto"
+    basis=auto; where="$cwhere"
+    case "$where" in *" auto") ;; *) where="$where auto" ;; esac
   fi
   if [ -z "$basis" ] || [ "$basis" = auto ]; then
     [ -n "$where" ] || where="Claude Code's default"
@@ -235,8 +185,6 @@ window() {
 
 case "${1:-}" in
   sources) sources ;;
-  effective) effective "${2:-}" ;;
-  model) settings_model ;;
   window) window "${2:-}" "${3:-}" ;;
-  *) echo "usage: compact-window.sh sources | effective [model] | model | window <context-window-tokens> [model]" >&2; exit 2 ;;
+  *) echo "usage: compact-window.sh sources | window <context-window-tokens> [model]" >&2; exit 2 ;;
 esac
