@@ -48,7 +48,14 @@ settings_files() {
   [ -n "${MEGAVIBE_MANAGED_SETTINGS_FILE:-}" ] && managed="$MEGAVIBE_MANAGED_SETTINGS_FILE"
   printf '%s\n' "$managed"
   [ -n "${MEGAVIBE_SETTINGS_ARG:-}" ] && printf '%s\n' --settings
-  printf '%s\n' ".claude/settings.local.json" ".claude/settings.json" "${CLAUDE_CONFIG_DIR:-${HOME:-/nonexistent}/.claude}/settings.json"
+  # --setting-sources (passed on by the launcher) leaves out the local, project
+  # or user file it does not name. A value with anything else in it filters nothing.
+  local s=",${MEGAVIBE_SETTING_SOURCES-local,project,user},"
+  case "$s" in *[!a-z,\ ]*) s=",local,project,user," ;; esac
+  s=${s// /}
+  case "$s" in *,local,*) printf '%s\n' ".claude/settings.local.json" ;; esac
+  case "$s" in *,project,*) printf '%s\n' ".claude/settings.json" ;; esac
+  case "$s" in *,user,*) printf '%s\n' "${CLAUDE_CONFIG_DIR:-${HOME:-/nonexistent}/.claude}/settings.json" ;; esac
 }
 
 # tokens: a number, "200k", "1M", "auto"; anything else is invalid. $flag: the

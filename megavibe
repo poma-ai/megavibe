@@ -2988,7 +2988,7 @@ restart_after_exit() {
     fi
     bash "$MEGAVIBE_HOME/scripts/restart.sh" complete "$restart_sid" "$CLAUDE_PID" "$generation" || return 1
     export MEGAVIBE_RESTART_PICKUP="$generation"
-    RESTART_ARGS=(--resume "$restart_sid")
+    RESTART_ARGS=(--resume "$restart_sid" ${COMPACT_CARRY_ARGS[@]+"${COMPACT_CARRY_ARGS[@]}"})
     echo ""
     echo -e "  ${BOLD}Updating megavibe...${RESET}"
     do_update 2>&1 || echo -e "  ${YELLOW}Update failed — restarting with current version.${RESET}"
@@ -3054,31 +3054,44 @@ restart_after_exit() {
 # window in force through compact-window.sh.
 compact_window_setup() {
   local helper="" c kind file m raw tok label fix first="" n=0 autos="" flag="" a prev="" unusable=""
-  local sarg="" have_sarg="" eb="" ev="" k
+  local sarg="" have_sarg="" srcs="" have_srcs="" eb="" ev="" k
   local tilde='~'
   COMPACT_LINE=""
+  COMPACT_CARRY_ARGS=()
   # Our own export from an earlier launch (a nested megavibe): decide afresh.
   if [ -n "${MEGAVIBE_COMPACT_EXPORTED:-}" ] && [ "${MEGAVIBE_COMPACT_EXPORTED}" = "${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}" ]; then
     unset CLAUDE_CODE_AUTO_COMPACT_WINDOW
   fi
-  unset MEGAVIBE_COMPACT_EXPORTED MEGAVIBE_AUTOCOMPACT_FLAG MEGAVIBE_SETTINGS_ARG
+  unset MEGAVIBE_COMPACT_EXPORTED MEGAVIBE_AUTOCOMPACT_FLAG MEGAVIBE_SETTINGS_ARG MEGAVIBE_SETTING_SOURCES
   for a in "$@"; do
     case "$prev" in
       --autocompact) flag=$a ;;
       --settings) sarg=$a; have_sarg=1 ;;
+      --setting-sources) srcs=$a; have_srcs=1 ;;
     esac
     case "$a" in
       --autocompact=*) flag=${a#--autocompact=} ;;
       --settings=*) sarg=${a#--settings=}; have_sarg=1 ;;
+      --setting-sources=*) srcs=${a#--setting-sources=}; have_srcs=1 ;;
     esac
     prev=$a
   done
   # The hooks cannot see claude's arguments. A --settings file is made absolute
-  # (with several, Claude Code uses the last).
-  [ -n "$flag" ] && export MEGAVIBE_AUTOCOMPACT_FLAG="$flag"
+  # (with several, Claude Code uses the last). A restart starts a new launcher
+  # with --resume only, so these three are carried into it (COMPACT_CARRY_ARGS):
+  # dropping them would turn a window the user chose into the full window.
+  if [ -n "$flag" ]; then
+    export MEGAVIBE_AUTOCOMPACT_FLAG="$flag"
+    COMPACT_CARRY_ARGS+=(--autocompact "$flag")
+  fi
   if [ -n "$have_sarg" ]; then
     [[ "$sarg" =~ ^[[:space:]]*\{ ]] || [[ "$sarg" = /* ]] || sarg="$PWD/$sarg"
     export MEGAVIBE_SETTINGS_ARG="$sarg"
+    COMPACT_CARRY_ARGS+=(--settings "$sarg")
+  fi
+  if [ -n "$have_srcs" ]; then
+    export MEGAVIBE_SETTING_SOURCES="$srcs"
+    COMPACT_CARRY_ARGS+=(--setting-sources "$srcs")
   fi
   for c in "$MEGAVIBE_HOME/template/.claude/hooks/compact-window.sh" "$SCRIPT_DIR/template/.claude/hooks/compact-window.sh"; do
     [ -f "$c" ] && { helper=$c; break; }

@@ -66,6 +66,16 @@ printf '{"autoCompactWindow":"1M"}' > "$T/cli.json"
 OUT=$(MEGAVIBE_SETTINGS_ARG="$T/cli.json" win 1000000 claude-opus-5-5)
 check '--settings file beats the project file' '[ "${OUT%|*}" = "1000000|settings" ]'
 rm -f "$T/cli.json" "$P/.claude/settings.json"
+printf '{"autoCompactWindow":250000}' > "$P/.claude/settings.json"
+OUT=$(MEGAVIBE_SETTING_SOURCES=user win 1000000 claude-opus-5-5)
+check '--setting-sources user leaves the project file out, as Claude Code does' '[ "${OUT%|*}" = "400000|auto" ]'
+OUT=$(MEGAVIBE_SETTING_SOURCES="user, project" win 1000000 claude-opus-5-5)
+check '--setting-sources "user, project" keeps it' '[ "${OUT%|*}" = "250000|settings" ]'
+OUT=$(MEGAVIBE_SETTING_SOURCES= win 1000000 claude-opus-5-5)
+check '--setting-sources "" leaves every file out' '[ "${OUT%|*}" = "400000|auto" ]'
+OUT=$(MEGAVIBE_SETTING_SOURCES='$(x)' win 1000000 claude-opus-5-5)
+check 'an unexpected --setting-sources value filters nothing' '[ "${OUT%|*}" = "250000|settings" ]'
+rm -f "$P/.claude/settings.json"
 printf '{"autoCompactWindow":533000,"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"auto"},"claude-sonnet-5-5":{"autoCompactWindow":300000}}}' > "$HOME/.claude/settings.json"
 OUT=$(win 1000000 claude-haiku-5-5)
 check 'no entry for the model: the top-level key' '[ "$OUT" = "533000|settings|~/.claude/settings.json: autoCompactWindow" ]'
@@ -229,6 +239,37 @@ rm -rf "$T/cfg"
 rm -f "$P/.claude/settings.local.json" "$HOME/.claude/settings.json"
 OUT=$(cd "$P" && env -i PATH="$PATH" HOME="$HOME" MEGAVIBE_HOME=/nonexistent bash -c 'set -euo pipefail; SCRIPT_DIR=/nonexistent; BOLD= YELLOW= DIM= RESET=; source "$0"; compact_window_setup; printf "line=%s\nvar=%s\n" "$COMPACT_LINE" "${CLAUDE_CODE_AUTO_COMPACT_WINDOW-unset}"' "$T/fn.sh")
 check 'helper missing: exports nothing, warns' '[[ "$OUT" == *"var=unset"* && "$OUT" == *"⚠ Auto-compact: megavibe cannot check"* ]]'
+
+# A restart starts a new launcher with --resume and the carried arguments; the
+# exported environment is inherited, as through exec. Same window before and after.
+restart() { # restart [VAR=value ...] -- [claude args]: prints first|restart|uncarried
+  local envs=() ; while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done; shift
+  (cd "$P" && env -i PATH="$PATH" HOME="$HOME" MEGAVIBE_HOME="$T/mvh" MEGAVIBE_MANAGED_SETTINGS_FILE="$MEGAVIBE_MANAGED_SETTINGS_FILE" ${envs[@]+"${envs[@]}"} \
+    bash -c 'set -euo pipefail; SCRIPT_DIR="$1"; H="$1/template/.claude/hooks/compact-window.sh"; shift; BOLD= YELLOW= DIM= RESET=; source "$0"
+      st() { printf "%s %s" "${CLAUDE_CODE_AUTO_COMPACT_WINDOW-unset}" "$(bash "$H" window 1000000 claude-opus-5-5 | cut -f1-2 | tr "\t" " ")"; }
+      compact_window_setup "$@"; a=$(st)
+      compact_window_setup --resume 0000-sid ${COMPACT_CARRY_ARGS[@]+"${COMPACT_CARRY_ARGS[@]}"}; b=$(st)
+      compact_window_setup --resume 0000-sid; c=$(st)
+      printf "%s|%s|%s\n" "$a" "$b" "$c"' \
+    "$T/fn.sh" "$REPO" "$@")
+}
+same() { local a=${OUT%%|*} b=${OUT#*|}; b=${b%%|*}; [ "$a" = "$b" ] && [ "$a" = "$1" ]; }
+printf '{"autoCompactWindow":1000000}' > "$P/.claude/settings.json"
+printf '{"autoCompactWindow":150000}' > "$HOME/.claude/settings.json"
+OUT=$(restart -- --autocompact 1M)
+check 'a restart keeps --autocompact' 'same "unset 1000000 flag"'
+OUT=$(restart -- --settings '{"autoCompactWindow":1000000}')
+check 'a restart keeps --settings JSON' 'same "unset 1000000 settings"'
+printf '{"autoCompactWindow":250000}' > "$P/cli.json"
+OUT=$(restart -- --settings=cli.json)
+check 'a restart keeps a relative --settings file (made absolute)' 'same "unset 250000 settings"'
+rm -f "$P/cli.json"
+rm -f "$HOME/.claude/settings.json"; printf '{"autoCompactWindow":150000}' > "$P/.claude/settings.json"
+OUT=$(restart -- --setting-sources user)
+check 'a restart keeps --setting-sources: the project file'"'"'s 150k stays out' 'same "1000000 1000000 env"'
+check 'without carrying it, the restart would decide differently (the test can fail)' '[ "${OUT##*|}" = "unset 150000 settings" ]'
+rm -f "$P/.claude/settings.json" "$HOME/.claude/settings.json"
+check 'the restart arguments carry them' 'grep -q "RESTART_ARGS=(--resume \"\$restart_sid\" \${COMPACT_CARRY_ARGS\[@\]+" "$REPO/megavibe"'
 
 r=$(awk '/^if \$IS_RESUME; then/{inr=1} inr && /compact_window_setup "\$@"/{s=NR} inr && /launch_claude /{print (s ? "setup-first" : "launch-first"); exit}' "$REPO/megavibe")
 check 'a resumed session gets the window decision before claude starts' '[ "$r" = setup-first ]'
