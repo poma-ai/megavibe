@@ -322,6 +322,8 @@ cat > "$T/bin/codex" <<'STUB'
 printf '%s\n' "$*" >> "$STUB_LOG"
 exit 0
 STUB
+# The probe runs codex under the worker allow-list (worker-env.sh), which does not carry STUB_*: paths are written in.
+sed -i.bak "s|\$STUB_LOG|$T/codex.log|g" "$T/bin/codex"
 chmod +x "$T/bin/codex"
 export STUB_LOG="$T/codex.log" PATH="$T/bin:$PATH" MEGAVIBE_CODEX_BIN="$T/bin/codex"
 P="$REPO/scripts/usage-probe.sh"
@@ -354,10 +356,11 @@ cat > "$T/bin/codex-slow" <<'STUB'
 ( sleep 5; : > "$STUB_MARK" ) &
 wait
 STUB
+sed -i.bak "s|\$STUB_MARK|$T/worker-marker|g" "$T/bin/codex-slow"
 chmod +x "$T/bin/codex-slow"
 export STUB_MARK="$T/worker-marker"; rm -f "$STUB_MARK"
 touch -t 202001010000 "$T/mv/usage/probe.stamp"; rm -r "$T/codex-none/sessions/2026"
-sed 's/bounded 120/bounded 1/' "$P" > "$T/probe-fast.sh"
+sed -E 's/bounded (--env )?120/bounded \11/' "$P" > "$T/probe-fast.sh"; cp "$REPO/scripts/worker-env.sh" "$T/"
 MEGAVIBE_CODEX_BIN="$T/bin/codex-slow" /bin/bash "$T/probe-fast.sh" run >/dev/null 2>&1
 sleep 6
 check 'probe deadline: the worker the Codex left behind is ended too (no marker), rc 142 logged' '[ ! -e "$STUB_MARK" ] && grep -q "rc=142" "$T/mv/usage/probe.log"'

@@ -1992,7 +1992,7 @@ if [ -n "$REPO_DIR" ]; then
   # before claude starts — a broken update turning into a broken launch.
   if [ -d "$REPO_DIR/scripts" ] && mkdir -p "$MEGAVIBE_HOME/scripts" 2>/dev/null; then
     for _s in "$REPO_DIR/scripts/"*.py "$REPO_DIR/scripts/gemini-review.sh" \
-              "$REPO_DIR/scripts/codex-review.sh" "$REPO_DIR/scripts/reviewers.sh" \
+              "$REPO_DIR/scripts/codex-review.sh" "$REPO_DIR/scripts/worker-env.sh" "$REPO_DIR/scripts/reviewers.sh" \
               "$REPO_DIR/scripts/disk-watch.sh" "$REPO_DIR/scripts/usage-route.sh" \
               "$REPO_DIR/scripts/second-opinion.sh" "$REPO_DIR/scripts/deliverables-index.sh" \
               "$REPO_DIR/scripts/tick.sh" "$REPO_DIR/scripts/claude-auth-check.sh" \

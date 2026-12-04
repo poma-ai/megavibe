@@ -13,6 +13,9 @@ for ((i=1; i<=$#; i++)); do
   if [ "${!i}" = -o ]; then j=$((i + 1)); printf 'normal answer\n' > "${!j}"; fi
 done
 EOF
+# The stub runs under the allow-list environment codex-review.sh builds (worker-env.sh), which does not
+# carry CODEX_TEST_*: the log paths are written into it.
+sed -i.bak "s|\$CODEX_TEST_ARGV|$T/argv|g; s|\$CODEX_TEST_PROMPT|$T/prompt|g" "$T/bin/codex"
 chmod +x "$T/bin/codex"
 export HOME="$T/home" CODEX_HOME="$T/home/.codex" PATH="$T/bin:$PATH"
 export CODEX_TEST_ARGV="$T/argv" CODEX_TEST_PROMPT="$T/prompt"

@@ -810,7 +810,7 @@ fi
 # (always overwrite) so updates propagate without a per-project init step.
 if [ -d "$SCRIPT_DIR/scripts" ]; then
   mkdir -p "$MEGAVIBE_HOME/scripts"
-  for _py in "$SCRIPT_DIR/scripts/"*.py "$SCRIPT_DIR/scripts/gemini-review.sh" "$SCRIPT_DIR/scripts/codex-review.sh" "$SCRIPT_DIR/scripts/reviewers.sh" "$SCRIPT_DIR/scripts/disk-watch.sh" "$SCRIPT_DIR/scripts/usage-route.sh" "$SCRIPT_DIR/scripts/second-opinion.sh" "$SCRIPT_DIR/scripts/deliverables-index.sh" "$SCRIPT_DIR/scripts/trash.sh" "$SCRIPT_DIR/scripts/trash-empty.sh" "$SCRIPT_DIR/scripts/tick.sh" "$SCRIPT_DIR/scripts/claude-auth-check.sh" "$SCRIPT_DIR/scripts/amass.sh" "$SCRIPT_DIR/scripts/claude-review.sh" "$SCRIPT_DIR/scripts/worktrees-audit.sh" "$SCRIPT_DIR/scripts/amass-gate.sh" "$SCRIPT_DIR/scripts/codex-progress.sh" "$SCRIPT_DIR/scripts/megavibe-node.sh" "$SCRIPT_DIR/scripts/usage-probe.sh" "$SCRIPT_DIR/scripts/quota-resets.sh" "$SCRIPT_DIR/scripts/scratch-root.sh" "$SCRIPT_DIR/scripts/scratch-own.sh" "$SCRIPT_DIR/scripts/review-copy.sh" "$SCRIPT_DIR/scripts/sessions.sh" "$SCRIPT_DIR/scripts/restart.sh" "$SCRIPT_DIR/scripts/restart-all.sh" "$SCRIPT_DIR/scripts/repo-id.sh" "$SCRIPT_DIR/scripts/memory-config.sh" "$SCRIPT_DIR/scripts/guard-run.sh"; do
+  for _py in "$SCRIPT_DIR/scripts/"*.py "$SCRIPT_DIR/scripts/gemini-review.sh" "$SCRIPT_DIR/scripts/codex-review.sh" "$SCRIPT_DIR/scripts/worker-env.sh" "$SCRIPT_DIR/scripts/reviewers.sh" "$SCRIPT_DIR/scripts/disk-watch.sh" "$SCRIPT_DIR/scripts/usage-route.sh" "$SCRIPT_DIR/scripts/second-opinion.sh" "$SCRIPT_DIR/scripts/deliverables-index.sh" "$SCRIPT_DIR/scripts/trash.sh" "$SCRIPT_DIR/scripts/trash-empty.sh" "$SCRIPT_DIR/scripts/tick.sh" "$SCRIPT_DIR/scripts/claude-auth-check.sh" "$SCRIPT_DIR/scripts/amass.sh" "$SCRIPT_DIR/scripts/claude-review.sh" "$SCRIPT_DIR/scripts/worktrees-audit.sh" "$SCRIPT_DIR/scripts/amass-gate.sh" "$SCRIPT_DIR/scripts/codex-progress.sh" "$SCRIPT_DIR/scripts/megavibe-node.sh" "$SCRIPT_DIR/scripts/usage-probe.sh" "$SCRIPT_DIR/scripts/quota-resets.sh" "$SCRIPT_DIR/scripts/scratch-root.sh" "$SCRIPT_DIR/scripts/scratch-own.sh" "$SCRIPT_DIR/scripts/review-copy.sh" "$SCRIPT_DIR/scripts/sessions.sh" "$SCRIPT_DIR/scripts/restart.sh" "$SCRIPT_DIR/scripts/restart-all.sh" "$SCRIPT_DIR/scripts/repo-id.sh" "$SCRIPT_DIR/scripts/memory-config.sh" "$SCRIPT_DIR/scripts/guard-run.sh"; do
     [ -f "$_py" ] || continue
     if ! atomic_install "$_py" "$MEGAVIBE_HOME/scripts/$(basename "$_py")" 755; then
       warn "could not install scripts/$(basename "$_py")"
@@ -1594,7 +1594,7 @@ register_gemini_mcp() {
   # (and a bare $GEMINI_API_KEY here aborted setup under set -u).
   if command -v jq &>/dev/null && [ -n "${GEMINI_API_KEY:-}" ] && [ -f "$GEMINI_SETTINGS" ] && jq -e . "$GEMINI_SETTINGS" &>/dev/null; then
     if [ "$(jq -r '.model.name // empty' "$GEMINI_SETTINGS")" = "" ]; then
-      _model=$(bash "$SCRIPT_DIR/scripts/pick-gemini-model.sh" "$GEMINI_API_KEY" 2>/dev/null || echo "")
+      _model=$(GEMINI_API_KEY="$GEMINI_API_KEY" bash "$SCRIPT_DIR/scripts/pick-gemini-model.sh" 2>/dev/null || echo "")
       if [ -n "$_model" ]; then
         jq --arg m "$_model" '.model.name = $m' "$GEMINI_SETTINGS" > "${GEMINI_SETTINGS}.tmp"
         if atomic_install "${GEMINI_SETTINGS}.tmp" "$GEMINI_SETTINGS"; then
