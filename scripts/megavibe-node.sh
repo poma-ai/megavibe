@@ -16,6 +16,7 @@
 #                                              register a session that already runs in a tmux window
 #   session check                              registered as running, window gone: listed (exit 1)
 #   session resume NAME [--fresh]              start a vanished session again (its conversation, if known)
+#   session steer NAME --effort medium|high    an idle session's effort, for that session only (its /effort picker)
 #   session done NAME | drop NAME | list       it reported / forget it / the whole register
 #   memory push | pull | none                  which way this Mac keeps the PA's memory repo
 #   memory init [--origin PATH]                on the writing Mac: repo, bare origin, first commit
@@ -688,6 +689,76 @@ cmd_session_resume() {
   say "$msg"
 }
 
+# session steer NAME --effort medium|high: change a running session's effort for that session only. It opens the /effort
+# picker in the session's own pane (found by its register stamp, never by a window name), moves the marker to the level
+# and presses `s` ("use this session only"): typing `/effort LEVEL` instead would also save LEVEL as the user's default
+# for that model (Claude Code 2.1.337). It types only while the session is idle (session-busy.sh) and its input line is
+# empty (placeholder text is drawn dim and ignored; the line below must be the input box's rule, which no dialog has),
+# checks the marker before pressing `s` and presses Esc (nothing saved) on any doubt, then waits for the status line to
+# report the level. Medium and high only: the other levels are the user's to pick by hand.
+STEER_LEVELS="low medium high xhigh max"
+steer_screen() { tm capture-pane -e -p -t "$1" 2>/dev/null | perl -ne 's/\xc2\xa0/ /g; s/\e\[2m.*?(?=\e\[(?:0|22)?m|$)//g; s/\e\[[0-9;]*m//g; print'; }
+# the level under the picker's marker on the screen (the last marker line, labels on the next line), or nothing
+steer_marker() {
+  perl -CS -ne 'BEGIN { @L = split / /, $ENV{STEER_LEVELS} }
+    if (defined $m) { my ($best, $bd) = ("", 1e9); for my $l (@L) { my $c = index($_, $l); next if $c < 0; my $d = abs($c + length($l) / 2 - $m); ($best, $bd) = ($l, $d) if $d < $bd } $r = $best if $bd < 4; undef $m }
+    $m = index($_, "\x{25B2}") if /\x{25B2}/;
+    END { print $r // "" }'
+}
+cmd_session_steer() {
+  local name="${1:-}" effort="" sid pane busy cur sd i at want n key
+  [ $# -gt 0 ] && shift
+  while [ $# -gt 0 ]; do
+    case "$1" in --effort) effort="${2:-}"; shift ;; *) die "session steer: unknown option '$1'" ;; esac
+    shift
+  done
+  [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] && [ -f "$S/$name" ] || die "session steer: no registered session '$name'"
+  case "$effort" in medium|high) ;; *) die "session steer: --effort medium or high" ;; esac
+  sid=$(rec_get "$name" sid); [[ "$sid" =~ $UUID_RE ]] || die "session steer: no conversation id recorded for $name"
+  pane=$(tm list-panes -a -F '#{@mv_session} #{pane_id}' 2>/dev/null | awk -v n="$name" '$1 == n { print $2; exit }') || pane=""
+  [ -n "$pane" ] || die "session steer: no tmux window is stamped $name (not running on this Mac)"
+  sd="$MH/sessions-state"
+  read -r busy _ < "$sd/$sid.busy" 2>/dev/null || busy=""
+  [ "$busy" = idle ] || die "session steer: $name is working on a turn or its state is unknown; nothing typed"
+  cur=$(jq -r '.effort // empty' "$sd/$sid.json" 2>/dev/null) || cur=""
+  [ "$cur" != "$effort" ] || { say "$name already runs at effort $effort"; return 0; }
+  steer_screen "$pane" | awk '/❯/ { l = $0; getline nx } END { exit !(l ~ /^[ \t]*❯[ \t]*$/ && nx ~ /^─/) }' \
+    || die "session steer: $name has text in its input line or a dialog open; nothing typed"
+  { tm send-keys -t "$pane" -l "/effort" && tm send-keys -t "$pane" Enter; } || die "session steer: could not type into $pane"
+  at=""
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    steer_screen "$pane" | grep -q 'use this session only' && at=$(steer_screen "$pane" | STEER_LEVELS="$STEER_LEVELS" steer_marker)
+    [ -n "$at" ] && break
+    sleep 0.5
+  done
+  [ -n "$at" ] || { tm send-keys -t "$pane" Escape; die "session steer: the /effort picker did not show as expected in $name; pressed Esc, nothing saved"; }
+  want=$(( $(steer_idx "$effort") - $(steer_idx "$at") ))
+  key=Right; [ "$want" -lt 0 ] && { key=Left; want=$(( -want )); }
+  for (( n = 0; n < want; n++ )); do tm send-keys -t "$pane" "$key"; done
+  at=""
+  for i in 1 2 3 4 5 6; do
+    sleep 0.5
+    at=$(steer_screen "$pane" | STEER_LEVELS="$STEER_LEVELS" steer_marker)
+    [ "$at" = "$effort" ] && break
+  done
+  [ "$at" = "$effort" ] || { tm send-keys -t "$pane" Escape; die "session steer: the picker in $name shows '${at:-nothing}', not $effort; pressed Esc, nothing saved"; }
+  tm send-keys -t "$pane" s || die "session steer: could not confirm the picker in $pane"
+  # Claude Code answers "Set effort level to LEVEL (this session only)"; without that line nothing proves the choice
+  # stayed out of the user's saved defaults, so say so instead of reporting success
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    steer_screen "$pane" | grep -q "to $effort (this session only)" && break
+    sleep 0.5
+  done
+  steer_screen "$pane" | grep -q "to $effort (this session only)" \
+    || die "session steer: pressed s in $name's picker but saw no \"(this session only)\" confirmation: check the session and the model's saved effort in ~/.claude/settings.json"
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    [ "$(jq -r '.effort // empty' "$sd/$sid.json" 2>/dev/null)" = "$effort" ] && { say "$name now runs at effort $effort (this session only)"; return 0; }
+    sleep 1
+  done
+  die "session steer: chose $effort in $name's picker, but its status line still reports '${cur:-unknown}': check the session"
+}
+steer_idx() { local i=0 l; for l in $STEER_LEVELS; do [ "$l" = "$1" ] && { echo "$i"; return; }; i=$((i + 1)); done; echo 0; }
+
 cmd_session_mark() {   # cmd_session_mark done|dropped NAME
   need_install; need_rec "${2:-}"
   [ $# -le 2 ] || die "session: too many arguments"
@@ -797,8 +868,9 @@ case "$sub" in
       done) cmd_session_mark done "$@" ;;
       drop) cmd_session_mark dropped "$@" ;;
       list) [ $# = 0 ] || die "session list: takes no arguments"; cmd_session_list ;;
+      steer) cmd_session_steer "$@" ;;
       check) [ $# = 0 ] || die "session check: takes no arguments"; cmd_session_check ;;
-      *) die "session: expected start, add, check, resume, done, drop or list" ;;
+      *) die "session: expected start, add, check, resume, steer, done, drop or list" ;;
     esac ;;
   takeover) cmd_takeover ;;
   handback) cmd_handback ;;

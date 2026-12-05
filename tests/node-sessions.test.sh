@@ -205,5 +205,80 @@ check "explicit empty override: the helper gets no parent although a session run
 check "an explicit parent override never reaches the tmux client environment (a new server would hand it to every later window)" '[ ! -e "$T/tmux.leak" ]'
 check "explicit override: the helper gets the named parent, not the caller" 'for i in 1 2 3 4 5 6 7 8 9 10; do grep -qx "overr override-9" "$T/megavibe.parents" 2>/dev/null && break; sleep 0.5; done; grep -qx "overr override-9" "$T/megavibe.parents"'
 
+# session steer: opens the /effort picker in the session's own pane only when it is idle with an empty input line,
+# moves the marker and picks "this session only". The fake draws the picker the way Claude Code 2.1.337 does.
+SSID=11111111-2222-4333-8444-555555555555
+SD="$MEGAVIBE_HOME/sessions-state"; mkdir -p "$SD"
+cat > "$T/fake-claude.sh" <<'FAKE'
+#!/bin/bash
+# $1 input line to show, $2 test dir, $3 name, $4 session id, $5 current level, $6 "nopicker" to never draw the picker
+L=(low medium high xhigh max); C=(11 22 30 39 47); pos=1
+for k in 0 1 2 3 4; do [ "${L[$k]}" = "$5" ] && pos=$k; done
+printf '%s\n' "$1" '────────────────────────────────────────'
+IFS= read -r x; printf '%s' "$x" > "$2/typed.$3"
+[ "$x" = /effort ] && [ "${6:-}" != nopicker ] || { sleep 600; exit 0; }
+draw() { printf '  Effort\n%*s\xe2\x96\xb2\n          low      medium   high     xhigh    max\n  \xe2\x86\x90/\xe2\x86\x92 to adjust \xc2\xb7 s to use this session only \xc2\xb7 Enter to save \xc2\xb7 Esc to cancel\n' "${C[$pos]}" ''; }
+draw
+while IFS= read -rsn1 k; do
+  if [ "$k" = $'\e' ]; then
+    rest=""; IFS= read -rsn2 -t 1 rest || true
+    case "$rest" in '[C') [ $pos -lt 4 ] && pos=$((pos + 1)) ;; '[D') [ $pos -gt 0 ] && pos=$((pos - 1)) ;; *) echo esc > "$2/chose.$3"; break ;; esac
+    draw
+  elif [ "$k" = s ]; then
+    echo "${L[$pos]}" > "$2/chose.$3"; printf '  Set effort level to %s (this session only)\n' "${L[$pos]}"
+    printf '{"effort":"%s"}' "${L[$pos]}" > "$2/home/.megavibe/sessions-state/$4.json"; break
+  elif [ -z "$k" ]; then
+    # Enter saves the level as the model's default in the user's settings, as Claude Code does
+    echo "saved ${L[$pos]}" > "$2/chose.$3"; printf '{"modelSettings":{"m":{"effortLevel":"%s"}}}\n' "${L[$pos]}" > "$2/home/.claude/settings.json"; break
+  fi
+done
+sleep 600
+FAKE
+chmod +x "$T/fake-claude.sh"
+steer_win() { local n=$1; shift; tmux new-window -d -t main: -n "$n" "$T/fake-claude.sh" "$1" "$T" "$n" "$SSID" "$2" "${3:-}"; sleep 0.5; ctl session add "$n" --window "main:$n" --task "$TASK" --sid "$SSID"; }
+mkdir -p "$HOME/.claude"; printf '{"theme":"auto","modelSettings":{"m":{"effortLevel":"xhigh"}}}\n' > "$HOME/.claude/settings.json"
+cp "$HOME/.claude/settings.json" "$T/settings.before"
+printf '{"effort":"medium"}' > "$SD/$SSID.json"
+steer_win st1 '❯ ' medium
+: > "$SD/$SSID.busy"; ctl session steer st1 --effort high
+check "steer: unknown busy state refuses and types nothing" '[ "$RC" = 1 ] && [ ! -e "$T/typed.st1" ]'
+printf 'busy 1\n' > "$SD/$SSID.busy"; ctl session steer st1 --effort high
+check "steer: a busy session refuses and types nothing" '[ "$RC" = 1 ] && [ ! -e "$T/typed.st1" ]'
+printf 'idle 1\n' > "$SD/$SSID.busy"; ctl session steer st1 --effort low
+check "steer: only medium or high" '[ "$RC" = 1 ] && [ ! -e "$T/typed.st1" ]'
+ctl session steer nosuch --effort high
+check "steer: an unregistered name refuses" '[ "$RC" = 1 ]'
+ctl session steer st1 --effort medium
+check "steer: already at that effort, nothing typed" '[ "$RC" = 0 ] && [ ! -e "$T/typed.st1" ]'
+ctl session steer st1 --effort high
+check "steer: medium to high through the picker, this session only" '[ "$RC" = 0 ] && [ "$(cat "$T/typed.st1" 2>/dev/null)" = /effort ] && [ "$(cat "$T/chose.st1" 2>/dev/null)" = high ]'
+ctl session drop st1
+printf '{"effort":"high"}' > "$SD/$SSID.json"
+steer_win st3 '❯ ' high
+ctl session steer st3 --effort medium
+check "steer: high to medium moves the marker the other way" '[ "$RC" = 0 ] && [ "$(cat "$T/chose.st3" 2>/dev/null)" = medium ]'
+check "steer: the user's settings file is byte-identical after steering both ways" 'cmp -s "$HOME/.claude/settings.json" "$T/settings.before"'
+ctl session drop st3
+printf '{"effort":"medium"}' > "$SD/$SSID.json"
+steer_win st2 '❯ half-typed text' medium
+ctl session steer st2 --effort high
+check "steer: text in the input line refuses and types nothing" '[ "$RC" = 1 ] && [ ! -e "$T/typed.st2" ]'
+ctl session drop st2
+printf '{"effort":"medium"}' > "$SD/$SSID.json"
+steer_win st6 $'\xe2\x9d\xaf\xc2\xa0\e[2mTry "make a thing"\e[0m' medium
+ctl session steer st6 --effort high
+check "steer: dim placeholder text counts as an empty input line" '[ "$RC" = 0 ] && [ "$(cat "$T/chose.st6" 2>/dev/null)" = high ]'
+ctl session drop st6
+printf '{"effort":"medium"}' > "$SD/$SSID.json"
+steer_win st4 '❯ No, exit' medium
+ctl session steer st4 --effort high
+check "steer: a dialog choice refuses and types nothing" '[ "$RC" = 1 ] && [ ! -e "$T/typed.st4" ]'
+ctl session drop st4
+printf '{"effort":"medium"}' > "$SD/$SSID.json"
+steer_win st5 '❯ ' medium nopicker
+ctl session steer st5 --effort high
+check "steer: no picker on screen refuses without choosing" '[ "$RC" = 1 ] && [ ! -e "$T/chose.st5" ]'
+ctl session drop st5
+
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]
