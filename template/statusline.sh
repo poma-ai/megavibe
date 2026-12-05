@@ -43,6 +43,31 @@ if [ -n "$RL_OUT" ]; then
   fi
 fi
 
+# Session state for other processes (a coordinator, `megavibe sessions`): the model, effort and context use this
+# session runs with, which nothing outside the session can read otherwise. One small file per session under
+# ~/.megavibe/sessions-state/, replaced atomically when a field changes or the last write is a minute old (t says
+# when the status line last refreshed; a file not refreshed for 10 minutes is unknown, not idle). Nothing outside
+# ~/.megavibe is written; MEGAVIBE_SESSION_STATE=0 turns it off. Every step may fail without effect.
+if [ "${MEGAVIBE_SESSION_STATE:-1}" != 0 ]; then
+  SS_DIR="${MEGAVIBE_HOME:-$HOME/.megavibe}/sessions-state"
+  SS_NOW=$(date +%s)
+  SS_JSON=$(echo "$INPUT" | jq -c --arg pid "$PPID" --arg cwd "$PWD" '
+    select((.session_id | type) == "string" and (.session_id | test("^[A-Za-z0-9-]{1,64}$")))
+    | {sid: .session_id, pid: ($pid | tonumber? // null), cwd: $cwd,
+       model: (.model.id // null), effort: (.effort.level // null),
+       context_pct: (.context_window.used_percentage // null)}' 2>/dev/null)
+  if [ -n "$SS_JSON" ]; then
+    SS_FILE="$SS_DIR/$(echo "$SS_JSON" | jq -r .sid).json"
+    SS_OLD=$(jq -c 'del(.t)' "$SS_FILE" 2>/dev/null)
+    SS_T=$(jq -r '.t // 0' "$SS_FILE" 2>/dev/null)
+    if [ "$SS_OLD" != "$SS_JSON" ] || [ $((SS_NOW - ${SS_T:-0})) -ge 60 ] 2>/dev/null; then
+      ( umask 077; mkdir -p "$SS_DIR" 2>/dev/null \
+        && echo "$SS_JSON" | jq -c --argjson t "$SS_NOW" '. + {t: $t}' > "$SS_FILE.$$" 2>/dev/null \
+        && mv -f "$SS_FILE.$$" "$SS_FILE" 2>/dev/null ) || rm -f "$SS_FILE.$$" 2>/dev/null
+    fi
+  fi
+fi
+
 # Cache the real context_window_size for PostToolUse hooks (which can't see
 # this stdin). One write per change; reused by log-tool-event.sh tier math.
 WARN=""
