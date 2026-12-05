@@ -3,10 +3,13 @@
 
 worktree checks every eligible file before `git add -A`; staged checks the actual
 index blobs changed from HEAD. Limits are MiB, positive integers. deliverables
-only warns about tracked output; ignore-deliverables ensures the ignore rule.
+only warns about tracked output; ignore-deliverables ensures the ignore rule (not in a
+repository that tracks the folder on purpose: tracked files and an explicit negation);
+on-purpose exits 0 for such a repository (and warns if a later rule still ignores new files).
 """
 import collections
 import os
+import re
 from pathlib import Path
 import stat
 import subprocess
@@ -23,6 +26,36 @@ def limit(name, default):
     if not 0 < value < 1000000:
         raise ValueError(name + ' must be a positive MiB value')
     return value * 1024 * 1024
+
+
+def tracked_on_purpose(root):
+    """Tracked files plus an explicit negation in the root .gitignore: the repository keeps
+    its deliverables in git on purpose, so neither append the ignore rule nor warn."""
+    try:
+        lines = (root / '.gitignore').read_text(errors='replace').splitlines()
+    except OSError:
+        return False
+    if not any(re.fullmatch(r'!/?megavibe-deliverables(/|/\*|/\*\*|/\*\*/)?\s*', line) for line in lines):
+        return False
+    try:
+        return bool(git(root, 'ls-files', '-z', '--', 'megavibe-deliverables'))
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def warn_override(root):
+    """A repository that keeps its deliverables on purpose but whose .gitignore ignores a new file there anyway (a
+    rule after the negation, as earlier megavibe versions appended): say which line, change nothing."""
+    try:
+        out = subprocess.run(['git', '-C', str(root), 'check-ignore', '-v', '--no-index', 'megavibe-deliverables/new-file.md'],
+                             capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return
+    source = out.stdout.split('\t', 1)[0] if out.returncode == 0 else ''
+    if source and not source.split(':', 2)[-1].startswith('!'):   # the last match is a negation: new files are kept
+        print('WARNING: megavibe-deliverables/ is tracked on purpose, but new files there are still ignored by '
+              f'{source}; remove that line (an earlier megavibe may have appended it) to commit new deliverables.',
+              file=sys.stderr)
 
 
 def warn_tracked_deliverables(root):
@@ -45,9 +78,16 @@ def check(repo, mode):
     file_cap = limit('MEGAVIBE_GIT_MAX_FILE_MB', 50)
     dir_cap = limit('MEGAVIBE_GIT_MAX_DIR_MB', 500)
     root = Path(os.fsdecode(git(repo, 'rev-parse', '--show-toplevel')).strip())
-    if mode in ('ignore-deliverables', 'worktree', 'staged', 'deliverables'):
+    on_purpose = mode in ('ignore-deliverables', 'worktree', 'staged', 'deliverables', 'on-purpose') and tracked_on_purpose(root)
+    if mode == 'on-purpose':
+        if on_purpose:
+            warn_override(root)
+        sys.exit(0 if on_purpose else 1)
+    if on_purpose and mode in ('ignore-deliverables', 'deliverables'):
+        warn_override(root)
+    if mode in ('ignore-deliverables', 'worktree', 'staged', 'deliverables') and not on_purpose:
         warn_tracked_deliverables(root)
-    if mode == 'deliverables':
+    if mode == 'deliverables' or (mode == 'ignore-deliverables' and on_purpose):
         return
     if mode == 'ignore-deliverables':
         ignore = root / '.gitignore'

@@ -160,7 +160,7 @@ done
 # .agent/LOGS/ so the hook's own JSONL writes don't reset the counter.
 MTIME_RESET=0
 if [ -f "$COUNTER_FILE" ]; then
-  NEWEST_AGENT_MD=$(find .agent -name '*.md' -not -path '.agent/LOGS/*' -newer "$COUNTER_FILE" -print -quit 2>/dev/null)
+  NEWEST_AGENT_MD=$(find .agent -name '*.md' -not -path '.agent/LOGS/*' -newer "$COUNTER_FILE" -print -quit 2>/dev/null) || true   # the counter can vanish between the test and find (another session's reset): exit 1 is no error here
   if [ -n "$NEWEST_AGENT_MD" ]; then
     MTIME_RESET=1
     (
