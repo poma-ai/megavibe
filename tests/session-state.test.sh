@@ -31,5 +31,18 @@ check 'MEGAVIBE_SESSION_STATE=0 writes nothing' '[ ! -e "$MEGAVIBE_HOME/sessions
 printf '{"session_id":"../evil","model":{"id":"m"}}' | bash "$REPO/template/statusline.sh" >/dev/null
 check 'a session id that is not a plain id is ignored' '[ ! -e "$MEGAVIBE_HOME/sessions-state" ] && [ ! -e "$MEGAVIBE_HOME/evil.json" ]'
 check 'nothing written outside ~/.megavibe (project untouched)' '[ -z "$(ls -A "$T/proj")" ]'
+# busy/idle marker: UserPromptSubmit and Stop write it beside the state file (only in a megavibe project)
+mkdir -p "$T/proj/.agent"
+B="$MEGAVIBE_HOME/sessions-state/$SID.busy"
+busy() { printf '{"hook_event_name":"%s","session_id":"%s"}' "$1" "$SID" | bash "$REPO/template/.claude/hooks/session-busy.sh"; }
+busy UserPromptSubmit
+check 'a prompt marks the session busy' '[ "$(cut -d" " -f1 "$B")" = busy ] && [ "$(cut -d" " -f2 "$B")" -gt 0 ]'
+busy Stop
+check 'the end of the turn marks it idle' '[ "$(cut -d" " -f1 "$B")" = idle ]'
+busy PreToolUse
+check 'other events change nothing' '[ "$(cut -d" " -f1 "$B")" = idle ]'
+rm -f "$B"; (cd "$T" && printf '{"hook_event_name":"Stop","session_id":"%s"}' "$SID" | bash "$REPO/template/.claude/hooks/session-busy.sh")
+check 'outside a megavibe project nothing is written' '[ ! -e "$B" ]'
+check 'the hook is registered on both events' 'jq -e "[.hooks.UserPromptSubmit[].hooks[].command, .hooks.Stop[].hooks[].command] | map(select(. == \".claude/hooks/session-busy.sh\")) | length == 2" "$REPO/template/.claude/settings.json" >/dev/null'
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]
