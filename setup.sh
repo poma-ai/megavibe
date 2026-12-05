@@ -1083,6 +1083,15 @@ ok "~/.claude/statusline.sh"
 # Add statusLine + attribution config to user-level settings.json
 USER_SETTINGS="$HOME/.claude/settings.json"
 MEGAVIBE_SETTINGS='{"statusLine":{"type":"command","command":"~/.claude/statusline.sh","padding":2},"attribution":{"commit":"Co-authored-by: megavibe <megavibe@poma-ai.com>","pr":""}}'
+# statusLine merges recursively as before. Attribution is set per key only where the user has no
+# value (an empty string counts as theirs), and is left alone when it is not an object.
+# MV_SETTINGS_MERGE_BEGIN
+MEGAVIBE_MERGE='(. * ($mv | del(.attribution)))
+  | if (.attribution == null) then .attribution = $mv.attribution
+    elif (.attribution | type) == "object" then
+      .attribution |= ($mv.attribution + with_entries(select(.value != null or (.key != "commit" and .key != "pr"))))
+    else . end'
+# MV_SETTINGS_MERGE_END
 
 if [ -f "$USER_SETTINGS" ]; then
   if command -v jq &>/dev/null; then
@@ -1090,11 +1099,11 @@ if [ -f "$USER_SETTINGS" ]; then
     # attribution, permissions) that recursive merge could surprise.
     cp "$USER_SETTINGS" "${USER_SETTINGS}.megavibe-backup"
     # Merge megavibe defaults (statusLine + attribution) into existing settings
-    # jq * does recursive merge — user overrides are preserved if set after setup
+    # statusLine: jq * recursive merge; attribution: only keys the user has not set
     # The temp file is private (settings.json may hold secrets in its env block), and the result is
     # copied OVER the file rather than moved: mv would replace a symlinked settings.json with a regular
     # file and give it the temp file's mode instead of keeping the user's.
-    (umask 077; jq --argjson mv "$MEGAVIBE_SETTINGS" '. * $mv' "$USER_SETTINGS" > "${USER_SETTINGS}.tmp")
+    (umask 077; jq --argjson mv "$MEGAVIBE_SETTINGS" "$MEGAVIBE_MERGE" "$USER_SETTINGS" > "${USER_SETTINGS}.tmp")
     cp "${USER_SETTINGS}.tmp" "$USER_SETTINGS"
     rm -f "${USER_SETTINGS}.tmp"
     ok "settings.json updated (statusLine + attribution; backup at ${USER_SETTINGS}.megavibe-backup)"
