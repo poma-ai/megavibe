@@ -27,12 +27,13 @@ set -u
 #
 # Strategy:
 # - Read the tool-call counter to assess staleness
-# - Stamp .compact-ts.$SID and .needs-rehydration.$SID so post-compact
-#   log-tool-event.sh honors the grace period even on manual /compact
-#   (SessionStart:compact is documented for both, but has not always fired
-#   for a manual /compact, so on-compact.sh
-#   cannot be relied on to stamp these files — PreCompact is the only
-#   hook that reliably fires for both manual and automatic compactions)
+# - Stamp .compact-ts.$SID so log-tool-event.sh's grace period starts before
+#   the compaction (on-compact.sh stamps it again). The rehydration flag is NOT set here:
+#   PreCompact also fires for a compaction that then fails or is cancelled, and
+#   a flag set here raised the reminder and the Stop block in a session that was
+#   never compacted. Only on-compact.sh (SessionStart:compact, which runs for
+#   both auto and manual /compact) sets it. A compaction whose post-compact hook
+#   does not run therefore gets no reminder: failing quiet is the chosen side
 # - Drop this session's read-delta cache, whose rows would otherwise claim
 #   that file content survived the compaction that is about to drop it
 #   (see the SID note at that block: the two hooks must agree on the name)
@@ -81,19 +82,18 @@ IS_SUBAGENT=0; [ -n "$_PC_AGENT" ] && IS_SUBAGENT=1
 # --- Stamp the grace-period cooldown and rehydration flag ---
 # log-tool-event.sh reads .compact-ts.$SID to suppress both the 8-call
 # stale-context nudge and the rehydrate-pending nag for TOKEN_COOLDOWN_SECS
-# (default 300s). on-compact.sh ALSO stamps this on auto-compaction, but
-# stamping here guarantees manual /compact also gets the grace window.
+# (default 300s). on-compact.sh stamps it again after both auto and manual
+# /compact; stamping here as well starts the window before the compaction.
 [ "$IS_SUBAGENT" -eq 0 ] && { date +%s > "${LOGDIR}/.compact-ts.${SID}" 2>/dev/null || true; }
-# Mark that rehydration is needed. on-compact.sh normally sets this too, but
-# it may not run for a manual /compact, so this is the floor.
-# The nag count (log-tool-event.sh) restarts with each compaction.
-# The rehydration reminder is re-armed here too,
-# because on-compact.sh (which also does it) may not run for a manual /compact.
-# Not when a non-empty WORKING_CONTEXT (full-id or legacy 12-char directory) is
+# No rehydration flag here (see the header), and no nag-count or Stop-block
+# reset either: on-compact.sh re-arms those with the flag, so a failed attempt
+# cannot re-arm a block already spent on an earlier compaction. The freshness
+# judgment below only feeds the report.
+# Fresh = a non-empty WORKING_CONTEXT (full-id or legacy 12-char directory)
 # newer than every durable input of /rehydrate (events, snapshot.md, DECISIONS.md,
-# TASKS.md; FULL_CONTEXT.md without an event log): a rehydration would rebuild it from the same state. on-compact.sh
-# applies the same rule (keep wc_state identical in both), but it may not run
-# for a manual /compact, and then nothing would take the flag back down.
+# TASKS.md; FULL_CONTEXT.md without an event log): a rehydration would rebuild
+# it from the same state. on-compact.sh applies the same rule (keep wc_state
+# identical in both).
 wc_state() { # wc_state FILE: sets WC_STATE fresh|stale|missing, WC_NEWER, WC_REG
   WC_STATE=missing; WC_NEWER=0; WC_REG=0
   { [ -f "$1" ] && [ -s "$1" ]; } || return 0
@@ -118,12 +118,9 @@ wc_state "$_wc"
 _PC_WCSTATE="$WC_STATE"
 [ "$WC_STATE" = fresh ] && _PC_FRESH=1
 if [ "$IS_SUBAGENT" -eq 0 ]; then
-  if [ "$_PC_FRESH" -eq 1 ]; then rm -f "${LOGDIR}/.needs-rehydration.${SID}" 2>/dev/null || true
-  else echo 0 > "${LOGDIR}/.needs-rehydration.${SID}" 2>/dev/null || true; fi
-  rm -f "${LOGDIR}/.rehydrate-nudge.${SID}" "${LOGDIR}/.rehydrate-blocked.${SID}" "${LOGDIR}/.rehydrate-nagcount.${SID}" \
-        "${LOGDIR}/.closeout-done.${SID}" "${LOGDIR}/.closeout-blocked.${SID}" "${LOGDIR}/.closeout-count.${SID}" 2>/dev/null || true
-  # The close-out flags go too: a manual /compact gets no SessionStart:compact, so this is the only place that
-  # re-arms compaction-autopilot's close-out nudge for the next cycle (ship review 2026-10-19, P2).
+  rm -f "${LOGDIR}/.closeout-done.${SID}" "${LOGDIR}/.closeout-blocked.${SID}" "${LOGDIR}/.closeout-count.${SID}" 2>/dev/null || true
+  # The close-out flags are reset here as well as in on-compact.sh (which runs after both auto and manual
+  # /compact), so compaction-autopilot's close-out nudge is re-armed for the next cycle.
 fi
 
 # --- Invalidate the read-delta re-Read cache ---
@@ -132,8 +129,8 @@ fi
 # that makes that false: the earlier Read leaves the context window while the
 # cache row survives, so the next Read of that file would hand back a stub
 # pointing at content nobody has. Dropping this session's rows costs one full
-# re-read and nothing else. PreCompact is the only hook that fires for both
-# manual and automatic compaction, which is why it lives here.
+# re-read and nothing else. It lives here because PreCompact runs before the
+# compaction, ahead of any tool call that could read a stale stub.
 #
 # read-delta.sh sanitises the id before it reaches a filename; $SID above is
 # NOT sanitised, because other per-session files written here are read back
