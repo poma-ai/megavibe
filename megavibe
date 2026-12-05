@@ -10,7 +10,7 @@ set -euo pipefail
 # 1. Checks setup (installs if missing)
 # 2. Inits/updates current directory (hooks synced, .agent/ preserved)
 # 3. Shows open task hint if applicable
-# 4. Launches claude --dangerously-skip-permissions
+# 4. Launches Claude with bypass permissions by default
 #
 # Session management is handled entirely via slash commands inside Claude:
 #   /catchup  — review project state + open tasks from previous work
@@ -1021,7 +1021,8 @@ if [ "${1:-}" = "worktree" ]; then
 
     remove)
       NAME="${2:-}"; [ -n "$NAME" ] || { echo "usage: megavibe worktree remove <name>"; exit 2; }
-      WT="$(dirname "$MAIN")/${REPO}-${NAME}"
+      WT_BASE=$(python3 "$MEGAVIBE_HOME/scripts/project-storage.py" worktree-root "$MAIN") || exit 1
+      WT="$WT_BASE/${REPO}-${NAME}"
       # From a linked checkout, --show-toplevel returns that checkout. Recognize
       # its own name relative to the primary checkout before reporting it missing.
       if [ ! -d "$WT" ] && IFS= read -r -d '' _primary < <(git worktree list --porcelain -z); then
@@ -1076,15 +1077,19 @@ if [ "${1:-}" = "worktree" ]; then
     *)
       NAME="$1"; BRANCH="${2:-wt/$NAME}"
       case "$NAME" in */*|.*|"") echo "Pick a simple name, e.g. 'review' or 'hotfix'."; exit 2 ;; esac
-      WT="$(dirname "$MAIN")/${REPO}-${NAME}"
+      WT_BASE=$(python3 "$MEGAVIBE_HOME/scripts/project-storage.py" worktree-root "$MAIN") || exit 1
+      WT="$WT_BASE/${REPO}-${NAME}"
       [ -e "$WT" ] && { echo "$WT already exists."; exit 1; }
       [ -d "$MAIN/.agent" ] || { echo "No .agent/ in $MAIN — run 'megavibe' there once first."; exit 1; }
 
+      bash "$MEGAVIBE_HOME/scripts/disk-watch.sh" admit "$WT" || exit 1
       if git show-ref --verify --quiet "refs/heads/$BRANCH"; then
         git worktree add "$WT" "$BRANCH" || exit 1
       else
         git worktree add -b "$BRANCH" "$WT" || exit 1
       fi
+
+      python3 "$MEGAVIBE_HOME/scripts/project-storage.py" register "$WT" || exit 1
 
       # Shared context, isolated code. Link to the RESOLVED directories: run
       # from an existing worktree these are already symlinks, and a link to a
@@ -1264,6 +1269,11 @@ fi
 # invalid JSON already in the file stops the write instead of being replaced.
 rv_write() {
   local file="$1" value="$2" key="${3:-MEGAVIBE_REVIEWERS}" dir tmp _mode hops=0 link
+  if [ -f "$MEGAVIBE_HOME/scripts/project-files.py" ] && command -v python3 >/dev/null 2>&1; then
+    python3 "$MEGAVIBE_HOME/scripts/project-files.py" set-env "$file" --key "$key" --value "$value"
+    return $?
+  fi
+  # Older installations without the helper retain their existing writer.
   # Resolve a SYMLINKED settings.json to the file it points at, and rename
   # onto that. Without this the atomic mv below replaces the link with a
   # regular file: a settings.json symlinked into a dotfiles repo silently
@@ -1687,7 +1697,7 @@ if [ "${1:-}" = "usage" ]; then
   case "${1:-}" in
     probe) shift; [ -f "$_s" ] || { echo "megavibe usage: usage-probe.sh not installed; run bash ~/.megavibe/setup.sh" >&2; exit 1; }; exec bash "$_s" "$@" ;;
     forecast) [ -f "$_r" ] || { echo "megavibe usage: usage-route.sh not installed" >&2; exit 1; }
-      for _p in claude codex; do MEGAVIBE_ROUTER_PROVIDER=$_p bash "$_r" forecast --peek; done; exit 0 ;;
+      for _p in claude codex; do MEGAVIBE_ROUTER_PROVIDER=$_p bash "$_r" forecast --peek --credit-display; done; exit 0 ;;
     sprint) [ -f "$_r" ] || { echo "megavibe usage: usage-route.sh not installed" >&2; exit 1; }
       # --peek and a shape check: an older installed router has no sprint mode and would run its default, state-writing one
       _out=""
@@ -1982,13 +1992,13 @@ if [ -n "$REPO_DIR" ]; then
   # before claude starts — a broken update turning into a broken launch.
   if [ -d "$REPO_DIR/scripts" ] && mkdir -p "$MEGAVIBE_HOME/scripts" 2>/dev/null; then
     for _s in "$REPO_DIR/scripts/"*.py "$REPO_DIR/scripts/gemini-review.sh" \
-              "$REPO_DIR/scripts/codex-review.sh" "$REPO_DIR/scripts/reviewers.sh" \
+              "$REPO_DIR/scripts/codex-review.sh" "$REPO_DIR/scripts/worker-env.sh" "$REPO_DIR/scripts/reviewers.sh" \
               "$REPO_DIR/scripts/disk-watch.sh" "$REPO_DIR/scripts/usage-route.sh" \
               "$REPO_DIR/scripts/second-opinion.sh" "$REPO_DIR/scripts/deliverables-index.sh" \
               "$REPO_DIR/scripts/tick.sh" "$REPO_DIR/scripts/claude-auth-check.sh" \
               "$REPO_DIR/scripts/trash.sh" "$REPO_DIR/scripts/trash-empty.sh" \
               "$REPO_DIR/scripts/amass.sh" "$REPO_DIR/scripts/claude-review.sh" "$REPO_DIR/scripts/worktrees-audit.sh" \
-              "$REPO_DIR/scripts/amass-gate.sh" "$REPO_DIR/scripts/codex-progress.sh" "$REPO_DIR/scripts/megavibe-node.sh" "$REPO_DIR/scripts/usage-probe.sh" "$REPO_DIR/scripts/scratch-root.sh" "$REPO_DIR/scripts/scratch-own.sh" "$REPO_DIR/scripts/review-copy.sh" "$REPO_DIR/scripts/sessions.sh" "$REPO_DIR/scripts/restart.sh" "$REPO_DIR/scripts/restart-all.sh" "$REPO_DIR/scripts/repo-id.sh" "$REPO_DIR/scripts/memory-config.sh" "$REPO_DIR/scripts/guard-run.sh"; do
+              "$REPO_DIR/scripts/amass-gate.sh" "$REPO_DIR/scripts/codex-progress.sh" "$REPO_DIR/scripts/megavibe-node.sh" "$REPO_DIR/scripts/usage-probe.sh" "$REPO_DIR/scripts/quota-resets.sh" "$REPO_DIR/scripts/scratch-root.sh" "$REPO_DIR/scripts/scratch-own.sh" "$REPO_DIR/scripts/review-copy.sh" "$REPO_DIR/scripts/sessions.sh" "$REPO_DIR/scripts/restart.sh" "$REPO_DIR/scripts/restart-all.sh" "$REPO_DIR/scripts/repo-id.sh" "$REPO_DIR/scripts/memory-config.sh" "$REPO_DIR/scripts/guard-run.sh"; do
       [ -f "$_s" ] || continue
       if ! diff -q "$_s" "$MEGAVIBE_HOME/scripts/$(basename "$_s")" &>/dev/null 2>&1; then
         atomic_install "$_s" "$MEGAVIBE_HOME/scripts/$(basename "$_s")" 755 \
@@ -2056,10 +2066,8 @@ if [ -n "$SOURCE_TEMPLATE" ] && [ -f "$SOURCE_TEMPLATE/CLAUDE.md" ]; then
 fi
 
 # The personal assistant's folder ($MEGAVIBE_HOME/personal) is a project too,
-# but nothing launches `megavibe` in it, so its hooks stayed at whatever an
-# earlier init.sh run wrote: found four months stale, without rm-to-trash, on a
-# session that runs with --dangerously-skip-permissions. Sync it here after
-# the templates and init.sh are synced.
+# and defaults to --dangerously-skip-permissions. Keep its guard hooks
+# current by syncing after the templates and init.sh are synced.
 #
 # "Due" is a comparison, not a flag: a checksum of the installed init.sh and
 # template tree against the one recorded by the last successful sync. The sum
@@ -2121,7 +2129,7 @@ if [ -d "$MEGAVIBE_HOME/personal/.agent" ] && [ -f "$MEGAVIBE_HOME/personal/.cla
           --slurpfile p "$MEGAVIBE_HOME/personal/.claude/settings.json" '
         def expand($e): if startswith(".claude/hooks/") then
           (if $e == "PreToolUse" and test("^\\.claude/hooks/(block-dangerous-bash|block-public-push|rm-to-trash|enforce-pr-format|block-stray-working-context|block-permission-hooks)\\.sh$")
-           then $runner else "" end) + "\"" + $root + . + "\""
+           then $runner else "" end) + (($root + .) | @sh)
           else . end;
         def regs(x; $template): [x.hooks // {} | to_entries[] | .key as $e | .value[]? | (.matcher // "" | tostring) as $m
                          | .hooks[]? | (.command // "" | if $template then expand($e) else . end) as $c
@@ -2681,8 +2689,8 @@ fi
 
 # Never in the home directory. Its .claude/ is the user scope: init.sh would put
 # every project hook there, where it fires in all projects (twice where a project
-# has its own), and a session here would run with bypassed permissions but none
-# of the guard hooks. init.sh refuses too; this stops the launch before the lock
+# has its own), and a session here would lack guard hooks in any permission
+# mode. init.sh refuses too; this stops the launch before the lock
 # creates ~/.agent. -ef compares the inode (symlinks, case variants on APFS).
 if [ -n "${HOME:-}" ] && [ . -ef "$HOME" ]; then
   echo -e "  ${YELLOW}megavibe does not run in your home directory${RESET} (its .claude/ is your user-level config)."
@@ -2980,7 +2988,7 @@ restart_after_exit() {
     fi
     bash "$MEGAVIBE_HOME/scripts/restart.sh" complete "$restart_sid" "$CLAUDE_PID" "$generation" || return 1
     export MEGAVIBE_RESTART_PICKUP="$generation"
-    RESTART_ARGS=(--resume "$restart_sid")
+    RESTART_ARGS=(--resume "$restart_sid" ${COMPACT_CARRY_ARGS[@]+"${COMPACT_CARRY_ARGS[@]}"})
     echo ""
     echo -e "  ${BOLD}Updating megavibe...${RESET}"
     do_update 2>&1 || echo -e "  ${YELLOW}Update failed — restarting with current version.${RESET}"
@@ -3028,6 +3036,138 @@ restart_after_exit() {
 
 # ─── Resume path: minimal, never mutates directory ───────────────────
 
+# ─── Auto-compact window ─────────────────────────────────────────────
+#
+# Claude Code's own default window ("auto") compacts current 1M-context models
+# near 400K tokens. Megavibe sessions use the model's full window instead: the
+# launcher exports CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000 for this session only
+# (Claude Code caps it at the model's window, so a 200K model keeps 200K). The
+# variable beats --autocompact and every settings source, so it is exported
+# only when no window under 1M is set anywhere: the variable, a settings "env"
+# block, --autocompact, --settings, or autoCompactWindow in any settings file,
+# at the top level or for any model. "auto" (what Claude Code's own prompt
+# saves per model) is no window of the user's and is overridden. A window the
+# user set is never overridden, even one that may belong to another model: it
+# is named in a visible notice with the line to remove. MEGAVIBE_FULL_WINDOW=0
+# leaves Claude Code's own window, without the notice. Megavibe never writes
+# this setting into a settings file. The hooks and the status line read the
+# window in force through compact-window.sh.
+compact_window_setup() {
+  local helper="" c kind file m raw tok label fix first="" n=0 autos="" flag="" a prev="" unusable=""
+  local sarg="" have_sarg="" srcs="" have_srcs="" eb="" ev="" k
+  local tilde='~'
+  COMPACT_LINE=""
+  COMPACT_CARRY_ARGS=()
+  # Our own export from an earlier launch (a nested megavibe): decide afresh.
+  if [ -n "${MEGAVIBE_COMPACT_EXPORTED:-}" ] && [ "${MEGAVIBE_COMPACT_EXPORTED}" = "${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}" ]; then
+    unset CLAUDE_CODE_AUTO_COMPACT_WINDOW
+  fi
+  unset MEGAVIBE_COMPACT_EXPORTED MEGAVIBE_AUTOCOMPACT_FLAG MEGAVIBE_SETTINGS_ARG MEGAVIBE_SETTING_SOURCES
+  for a in "$@"; do
+    case "$prev" in
+      --autocompact) flag=$a ;;
+      --settings) sarg=$a; have_sarg=1 ;;
+      --setting-sources) srcs=$a; have_srcs=1 ;;
+    esac
+    case "$a" in
+      --autocompact=*) flag=${a#--autocompact=} ;;
+      --settings=*) sarg=${a#--settings=}; have_sarg=1 ;;
+      --setting-sources=*) srcs=${a#--setting-sources=}; have_srcs=1 ;;
+    esac
+    prev=$a
+  done
+  # The hooks cannot see claude's arguments. A --settings file is made absolute
+  # (with several, Claude Code uses the last). A restart starts a new launcher
+  # with --resume only, so these three are carried into it (COMPACT_CARRY_ARGS):
+  # dropping them would turn a window the user chose into the full window.
+  if [ -n "$flag" ]; then
+    export MEGAVIBE_AUTOCOMPACT_FLAG="$flag"
+    COMPACT_CARRY_ARGS+=(--autocompact "$flag")
+  fi
+  if [ -n "$have_sarg" ]; then
+    [[ "$sarg" =~ ^[[:space:]]*\{ ]] || [[ "$sarg" = /* ]] || sarg="$PWD/$sarg"
+    export MEGAVIBE_SETTINGS_ARG="$sarg"
+    COMPACT_CARRY_ARGS+=(--settings "$sarg")
+  fi
+  if [ -n "$have_srcs" ]; then
+    export MEGAVIBE_SETTING_SOURCES="$srcs"
+    COMPACT_CARRY_ARGS+=(--setting-sources "$srcs")
+  fi
+  for c in "$MEGAVIBE_HOME/template/.claude/hooks/compact-window.sh" "$SCRIPT_DIR/template/.claude/hooks/compact-window.sh"; do
+    [ -f "$c" ] && { helper=$c; break; }
+  done
+  if [ "${MEGAVIBE_FULL_WINDOW:-1}" = 0 ]; then
+    COMPACT_LINE="${DIM}Auto-compact: Claude Code's own window or yours (MEGAVIBE_FULL_WINDOW=0).${RESET}"
+    return 0
+  fi
+  if [ -n "$flag" ]; then
+    COMPACT_LINE="${DIM}Auto-compact: --autocompact $flag for this launch.${RESET}"
+    return 0
+  fi
+  if [ -z "$helper" ] || ! command -v jq >/dev/null 2>&1; then
+    COMPACT_LINE="${YELLOW}⚠ Auto-compact: megavibe cannot check for a window you set (it needs jq), so it sets none; Claude Code's own default compacts current 1M-context models near 400K tokens instead of near 1M.${RESET}"
+    return 0
+  fi
+  while IFS=$'\t' read -r kind file m raw tok; do
+    [ "$file" = - ] && file=""
+    [ "$m" = - ] && m=""
+    [ -n "$HOME" ] && file=${file/#"$HOME"/$tilde}
+    # Settings text can come from a cloned repository: printable characters
+    # only, since the line goes through echo -e.
+    raw=$(printf '%s' "$raw" | LC_ALL=C tr -cd 'A-Za-z0-9._ -' | cut -c1-40)
+    m=$(printf '%s' "$m" | LC_ALL=C tr -cd 'A-Za-z0-9._[]-' | cut -c1-60)
+    file=$(printf '%s' "$file" | LC_ALL=C tr -d '\\\000-\037\177')
+    # A variable Claude Code ignores (empty, "auto", not a size) is no choice.
+    if [ "$kind" = env ] && ! [[ "$tok" =~ ^[0-9]+$ ]]; then unusable=$raw; continue; fi
+    case "$kind" in
+      env) label="CLAUDE_CODE_AUTO_COMPACT_WINDOW=$raw in the environment"; fix="unset it where your shell sets it" ;;
+      envblock) label="CLAUDE_CODE_AUTO_COMPACT_WINDOW=$raw in the \"env\" block of $file"; fix="remove it from that block" ;;
+      model) label="autoCompactWindow=$raw for $m under \"modelSettings\" in $file"; fix="remove that entry" ;;
+      top) label="autoCompactWindow=$raw in $file"; fix="remove that key" ;;
+      *) continue ;;
+    esac
+    case "$raw" in 283000|533000) label="$label (a value older megavibe versions used)" ;; esac
+    case "$tok" in
+      auto) if [ "$kind" = model ] || [ "$kind" = top ]; then
+              case ", $autos, " in *", $file, "*) ;; *) autos="${autos:+$autos, }$file" ;; esac
+            fi ;;
+      ''|invalid|*[!0-9]*) ;;
+      *) [ "$tok" -lt 100000 ] && tok=100000
+         c="$tok"$'\t'"$label"$'\t'"$fix"$'\t'"$kind"$'\t'"$m"
+         # A settings "env" block replaces the shell's value, and either one
+         # beats every autoCompactWindow: the first of them decides alone.
+         case "$kind" in
+           envblock) [ -z "$eb" ] && eb=$c ;;
+           env) ev=$c ;;
+           *) if [ "$tok" -lt 1000000 ]; then
+                n=$((n + 1))
+                [ -z "$first" ] && first=$c
+              fi ;;
+         esac ;;
+    esac
+  done < <(bash "$helper" sources 2>/dev/null)
+  c=${eb:-$ev}
+  if [ -n "$c" ]; then
+    if [ "${c%%$'\t'*}" -lt 1000000 ]; then first=$c; n=1
+    else c=${c#*$'\t'}; COMPACT_LINE="${DIM}Auto-compact: ${c%%$'\t'*}.${RESET}"; return 0
+    fi
+  fi
+  if [ -n "$first" ]; then
+    IFS=$'\t' read -r tok label fix k m <<< "$first"
+    if [ "$k" = model ]; then
+      # Megavibe does not know which model the session will run, so an entry
+      # for any model counts: it may not apply here, and still blocks the default.
+      COMPACT_LINE="${YELLOW}⚠ Auto-compact: ${label} compacts ${m} sessions at about $(( (tok - 33000) / 1000 ))K tokens. It may not apply to this session's model, but megavibe never overrides a window you set, so it sets no full window while that entry is there (Claude Code's own default compacts current 1M-context models near 400K). For the full window, ${fix}; to keep it without this notice, set MEGAVIBE_FULL_WINDOW=0.${RESET}"
+    else
+      COMPACT_LINE="${YELLOW}⚠ Auto-compact: ${label} makes sessions compact at about $(( (tok - 33000) / 1000 ))K tokens instead of near the model's limit (about 967K on a 1M-context model). For the full window, ${fix}; to keep it without this notice, set MEGAVIBE_FULL_WINDOW=0.${RESET}"
+    fi
+    [ "$n" -gt 1 ] && COMPACT_LINE="${COMPACT_LINE} ${YELLOW}($n windows under 1M are set; this is the first by Claude Code's settings precedence.)${RESET}"
+    return 0
+  fi
+  export CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000 MEGAVIBE_COMPACT_EXPORTED=1000000
+  COMPACT_LINE="${BOLD}Auto-compact:${RESET} the model's full window; megavibe sets CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000 for this session (Claude Code's own default compacts current 1M-context models near 400K${autos:+; this overrides the \"auto\" saved in $autos}${unusable:+; it replaces the unusable value \"$unusable\" that Claude Code would ignore}). MEGAVIBE_FULL_WINDOW=0 opts out."
+}
+
 if $IS_RESUME; then
   # Extract session ID (follows --resume flag)
   RESUME_SID=""
@@ -3061,6 +3201,9 @@ if $IS_RESUME; then
   # Skip init.sh (LESSONS.md: never overwrite hooks mid-session)
   # Go straight to claude
   trap release_lock EXIT HUP INT TERM
+  # A resumed session gets the same window decision as a fresh one.
+  compact_window_setup "$@"
+  [ -n "$COMPACT_LINE" ] && echo -e "  $COMPACT_LINE"
   CLAUDE_EXTRA_ARGS=("$@")
   while true; do
     CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX="$(rc_name_prefix)" launch_claude --dangerously-skip-permissions --remote-control ${STYLE_ARGS[@]+"${STYLE_ARGS[@]}"} "${CLAUDE_EXTRA_ARGS[@]}" &
@@ -3072,6 +3215,21 @@ if $IS_RESUME; then
   done
   exit 0
 fi
+
+# Only normal project launches use the environment preference. PA/node folders
+# keep bypass; the dedicated resume path above is unchanged.
+PERMISSION_MODE=bypassPermissions
+if ! [ . -ef "$MEGAVIBE_HOME/personal" ] && ! [ . -ef "$MEGAVIBE_HOME/node" ]; then
+  PERMISSION_MODE="${MEGAVIBE_PERMISSION_MODE-bypassPermissions}"
+fi
+case "$PERMISSION_MODE" in
+  bypassPermissions) PERMISSION_ARGS=(--dangerously-skip-permissions) ;;
+  acceptEdits|auto|manual|dontAsk|plan)
+    PERMISSION_ARGS=(--permission-mode "$PERMISSION_MODE") ;;
+  *)
+    echo "megavibe: invalid MEGAVIBE_PERMISSION_MODE; expected bypassPermissions, acceptEdits, auto, manual, dontAsk or plan" >&2
+    exit 1 ;;
+esac
 
 # ─── Fresh start: check for existing lock ────────────────────────────
 
@@ -3129,18 +3287,21 @@ if [ -d "$LOCK_DIR" ]; then
         BRANCH_NAME=$(echo "$BRANCH_NAME" | tr ' ' '-' | tr -cd 'a-zA-Z0-9_./-')
       fi
       PROJECT_NAME=$(basename "$PWD")
-      WORKTREE_DIR="$MEGAVIBE_HOME/worktrees/${PROJECT_NAME}-${BRANCH_NAME}"
+      STORAGE=$(python3 "$MEGAVIBE_HOME/scripts/project-storage.py" root "$PWD") || exit 1
+      WORKTREE_DIR="$STORAGE/worktrees/${PROJECT_NAME}-${BRANCH_NAME}"
 
       # Create or reuse worktree
       if [ -d "$WORKTREE_DIR" ]; then
         echo -e "  ${YELLOW}Worktree exists:${RESET} $WORKTREE_DIR"
         echo "  Reusing it."
       else
+        bash "$MEGAVIBE_HOME/scripts/disk-watch.sh" admit "$WORKTREE_DIR" || exit 1
         if git show-ref --verify --quiet "refs/heads/$BRANCH_NAME" 2>/dev/null; then
           git worktree add "$WORKTREE_DIR" "$BRANCH_NAME"
         else
           git worktree add -b "$BRANCH_NAME" "$WORKTREE_DIR"
         fi
+        python3 "$MEGAVIBE_HOME/scripts/project-storage.py" register "$WORKTREE_DIR" || exit 1
         echo -e "  ${GREEN}Worktree created:${RESET} $WORKTREE_DIR"
       fi
 
@@ -3221,71 +3382,16 @@ if [ -d "$MEGAWORK_POLICY" ]; then
   unset _tf _n
 fi
 
-# ─── Auto-compact threshold ──────────────────────────────────────────
-#
-# Cap effective context window so built-in auto-compact fires earlier,
-# before answer quality degrades at ~800K tokens. Silent: claude handles
-# compaction itself; .agent/ files + on-compact hook carry state forward.
-#
-# Formula: threshold = WINDOW - 33K (20K summary output + 13K buffer).
-# We no longer impose a megavibe default — if nothing is explicitly
-# configured, the env var stays unset and claude uses its own native
-# threshold (typically ~80% of model context). The context-watcher
-# daemon now keeps .agent/ fresh out-of-band, so a hardcoded cap is
-# unnecessary and capping a 1M-context model at 500K wasted headroom.
-#
-# Precedence (matches claude binary): env var > project settings.json
-# > user settings.json > claude built-in. We only export the env var
-# when the user has set something explicitly anywhere; otherwise
-# claude is left alone.
-COMPACT_WINDOW=""
-COMPACT_SOURCE=""
-HAS_JQ=0
-command -v jq >/dev/null 2>&1 && HAS_JQ=1
-
-# Stricter jq filter: must be a number > 33000 (anything smaller would
-# yield a non-positive threshold). Rejects strings, nulls, tiny ints.
-JQ_FILTER='.autoCompactWindow | select(type=="number" and . > 33000)'
-
-if [ -n "${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}" ]; then
-  COMPACT_WINDOW="$CLAUDE_CODE_AUTO_COMPACT_WINDOW"
-  COMPACT_SOURCE="env (pre-set)"
-elif [ -f ".claude/settings.json" ] && [ "$HAS_JQ" = "1" ]; then
-  PROJ_VAL=$(jq -er "$JQ_FILTER" .claude/settings.json 2>/dev/null || true)
-  if [ -n "$PROJ_VAL" ]; then
-    export CLAUDE_CODE_AUTO_COMPACT_WINDOW="$PROJ_VAL"
-    COMPACT_WINDOW="$PROJ_VAL"
-    COMPACT_SOURCE="project settings.json"
-  fi
-fi
-if [ -z "$COMPACT_WINDOW" ] && [ -f "$HOME/.claude/settings.json" ] && [ "$HAS_JQ" = "1" ]; then
-  USER_VAL=$(jq -er "$JQ_FILTER" "$HOME/.claude/settings.json" 2>/dev/null || true)
-  if [ -n "$USER_VAL" ]; then
-    export CLAUDE_CODE_AUTO_COMPACT_WINDOW="$USER_VAL"
-    COMPACT_WINDOW="$USER_VAL"
-    COMPACT_SOURCE="user settings.json"
-  fi
-fi
-# jq missing but a settings file exists: don't override claude's own
-# parsing of autoCompactWindow with any megavibe default. Mark unknown.
-if [ -z "$COMPACT_WINDOW" ] && [ "$HAS_JQ" = "0" ] \
-   && { [ -f ".claude/settings.json" ] || [ -f "$HOME/.claude/settings.json" ]; }; then
-  COMPACT_SOURCE="unknown (jq needed)"
-elif [ -z "$COMPACT_WINDOW" ]; then
-  # Nothing explicitly configured. Don't export anything — let claude use
-  # its own native default (~80% of model context, no megavibe-imposed cap).
-  # Used to default to 533000 here; removed because (a) the context-watcher
-  # keeps .agent/ files fresh out-of-band, so the safety reason for the
-  # hard cap is weaker, and (b) capping a 1M-context model at 500K leaves
-  # 500K of useful headroom unused. Set autoCompactWindow in settings.json
-  # if you want a project- or user-level cap.
-  COMPACT_SOURCE="claude built-in (no megavibe cap)"
-fi
+compact_window_setup "$@"
 
 # ─── Startup tips ────────────────────────────────────────────────────
 
 echo ""
-echo -e "  ${BOLD}Permissions auto-approved.${RESET} Press ${BOLD}Shift+Tab${RESET} to toggle manual approval."
+case "$PERMISSION_MODE" in
+  bypassPermissions)
+    echo -e "  ${BOLD}Permissions auto-approved.${RESET} Press ${BOLD}Shift+Tab${RESET} to toggle manual approval." ;;
+  *) echo -e "  ${BOLD}Permission mode: $PERMISSION_MODE.${RESET}" ;;
+esac
 # Probe poma-memory in the current Python env. Distinguishes "binary exists
 # but not importable" (common pyenv-per-project gotcha) from "not installed".
 # Keeps the startup echo honest — don't promise what isn't there.
@@ -3297,31 +3403,7 @@ if command -v poma-memory >/dev/null 2>&1; then
     POMA_STATE="broken"
   fi
 fi
-case "$POMA_STATE" in
-  ok)      POMA_TAIL=" — tighter beats 800K autopilot; poma-memory carries the detail." ;;
-  broken|missing) POMA_TAIL="" ;;
-esac
-
-if [ -z "$COMPACT_WINDOW" ]; then
-  # Two ways to land here: "claude built-in" (intended path) or
-  # "unknown (jq needed)" (couldn't read settings.json).
-  if [[ "$COMPACT_SOURCE" == *"jq"* ]]; then
-    echo -e "  ${BOLD}Auto-compact:${RESET} ${COMPACT_SOURCE} — install jq for visibility${POMA_TAIL}"
-  else
-    echo -e "  ${BOLD}Auto-compact:${RESET} ${COMPACT_SOURCE} — context-watcher carries .agent/ between turns${POMA_TAIL}"
-  fi
-elif [[ "$COMPACT_WINDOW" =~ ^[0-9]+$ ]]; then
-  LARGE_THRESHOLD_K=$(( (COMPACT_WINDOW - 33000) / 1000 ))
-  CLAMPED=$(( COMPACT_WINDOW < 200000 ? COMPACT_WINDOW : 200000 ))
-  SMALL_THRESHOLD_K=$(( (CLAMPED - 33000) / 1000 ))
-  if [ "$LARGE_THRESHOLD_K" = "$SMALL_THRESHOLD_K" ]; then
-    echo -e "  ${BOLD}Auto-compact:${RESET} ~${LARGE_THRESHOLD_K}K threshold (${COMPACT_SOURCE})${POMA_TAIL}"
-  else
-    echo -e "  ${BOLD}Auto-compact:${RESET} ~${LARGE_THRESHOLD_K}K / ~${SMALL_THRESHOLD_K}K threshold (1M / 200K-native, ${COMPACT_SOURCE})${POMA_TAIL}"
-  fi
-else
-  echo -e "  ${BOLD}Auto-compact:${RESET} window=${COMPACT_WINDOW} (${COMPACT_SOURCE})."
-fi
+[ -n "$COMPACT_LINE" ] && echo -e "  $COMPACT_LINE"
 case "$POMA_STATE" in
   broken)
     echo -e "  ${YELLOW}⚠ poma-memory found but not importable in this Python env — likely pyenv mismatch.${RESET}"
@@ -3331,7 +3413,6 @@ case "$POMA_STATE" in
     echo -e "  ${DIM}poma-memory not installed — cross-session search disabled. Install: pip install \"poma-memory[semantic,mcp]\"${RESET}"
     ;;
 esac
-echo -e "  ${DIM}Override: \$CLAUDE_CODE_AUTO_COMPACT_WINDOW env or autoCompactWindow in .claude/settings.json. State carries via .agent/ + on-compact hook.${RESET}"
 echo ""
 if [ -d ".agent" ] && [ -f ".agent/TASKS.md" ]; then
   OPEN_TASKS=$(grep -cE "\| pending|\| in.progress" ".agent/TASKS.md" 2>/dev/null || true)
@@ -3358,7 +3439,7 @@ compute_router_args "$@"
 [ -n "$ROUTER_NOTE" ] && [ "$ROUTER_NOTE" != "normal: no change" ] && echo -e "  ${DIM}router: ${ROUTER_NOTE}  (MEGAVIBE_ROUTER=0 to disable; --model/--effort to choose yourself)${RESET}"
 
 while true; do
-  CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX="$(rc_name_prefix)" launch_claude --dangerously-skip-permissions --remote-control ${STYLE_ARGS[@]+"${STYLE_ARGS[@]}"} ${ROUTER_ARGS[@]+"${ROUTER_ARGS[@]}"} ${CLAUDE_EXTRA_ARGS[@]+"${CLAUDE_EXTRA_ARGS[@]}"} &
+  CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX="$(rc_name_prefix)" launch_claude ${PERMISSION_ARGS[@]+"${PERMISSION_ARGS[@]}"} --remote-control ${STYLE_ARGS[@]+"${STYLE_ARGS[@]}"} ${ROUTER_ARGS[@]+"${ROUTER_ARGS[@]}"} ${CLAUDE_EXTRA_ARGS[@]+"${CLAUDE_EXTRA_ARGS[@]}"} &
   CLAUDE_PID=$!
   # Patch the lock with claude's actual PID (not the bash wrapper's $$)
   update_lock_pid "$CLAUDE_PID"

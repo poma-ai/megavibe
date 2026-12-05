@@ -1,13 +1,12 @@
 #!/bin/bash -p
-# Empty what the Trash review marked droppable (or, with --all, the whole Trash),
+# Empty what arrival classification or the Trash review marked droppable (or, with --all, the whole Trash),
 # but only behind a permission prompt.
 #
-#   ~/.megavibe/scripts/trash-empty.sh          delete the items marked "droppable" in the review
+#   ~/.megavibe/scripts/trash-empty.sh          delete the items marked "droppable" in the ledger
 #   ~/.megavibe/scripts/trash-empty.sh --all    delete everything in ~/.Trash
 #
-# This is the one place megavibe really deletes. Megavibe sessions run with
-# permissions bypassed, and every consent check an agent can run itself was shown
-# forgeable (environment overrides, transcript appends, pseudo-terminals). What an agent
+# Megavibe sessions default to bypassed permissions. Consent checks inside a tool
+# call are forgeable (environment overrides, transcript appends, pseudo-terminals). What a tool
 # cannot do from a Bash command is answer Claude Code's own permission prompt: an ASK
 # rule is honoured under bypassPermissions, and the prompt is forwarded to the phone
 # under Remote Control. setup.sh installs the rules; this script is what they gate:
@@ -82,8 +81,8 @@
 #
 # Known limits (README, "Trash greenlight"): the installed script is a file the user's own
 # account can edit, so an edited copy runs after a legitimate Yes; the prompt is consent to
-# delete what the review marked droppable, and those marks are written by `trash-review.py
-# apply`, which an agent can also run; the rule-presence check reads a file the same account
+# delete what is marked droppable (arrival classification, completed backups or human review);
+# the marks are ledger decisions, not approval, and an agent can also write them; the rule-presence check reads a file the same account
 # can edit (the managed settings file is the answer to that, not to hooks); an agent can still
 # write code of its own that deletes from ~/.Trash, as before this script existed.
 

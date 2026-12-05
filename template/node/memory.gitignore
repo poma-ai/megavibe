@@ -4,8 +4,7 @@
 !/CLAUDE.md
 !/tick.conf
 !/tools/
-!/megavibe-deliverables/
-# The exact negation above also tells megavibe's init.sh not to add its megavibe-deliverables ignore rule.
+/megavibe-deliverables
 !/.agent/
 # Inside .agent: scratch, per-session state, rendered views and indexes stay out.
 /.agent/LOGS/

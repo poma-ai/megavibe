@@ -12,7 +12,9 @@ A node keeps a Mac reachable for other Claude sessions and keeps the Personal As
 | `CLAUDE.md` | `~/.megavibe/node/` | The node session's role: takes no work, relays to the PA, never runs setup for another session. |
 | `node.conf` | `~/.megavibe/node/` | Settings, `KEY=value`, read by the scripts and never sourced; a value that fails its pattern is logged to `node.log` and replaced by the default. |
 
-Settings and defaults: `NODE_MODEL=sonnet`, `PA_MODEL=` (empty: Claude's own default; set `opus` to pin the PA), `TMUX_SESSION=main`, `NODE_PREFIX=NODE-`, `COMMIT_NAME=megavibe node`, `COMMIT_EMAIL=megavibe-node@localhost` (the memory repo's automatic commits).
+Settings and defaults: `NODE_MODEL=sonnet`, `PA_MODEL=` (empty: Claude's own default for new sessions; set `opus` to start new PA sessions on Opus), `TMUX_SESSION=main`, `NODE_PREFIX=NODE-`, `COMMIT_NAME=megavibe node`, `COMMIT_EMAIL=megavibe-node@localhost` (the memory repo's automatic commits).
+
+`PA_MODEL` applies only to new sessions. Restarts and resumes keep the last live model, including changes made with `/model`. Node sessions are recreated as new sessions, so each uses `NODE_MODEL`. Registered repo sessions also keep their last model on resume; `--fresh` uses their saved launch-time model.
 
 Switch files in `~/.megavibe/node/` (set them with the commands, not by hand):
 
@@ -83,7 +85,7 @@ It writes the node folder and the plist and prints the line(s) that load the age
 launchctl bootstrap gui/<uid> ~/Library/LaunchAgents/com.megavibe.node.plist
 ```
 
-When the agent is already loaded and the plist did not change, nothing needs loading: the next run uses the refreshed `node.sh`. When the plist changed, `install` prints a `bootout` line first. To remove the node: `launchctl bootout gui/<uid>/com.megavibe.node`, then delete the plist and the folder.
+When the agent is already loaded and the plist did not change, nothing needs loading: the next run uses the refreshed `node.sh`. When the plist changed, `install` prints a `bootout` line first. To remove the node: `launchctl bootout gui/<uid>/com.megavibe.node`, then move its owned plist to Trash. Preserve or archive the node folder with the installation; it holds configuration and session state. Close running sessions separately. See README, **How do I uninstall?**, before moving the installation.
 
 Requires tmux, perl, and the `megavibe` and `claude` commands on the PATH that `node.sh` sets (`/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, system paths): a LaunchAgent does not see a shell profile, so a `claude` that lives only under nvm or a custom npm prefix needs a symlink in `~/.local/bin`. `megavibe assistant` keeps the PATH of the shell it runs in.
 
@@ -97,7 +99,7 @@ On the writing Mac:
 megavibe node memory init [--origin PATH]
 ```
 
-Creates the repo with an allow-list `.gitignore` (template `template/node/memory.gitignore`: `.agent/`, `megavibe-deliverables/`, `CLAUDE.md`, `tools/`, `tick.conf`; logs, per-session state, rendered views and indexes stay out; an existing `.gitignore` without an exact `/*` line is kept as `.gitignore.prev` and its rules are appended after the allow-list, so what it excluded stays excluded, except megavibe's own `megavibe-deliverables` rule), scans every file the first commit would hold for secret-shaped text (private keys, cloud, GitHub and Slack tokens, `sk-` keys, `ACCESS_TOKEN=`/`api_key:`/`"refresh_token":`-style assignments in any case; prints `file:line` only, commits nothing on a hit), commits, creates the bare origin (default `~/.megavibe/personal-memory.git`), pushes, and sets `memory push`. It prints the URL for the standby.
+Creates the repo with an allow-list `.gitignore` (template `template/node/memory.gitignore`: `.agent/`, `CLAUDE.md`, `tools/`, `tick.conf`; logs, per-session state, rendered views and indexes stay out; an existing `.gitignore` without an exact `/*` line is kept as `.gitignore.prev` and its rules are appended after the allow-list, so what it excluded stays excluded), scans every file the first commit would hold for secret-shaped text (private keys, cloud, GitHub and Slack tokens, `sk-` keys, `ACCESS_TOKEN=`/`api_key:`/`"refresh_token":`-style assignments in any case; prints `file:line` only, commits nothing on a hit), commits, creates the bare origin (default `~/.megavibe/personal-memory.git`), pushes, and sets `memory push`. Deliverables remain ignored local output, including in existing memory repositories; already tracked content is not automatically untracked. Size guards apply before staging and committing (50 MiB/file, 500 MiB/directory by default). Failed or interrupted automatic pushes pause retries; inspect `node/memory-push.log`, repair and successfully push manually. It prints the URL for the standby.
 
 On the standby Mac (ssh from it to the writer must work without a password prompt; the node uses `BatchMode`):
 
@@ -123,7 +125,7 @@ Returning to the writer: when the writer boots, its node restarts its PA (`pa.on
 
 - Liveness is "the tmux window exists", for the node, the PA and registered sessions alike: a hung session keeps its window and is neither restarted nor reported. A session registered with `session add` that runs from a shell prompt leaves its window open when it ends.
 - `/clear` inside the PA begins a conversation `pa.session` does not know; until it is recorded (`megavibe node pa session <id>`) a restart resumes the conversation from before the `/clear`.
-- With a session id chosen by `pa-start.sh`, an unset `PA_MODEL` means Claude's own default model, not the usage router's choice.
+- For fresh PA sessions with a recorded conversation, an unset `PA_MODEL` means Claude's own default model, not the usage router's choice. Resumes keep the session's last live model.
 - The login warning is typed into the node window; if the session is not at its prompt, that day's line is lost or mangled.
 - The pull checks for a running PA at the start of the run; a PA started by another route in the seconds before the merge is not seen (`takeover` avoids this for its own start).
 - Each helper runs under a deadline that ends the helper, not its children.

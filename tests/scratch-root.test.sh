@@ -5,6 +5,10 @@ set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd -P)
 T=$(mktemp -d "${TMPDIR:-/tmp}/scratch-root-test.XXXXXX"); T=$(cd "$T" && pwd -P)
 trap 'chmod -R u+rwX "$T" 2>/dev/null; rm -rf "$T"' EXIT
+export HOME="$T/home" TMPDIR="$T/tmp"
+export MEGAVIBE_HOME="$HOME/.megavibe"
+mkdir -p "$HOME" "$TMPDIR"
+cd "$T" || exit 2
 PASS=0 FAIL=0
 check() { if eval "$2"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); printf 'FAIL: %s\n' "$1"; fi; }
 SR=$REPO/scripts/scratch-root.sh DW=$REPO/scripts/disk-watch.sh
@@ -39,11 +43,11 @@ check "100 GB disk, 35 GB free: LOW (the 40 GB floor)" '[ "$(FAKE_TOTAL=$((100*G
 check "100 GB disk, 45 GB free: OK" '[ "$(FAKE_TOTAL=$((100*GB)) FAKE_AVAIL=$((45*GB)) lvl)" = OK ]'
 check "7 GB free is CRITICAL" '[ "$(FAKE_TOTAL=$((460*GB)) FAKE_AVAIL=$((7*GB)) lvl)" = CRITICAL ]'
 check "MEGAVIBE_DISK_WARN_GB still fixes the line" '[ "$(MEGAVIBE_DISK_WARN_GB=10 FAKE_TOTAL=$((460*GB)) FAKE_AVAIL=$((60*GB)) lvl)" = OK ]'
-check "check names the effective warn line" 'PATH="$T/bin:$PATH" FAKE_TOTAL=$((460*GB)) FAKE_AVAIL=$((60*GB)) bash "$DW" check | head -1 | grep -q "warn < 69.0 GB"'
+check "check names the effective warn line" 'PATH="$T/bin:$PATH" FAKE_TOTAL=$((460*GB)) FAKE_AVAIL=$((60*GB)) bash "$DW" check --space-only | head -1 | grep -q "warn < 69.0 GB"'
 check "461 GB disk with 69.5 GB free is OK (no rounding to whole GB)" '[ "$(FAKE_TOTAL=$((461*GB)) FAKE_AVAIL=$((69*GB+GB/2)) lvl)" = OK ]'
 check "461 GB disk with 69.0 GB free is LOW" '[ "$(FAKE_TOTAL=$((461*GB)) FAKE_AVAIL=$((69*GB)) lvl)" = LOW ]'
 check "MEGAVIBE_DISK_CRIT_GB=50 on a 460 GB disk: 45 GB free is CRITICAL (not clamped to the default warn line)" '[ "$(MEGAVIBE_DISK_CRIT_GB=50 FAKE_TOTAL=$((460*GB)) FAKE_AVAIL=$((45*GB)) lvl)" = CRITICAL ]'
-check "check prints the critical line it classifies with (50 GB)" 'MEGAVIBE_DISK_CRIT_GB=50 PATH="$T/bin:$PATH" FAKE_TOTAL=$((460*GB)) FAKE_AVAIL=$((45*GB)) bash "$DW" check | head -1 | grep -q "critical < 50.0 GB"'
+check "check prints the critical line it classifies with (50 GB)" 'MEGAVIBE_DISK_CRIT_GB=50 PATH="$T/bin:$PATH" FAKE_TOTAL=$((460*GB)) FAKE_AVAIL=$((45*GB)) bash "$DW" check --space-only | head -1 | grep -q "critical < 50.0 GB"'
 # a mount name that ends in N% is not taken for the capacity column
 mkdir -p "$T/bin4"; printf '#!/bin/bash\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "/dev/x 482344960 434110464 48234496 90%% /Volumes/SSD 100%%"\n' > "$T/bin4/df"; chmod +x "$T/bin4/df"
 check "a mount named 'SSD 100%' still parses (46 GB free of 460 GB: LOW)" '[ "$(PATH="$T/bin4:$PATH" bash "$DW" level)" = LOW ]'

@@ -4,8 +4,10 @@
 # rm-to-trash.sh rewrites `rm` to this script when it is installed. Same flags as
 # rm; trash-review.py `trash` renames each operand into the Trash as
 # "<name> mv-<id>" and writes a ledger line per item (original path, that exact
-# Trash entry, its inode), which the trash-watch.sh hook reads to ask the user what
-# to do with it. Options it does not handle (-i, -I, -x, ...), a missing python3,
+# Trash entry, its inode). Arrival rules mark safe scratch droppable; a queued
+# worker copies backups and classifies unsure metadata. Only unresolved items
+# reach trash-watch.sh review. Nothing here empties the Trash; status also closes
+# manually removed entries. Options it does not handle (-i, -I, -x, ...), a missing python3,
 # or no Trash directory go to rmtrash unrecorded: the delete still lands in the
 # Trash, it just cannot be reviewed from the ledger. An item on another volume goes to
 # that volume's own Trash (<mount>/.Trashes/<uid>); trash-review.py records where.

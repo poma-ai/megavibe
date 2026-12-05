@@ -1,3 +1,8 @@
+---
+name: process-discipline
+description: Long-running and background processes. Load before starting a server, watcher, port-forward, polling loop, tmux session, test tmux server, or any run_in_background job or async agent, and before stopping, reaping or relaunching a process. Holds the no-disown rule, the heartbeat recipe, Codex rollout watching, localhost binding, fail-fast polling, launch-parent linkage, the tmux -L rule, and reaping by dead owner, never by age.
+---
+
 # Long-running processes
 
 When you start something that outlives the current command — a server, watcher, port-forward, or polling loop — these rules apply. Getting them wrong leaves orphan processes running for days or weeks under launchd, exposing services on the LAN, or hammering external APIs in failure loops.
@@ -19,7 +24,7 @@ Use one of these instead:
 
 **A Claude session you start from a session carries its parent.** `megavibe` records every launch in `~/.megavibe/launches/<pid>.json` with the session that started it, so a session viewer can nest the child under its parent. A launch that is your own child process (from your Bash tool) needs nothing: the wrapper uses `CLAUDE_CODE_SESSION_ID` while an ancestor process is that session's registered process (`~/.claude/sessions/<pid>.json` names that id). A launch that is not your child but runs on this machine (tmux, a LaunchAgent) must say whose it is: prefix it with `MEGAVIBE_PARENT_SESSION=$CLAUDE_CODE_SESSION_ID`, as in `tmux new -d -s <name> env MEGAVIBE_PARENT_SESSION=$CLAUDE_CODE_SESSION_ID megavibe ...`. Expand the variable in your own shell (unquoted or in double quotes), never inside a single-quoted tmux command string: tmux runs that string in the server's environment, which can hold a stale session id. `megavibe node session start` sets it for the windows it opens, so use that for repo sessions on a node instead of a bare tmux call. The linkage is same-machine only: a parent on another host (ssh) is not in the local registry, so do not set it there. A helper meant to outlive your session gets `MEGAVIBE_PARENT_SESSION=` (empty), or it is reported as an orphan once you end. Without it the child shows up unrelated (a stale id a tmux server handed on is ignored, not believed). `MEGAVIBE_PARENT_SESSION=` (empty) means no parent.
 
-**A throwaway tmux server for a test needs `-L`, not `TMUX_TMPDIR`.** Inside tmux, `$TMUX` names the live server's socket and tmux uses it in preference to `TMUX_TMPDIR`, so `export TMUX_TMPDIR=$(mktemp -d); tmux kill-server` kills the LIVE server and every session on it (2026-11-23: the assistant, five repo sessions and the node died that way). Use `env -u TMUX tmux -L <name> ...` for every command, with a literal name (not `$$` or another variable: the guard cannot see what it expands to), and stop it only with the same `-L <name>`; `block-dangerous-bash.sh` allows a tmux kill verb only with a literal `-L` name other than `default` that is not the live socket (`-S` is always blocked).
+**A throwaway tmux server for a test needs `-L`, not `TMUX_TMPDIR`.** Inside tmux, `$TMUX` names the live server's socket and tmux uses it in preference to `TMUX_TMPDIR`, so `export TMUX_TMPDIR=$(mktemp -d); tmux kill-server` kills the LIVE server and every session on it. Use `env -u TMUX tmux -L <name> ...` for every command, with a literal name (not `$$` or another variable: the guard cannot see what it expands to), and stop it only with the same `-L <name>`; `block-dangerous-bash.sh` allows a tmux kill verb only with a literal `-L` name other than `default` that is not the live socket (`-S` is always blocked).
 
 ## Backgrounded work gets a heartbeat
 
@@ -49,7 +54,7 @@ not in your tool set, `ToolSearch "select:Monitor"`; if it is unavailable
 altogether, run the same loop with a fixed beat count through
 `run_in_background` and let its completion be the wake-up.
 
-**A Codex job is watched through its rollout, not its output file.** Its stdout is usually redirected, so the task's `.output` file is empty, and `-o FILE` holds only the final message. The progress log is `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`; `~/.megavibe/scripts/codex-progress.sh --cwd <its -C dir> --brief` prints its size, idle time and last assistant message, and `watch-background.sh` builds the heartbeat loop from it for a background command that starts Codex. Rollout bytes at +0 are a reason to read the idle seconds and the last message, not proof of a hang (reasoning gaps of minutes occur): hung is idle past about 10 minutes or a dead process. Detail: `delegation.md`, "Watching a Codex job".
+**A Codex job is watched through its rollout, not its output file.** Its stdout is usually redirected, so the task's `.output` file is empty, and `-o FILE` holds only the final message. The progress log is `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`; `~/.megavibe/scripts/codex-progress.sh --cwd <its -C dir> --brief` prints its size, idle time and last assistant message, and `watch-background.sh` builds the heartbeat loop from it for a background command that starts Codex. Rollout bytes at +0 are a reason to read the idle seconds and the last message, not proof of a hang (reasoning gaps of minutes occur): hung is idle past about 10 minutes or a dead process. Detail: the `delegation` skill, "Watching a Codex job".
 
 `watch-background.sh` enforces both halves. On start it injects the exact loop
 to arm (to a subagent's call, identified by `agent_id`, the 170 s wait-slice advice instead). On a turn boundary it reads the harness's live task registry and
@@ -63,7 +68,7 @@ heartbeat beats 60 s under it); `MEGAVIBE_BG_WATCH=0` switches the hook off.
 The main thread's cache usually lives 1 hour (5 minutes on API billing or when forced), so the default four-minute beat is cheap there and not a reason to beat faster. A **subagent's** cache expires after 5 minutes
 by default, so every wait past 5 minutes re-writes the whole context at 1.25x
 instead of reading it at 0.1x: a subagent never waits longer than 170 s in one
-tool call. See `spinouts.md` for the measurement and the wait recipe. Do not read a
+tool call. See the `spinouts` skill for the measurement and the wait recipe. Do not read a
 subagent's `.output` symlink whole: it is the full JSONL transcript. A subagent's result can arrive while background work it launched still runs: once its result is used, stop only a test server or watcher its own task started (never a job that writes or deploys, nor one another session or the user relies on; if unsure, ask) with `TaskStop` by task id; keep any server a remaining verification step needs, and list running tasks before declaring done.
 
 ## Bind dev servers to localhost by default
@@ -79,10 +84,10 @@ When LAN access is genuinely needed (testing from a phone on the same network, d
 A `while true; do <cmd>; sleep N; done` against an external API (kubectl, gcloud, GitHub, k8s, cloud SDKs, anything that needs auth) must:
 
 - **Exit on auth failure.** If the command fails with `Unauthorized`, `ReauthRequired`, `401`, `Token expired`, or similar — stop the loop. Don't retry. The credentials are not going to fix themselves while you're hammering the API. Hammering produces failure-log spam, sometimes millions of files.
-- **`sleep ≥ 30s`** for cloud API polls. Per-second polls are how a forgotten watchdog generates 1.2M log files in 14 days.
+- **`sleep ≥ 30s`** for cloud API polls. Per-second polls can generate millions of failure-log files.
 - **Run in a named tmux session**, not disowned. So when auth eventually does break, the user can find and kill it.
 
-**Before relaunching a job that looks failed, confirm it stopped.** A status file left by an earlier attempt (an rc file, a log, an empty `.output`) proves nothing about the run you are looking at; check the process (`ps`, the harness's task list) first. Relaunching a job that is still running gives two copies writing the same outputs (it doubled a two-reader review round on 2026-11-16).
+**Before relaunching a job that looks failed, confirm it stopped.** A status file left by an earlier attempt (an rc file, a log, an empty `.output`) proves nothing about the run you are looking at; check the process (`ps`, the harness's task list) first. Relaunching a job that is still running gives two copies writing the same outputs.
 
 ## Tell the user where it lives
 

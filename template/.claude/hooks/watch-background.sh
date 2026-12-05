@@ -207,7 +207,7 @@ print(job, scratch)
   fi
 
   # A subagent's calls carry an agent_id. It has no Monitor tool and its cache
-  # expires after 5 minutes, so it gets the 170 s wait-slice rule (spinouts.md)
+  # expires after 5 minutes, so it gets the 170 s wait-slice rule (the spinouts skill)
   # instead of a heartbeat, and its task is not recorded for the parent's Stop check.
   AGENT_ID=$(printf '%s' "$INPUT" | jq -r '.agent_id // ""' 2>/dev/null || echo "")
   if [ -n "$AGENT_ID" ]; then
@@ -289,7 +289,7 @@ esac
 # when the scratch has grown another 256 MB since the last one, so a session that cleaned up, moved the
 # large thing to a deliverable, or named it and its size in its report is not blocked again.
 DW="${HOME:-}/.megavibe/scripts/disk-watch.sh"
-SCR_REASON=""; SCR_KB=0; SCR_ST=""
+SCR_REASON=""; SCR_NOTICE=""; SCR_KB=0; SCR_ST=""
 # One block for everything this Stop has to say: the scratch reason and the background-task reason travel
 # together, because the second Stop of a cycle (stop_hook_active) exits at once and would swallow whichever
 # check came second. The scratch latch is recorded before the block is printed: if it cannot be written,
@@ -299,13 +299,19 @@ emit_stop() {  # extra reason text (may be empty); exits
   if [ -n "$SCR_REASON" ]; then r="${SCR_REASON}${r:+
 
 $r}"; fi
-  [ -n "$r" ] || exit 0
-  json=$(jq -nc --arg r "$r" '{decision: "block", reason: $r}' 2>/dev/null) || json=""
+  [ -n "$r$SCR_NOTICE" ] || exit 0
+  json=$(jq -nc --arg r "$r" --arg n "$SCR_NOTICE" '
+    (if $r != "" then {decision: "block", reason: $r} else {} end)
+    + (if $n != "" then {systemMessage: $n} else {} end)' 2>/dev/null) || json=""
   if [ -n "$json" ]; then
     if [ -n "$SCR_REASON" ] && [ -n "$SCR_ST" ] && ! printf '%s' "$SCR_KB" > "$SCR_ST" 2>/dev/null; then
       # latch not writable: drop the scratch part so it cannot repeat on every Stop, keep the rest
       r=${r#"$SCR_REASON"}; r=${r#$'\n\n'}; SCR_REASON=""
-      [ -n "$r" ] && json=$(jq -nc --arg r "$r" '{decision: "block", reason: $r}' 2>/dev/null) || json=""
+      if [ -n "$r$SCR_NOTICE" ]; then
+        json=$(jq -nc --arg r "$r" --arg n "$SCR_NOTICE" '
+          (if $r != "" then {decision: "block", reason: $r} else {} end)
+          + (if $n != "" then {systemMessage: $n} else {} end)' 2>/dev/null) || json=""
+      else json=""; fi
     fi
     [ -z "$json" ] || printf '%s\n' "$json"
   fi
@@ -339,6 +345,12 @@ if [ "${MEGAVIBE_DISK_WATCH:-1}" != "0" ] && [ -x "$DW" ] &&
     fi
   elif [ "$SCR_RC" -eq 0 ]; then
     rm -f ".agent/LOGS/.scratch-stopped.${SID}" 2>/dev/null || true   # a timed-out measurement (rc 124/142) keeps the latch
+  fi
+  # Incomplete measurements never certify recovery. Even when they cannot
+  # establish an overage, make the uncertainty visible without blocking Stop.
+  if [ "$SCR_RC" -eq 4 ] || { [ "$SCR_RC" -eq 3 ] &&
+     [[ "$SCR_LINE" = *"measurement incomplete"* ]] && [ -z "$SCR_REASON" ]; }; then
+    SCR_NOTICE="${SCR_LINE:-scratch: measurement incomplete}. Run disk-watch.sh scratch $SID for details; this reading does not establish that usage is under budget."
   fi
 fi
 

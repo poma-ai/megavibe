@@ -49,6 +49,7 @@ fresh() {
   H="$T/h$1"; mkdir -p "$H/.megavibe/personal" "$H/.megavibe/scripts"
   export HOME="$H" MEGAVIBE_HOME="$H/.megavibe" TMUXSTATE="$H/tmux" MEGAVIBE_NODE_TEST_BIN="$B"
   N="$MEGAVIBE_HOME/node"; M="$MEGAVIBE_HOME/personal"
+  cp "$REPO/scripts/git-size-guard.py" "$REPO/scripts/git-incoming.py" "$MEGAVIBE_HOME/scripts/"
   AUTH_RC=0; AUTH_MSG="ok"
   printf '#!/bin/bash\necho "$AUTH_MSG"\nexit "$AUTH_RC"\n' > "$MEGAVIBE_HOME/scripts/claude-auth-check.sh"
   chmod +x "$MEGAVIBE_HOME/scripts/claude-auth-check.sh"
@@ -193,27 +194,27 @@ check "login lifetime unknown: logged once" 'log | grep -q "could not tell the l
 
 # ── memory: init, push, clone, pull, takeover, handback (real git) ───
 fresh 7; ctl install
-mkdir -p "$M/.agent/events" "$M/megavibe-deliverables" "$M/.agent/LOGS"
+mkdir -p "$M/.agent/events" "$M/megavibe-deliverables" "$M/.agent/LOGS" "$M/tools"
 echo note > "$M/.agent/events/e1.md"; echo x > "$M/.agent/LOGS/scratch.log"; echo secret-ish > "$M/random.txt"
-printf 'token: "%s"\n' "ghp_EXAMPLEexampleEXAMPLEexample01234567" > "$M/megavibe-deliverables/leak.md"   # EXAMPLE: leak-scan placeholder
+printf 'token: "%s"\n' "ghp_EXAMPLEexampleEXAMPLEexample01234567" > "$M/tools/leak.md"   # EXAMPLE: leak-scan placeholder
 ctl memory init
 check "memory init: secret refused, nothing committed, file:line only ($o)" '[ "$RC" = 1 ] && [[ "$o" == *"leak.md:1"* ]] && [[ "$o" != *ghp_* ]] && [ ! -d "$M/.git" ]'
-rm "$M/megavibe-deliverables/leak.md"
-printf 'caf\351 %s\n' "AKIAEXAMPLEEXAMPLE12" > "$M/megavibe-deliverables/latin1.md"   # EXAMPLE: leak-scan placeholder
+rm "$M/tools/leak.md"
+printf 'caf\351 %s\n' "AKIAEXAMPLEEXAMPLE12" > "$M/tools/latin1.md"   # EXAMPLE: leak-scan placeholder
 ctl memory init
 check "memory init: a non-UTF-8 file is scanned, not skipped ($o)" '[ "$RC" = 1 ] && [[ "$o" == *"latin1.md:1"* ]] && [ ! -d "$M/.git" ]'
-rm "$M/megavibe-deliverables/latin1.md"
-printf 'ACCESS_TOKEN=%s\n' "EXAMPLEexampleEXAMPLEexample0123" > "$M/megavibe-deliverables/env.md"   # EXAMPLE: leak-scan placeholder
+rm "$M/tools/latin1.md"
+printf 'ACCESS_TOKEN=%s\n' "EXAMPLEexampleEXAMPLEexample0123" > "$M/tools/env.md"   # EXAMPLE: leak-scan placeholder
 ctl memory init
 check "memory init: an upper-case token assignment is refused" '[ "$RC" = 1 ] && [[ "$o" == *"env.md:1"* ]] && [ ! -d "$M/.git" ]'
-rm "$M/megavibe-deliverables/env.md"
+rm "$M/tools/env.md"
 printf '# caf\351\n.DS_Store\ntools/.env\nmegavibe-deliverables\n/megavibe-deliverables/*\nmegavibe-deliverables/drafts/\n' > "$M/.gitignore"; echo handoff > "$M/megavibe-deliverables/handoff.md"; mkdir -p "$M/megavibe-deliverables/drafts"; echo private > "$M/megavibe-deliverables/drafts/d.md"; mkdir -p "$M/tools"; echo "DATABASE_PASSWORD=fixture" > "$M/tools/.env"; echo ok > "$M/tools/run.sh"
 ctl memory init
 check "memory init: a .gitignore that is not an allow-list becomes the allow-list plus its own rules" 'LC_ALL=C grep -aqx .DS_Store "$M/.gitignore.prev" && grep -qx "/\*" "$M/.gitignore" && LC_ALL=C grep -aqx "tools/.env" "$M/.gitignore"'
 check "memory init: what the old .gitignore excluded is not committed" '! git -C "$M" ls-files | grep -q "tools/.env" && git -C "$M" ls-files | grep -q tools/run.sh'
-check "memory init: megavibe's own deliverables rule is not carried over (deliverables committed)" 'git -C "$M" ls-files | grep -q megavibe-deliverables/handoff.md && ! grep -aq "^Binary" "$M/.gitignore" && ! git -C "$M" ls-files | grep -q drafts/d.md'
+check "memory init: deliverables remain ignored" '! git -C "$M" ls-files | grep -q megavibe-deliverables/handoff.md && ! grep -aq "^Binary" "$M/.gitignore" && ! git -C "$M" ls-files | grep -q drafts/d.md'
 cp "$M/.gitignore" "$T/gi.keep"; echo megavibe-deliverables >> "$M/.gitignore"; ctl status
-check "status warns when an allow-list ignores the deliverables" '[[ "$o" == *"WARNING: megavibe-deliverables/ is ignored"* ]]'
+check "status accepts ignored deliverables" '[[ "$o" != *"WARNING: megavibe-deliverables/"* ]]'
 cp "$T/gi.keep" "$M/.gitignore"
 O="$MEGAVIBE_HOME/personal-memory.git"
 check "memory init: bare origin, first commit pushed, memory.push ($o)" '[ "$RC" = 0 ] && [ "$(git -C "$O" rev-parse --is-bare-repository)" = true ] && [ "$(git -C "$M" rev-parse HEAD)" = "$(git -C "$O" rev-parse main)" ] && [ -e "$N/memory.push" ]'
@@ -221,10 +222,48 @@ check "memory init: allow-list keeps LOGS and stray files out" '! git -C "$M" ls
 ctl memory init; check "memory init again: idempotent" '[ "$RC" = 0 ] && [[ "$o" == *"already set up"* ]]'
 echo note2 > "$M/.agent/events/e2.md"; node
 check "node memory.push: commits and pushes" '[ "$(git -C "$O" rev-parse main)" = "$(git -C "$M" rev-parse HEAD)" ] && git -C "$O" ls-tree -r main --name-only | grep -q e2.md'
+git -C "$M" add -f megavibe-deliverables/handoff.md
+git -C "$M" -c user.name=Fixture -c user.email="fixture$(printf '\100')example.invalid" -c commit.gpgsign=false commit -qm 'fixture tracked deliverable'
+ctl status
+check "status warns about tracked deliverables despite ignore rule" '[[ "$o" == *"WARNING: megavibe-deliverables/"* ]] && [[ "$o" == *"already tracked"* ]]'
+echo revised > "$M/megavibe-deliverables/handoff.md"; node
+check "node exposes tracked deliverables migration warning" 'log | grep -q "WARNING: megavibe-deliverables/.*already tracked" && grep -q "git rm -r --cached" "$N/memory-commit.log"'
+check "migration warning preserves tracked deliverable and normal sync" '[ "$(cat "$M/megavibe-deliverables/handoff.md")" = revised ] && git -C "$M" ls-files --error-unmatch megavibe-deliverables/handoff.md >/dev/null && [ "$(git -C "$O" rev-parse main)" = "$(git -C "$M" rev-parse HEAD)" ]'
 mv "$M/.git/index" "$M/.git/index.bak"; echo garbage > "$M/.git/index"; echo n3 > "$M/.agent/events/e3.md"; node
 check "git status fails: nothing committed, logged" 'log | grep -q "git status failed"'
 mv -f "$M/.git/index.bak" "$M/.git/index"
 STUDIO_HOME=$H; STUDIO_M=$M; STUDIO_N=$N
+# Size refusal happens before staging, and a rejected push is attempted only once.
+fresh disk; ctl install; mkdir -p "$M/.agent/events" "$M/tools"; echo small > "$M/.agent/events/first.md"
+ctl memory init
+before=$(git -C "$M" rev-parse HEAD)
+head -c 2097152 /dev/zero > "$M/tools/large"
+MEGAVIBE_GIT_MAX_FILE_MB=1 node
+check "auto-commit size guard refuses before staging" '[ "$(git -C "$M" rev-parse HEAD)" = "$before" ] && [ -z "$(git -C "$M" diff --cached --name-only)" ] && grep -q "file limit" "$N/memory-commit.log"'
+mv "$M/tools/large" "$T/large-not-in-git"
+origin="$MEGAVIBE_HOME/personal-memory.git"
+cat > "$origin/hooks/pre-receive" <<'HOOK'
+#!/bin/sh
+printf 'attempt\n' >> attempts
+printf 'fixture push rejection\n' >&2
+mkdir -p objects/tmp_objdir-incoming-fixture
+exit 1
+HOOK
+chmod +x "$origin/hooks/pre-receive"
+echo next > "$M/.agent/events/next.md"
+node; node
+check "failed auto-push is latched, never repeatedly retried" '[ "$(wc -l < "$origin/attempts" | tr -d " ")" = 1 ] && log | grep -q "paused" && grep -q "fixture push rejection" "$N/memory-push.log"'
+python3 "$REPO/scripts/git-incoming.py" report "$M" > "$T/incoming-report"
+check "failed auto-push and local bare leftovers are reported" 'grep -q "auto-push failed" "$T/incoming-report" && grep -q "git incoming" "$T/incoming-report"'
+mv "$origin/hooks/pre-receive" "$T/disabled-receive-hook"
+git -C "$M" push -q; node
+check "successful manual push lets the node clear its latch" 'python3 "$REPO/scripts/git-incoming.py" blocked "$M" >/dev/null'
+python3 "$REPO/scripts/git-incoming.py" before "$M"
+git -C "$M" push -q
+echo edited > "$M/.agent/events/next.md"
+node
+check "manual push recovery precedes new automatic edits" 'python3 "$REPO/scripts/git-incoming.py" blocked "$M" >/dev/null && [ "$(git -C "$M" rev-parse HEAD)" = "$(git -C "$M" rev-parse "@{u}")" ] && [ "$(git -C "$origin" show main:.agent/events/next.md)" = edited ]'
+H="$STUDIO_HOME"; export HOME="$H" MEGAVIBE_HOME="$H/.megavibe" TMUXSTATE="$H/tmux"; N="$STUDIO_N"; M="$STUDIO_M"
 # An init that stopped after adding the origin (push failed) is finished by running init again.
 fresh 7b; ctl install; mkdir -p "$M/.agent/events"; echo a > "$M/.agent/events/a.md"
 git -C "$M" init -q; git -C "$M" symbolic-ref HEAD refs/heads/main; cp "$REPO/template/node/memory.gitignore" "$M/.gitignore"
@@ -349,7 +388,7 @@ check "pa-start with pa.session: resumes that id under the fixed name, once, no 
 check "pa-start resume: the prompt says it was resumed and points at the session check" 'grep -q "resumed" "$T/megavibe.args" && grep -q "megavibe node session check" "$T/megavibe.args" && ! grep -q "/rehydrate" "$T/megavibe.args"'
 check "pa-start resume: pa.session unchanged" '[ "$(cat "$N/pa.session")" = "$SID1" ]'
 echo "PA_MODEL=opus" >> "$N/node.conf"; bash "$N/pa-start.sh"
-check "pa-start resume: PA_MODEL still passed" 'grep -qx opus "$T/megavibe.args" && grep -qx -- --resume "$T/megavibe.args"'
+check "pa-start resume: PA_MODEL is not passed" '! grep -qx -- --model "$T/megavibe.args" && grep -qx -- --resume "$T/megavibe.args"'
 : > "$T/megavibe.calls"; echo 0 > "$T/megavibe.sleep"
 bash "$N/pa-start.sh"
 SID2=$(cat "$N/pa.session" 2>/dev/null)
@@ -427,9 +466,9 @@ check "pa-start: inherited PATH entries stay reachable ($o)" '[[ "$o" == "$T/cus
 # init.sh (run by the wrapper on every PA start) leaves the memory repo's allow-list .gitignore alone.
 fresh 10; mkdir -p "$M/megavibe-deliverables"; cp "$REPO/template/node/memory.gitignore" "$M/.gitignore"; git -C "$M" init -q
 printf 'HOME=%s\nMEGAVIBE_HOME=%s\nCLAUDE_CONFIG_DIR=%s\n' "$HOME" "$MEGAVIBE_HOME" "$CLAUDE_CONFIG_DIR"; bash "$REPO/init.sh" "$M" > "$T/init.log" 2>&1
-check "init.sh: memory allow-list keeps deliverables tracked, private files still ignored" '! git -C "$M" check-ignore -q megavibe-deliverables/new.md && git -C "$M" check-ignore -q CLAUDE.local.md'
+check "init.sh: memory allow-list ignores deliverables and private files" 'git -C "$M" check-ignore -q megavibe-deliverables/new.md && git -C "$M" check-ignore -q CLAUDE.local.md'
 printf 'HOME=%s\nMEGAVIBE_HOME=%s\nCLAUDE_CONFIG_DIR=%s\n' "$HOME" "$MEGAVIBE_HOME" "$CLAUDE_CONFIG_DIR"; bash "$REPO/init.sh" "$M" > "$T/init2.log" 2>&1
-check "init.sh: allow-list exception is idempotent" '! git -C "$M" check-ignore -q megavibe-deliverables/new.md && [ "$(grep -cx megavibe-deliverables "$M/.gitignore")" = 0 ]'
+check "init.sh: deliverables ignore is idempotent" 'git -C "$M" check-ignore -q megavibe-deliverables/new.md && [ "$(grep -cx megavibe-deliverables "$M/.gitignore")" = 0 ]'
 # An ordinary project with an allow-list but no deliverables negation keeps every protection.
 P="$T/plainproj"; mkdir -p "$P/src"; git -C "$P" init -q; printf '/*\n!/src/\n' > "$P/.gitignore"
 printf 'HOME=%s\nMEGAVIBE_HOME=%s\nCLAUDE_CONFIG_DIR=%s\n' "$HOME" "$MEGAVIBE_HOME" "$CLAUDE_CONFIG_DIR"; bash "$REPO/init.sh" "$P" > "$T/init3.log" 2>&1

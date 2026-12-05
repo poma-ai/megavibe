@@ -58,6 +58,7 @@ fresh() {
   N="$MEGAVIBE_HOME/node"
   mkdir -p "$N" "$MEGAVIBE_HOME/scripts" "$HOME/.local/bin" "$CLAUDE_CONFIG_DIR"
   cp "${NODE_UNDER_TEST:-$REPO/template/node/node.sh}" "$N/node.sh"
+  cp "$REPO/scripts/git-size-guard.py" "$MEGAVIBE_HOME/scripts/"
   : > "$N/node.conf"
   cat > "$MEGAVIBE_HOME/scripts/claude-auth-check.sh" <<'STUB'
 #!/bin/bash

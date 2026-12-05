@@ -63,6 +63,15 @@ case "$cmd" in
       SPECS+=(":(top,literal)$p")
     done
     TOP=$(git -C "$REPO" rev-parse --show-toplevel 2>/dev/null) || die "$REPO is not a git checkout"
+    # Respect an explicit temp location on the project volume. A boot-volume
+    # TMPDIR must not pull a project-volume review back onto the boot disk.
+    STORAGE="$(dirname "$0")/project-storage.py"
+    if [ -f "$STORAGE" ]; then
+      if [ -z "${TMPDIR:-}" ] || ! python3 "$STORAGE" check-location "$TOP" "$TMPBASE" 2>/dev/null; then
+        TMPBASE=$(python3 "$STORAGE" root "$TOP") || die "cannot select project storage"
+      fi
+    fi
+    bash "$(dirname "$0")/disk-watch.sh" admit "$TMPBASE" || die "disk admission refused"
     DEST=''; WORK=''; OK=''
     NWANT=${#PATHS[@]}
     # Every exit path (failure, INT, TERM) removes the half-made copy and the work directory; both
@@ -108,25 +117,40 @@ case "$cmd" in
       printf 'source %s\nmade %s\nfiles %s\n' "$TOP" "$(date +%Y-%m-%dT%H:%M:%S)" "$NKEEP"
       if [ -s "$WORK/skipped" ]; then echo "skipped (over ${MAXKB} KB, reserved or not a file):"; cat "$WORK/skipped"; fi; } > "$DEST/$MARK" || die "cannot write the copy's marker"
     [ -f "$DEST/$MARK" ] && [ ! -L "$DEST/$MARK" ] && [ "$(head -1 "$DEST/$MARK")" = "$MAGIC" ] || die "the copy's marker is not a regular file"
+    if [ -f "$STORAGE" ]; then python3 "$STORAGE" register "$DEST" || die "cannot register review copy"; fi
     OK=1
     printf '%s\n' "$DEST"
     ;;
   list)
     D=${1:-$TMPBASE}
-    for c in "$D"/mv-review-copy.*; do
+    REGISTERED=""; registry_rc=0
+    if [ $# -eq 0 ]; then
+      REGISTERED=$(python3 "$(dirname "$0")/project-storage.py" paths) || registry_rc=$?
+    fi
+    {
+      for c in "$D"/mv-review-copy.*; do [ ! -d "$c" ] || printf '%s\n' "$c"; done
+      printf '%s\n' "$REGISTERED"
+    } | sort -u | while IFS= read -r c; do
+      case ${c##*/} in mv-review-copy.*) ;; *) continue ;; esac
       [ -d "$c" ] && [ ! -L "$c" ] && [ -f "$c/$MARK" ] && [ ! -L "$c/$MARK" ] || continue
       printf '%s\t%s\n' "$(du -sk "$c" 2>/dev/null | awk '{print $1}')" "$c"
     done
+    exit "$registry_rc"
     ;;
   remove)
     [ $# -gt 0 ] || die "remove needs a directory"
     rc=0
     ROOTS=("$(canon "$TMPBASE")" "$(canon /tmp)")
+    # Registered identity allows removal of copies on the project volume too.
+    REGISTERED=$(python3 "$(dirname "$0")/project-storage.py" paths) || true
     for c in "$@"; do
       c=${c%/}
       case ${c##*/} in mv-review-copy.*) ;; *) echo "review-copy: refusing $c (not a copy this script names)" >&2; rc=1; continue ;; esac
       parent=$(canon "$(dirname -- "$c")"); ok=''
       for r in "${ROOTS[@]}"; do [ -n "$r" ] && [ "$parent" = "$r" ] && ok=1; done
+      while IFS= read -r registered; do
+        [ "$registered" != "$(canon "$c")" ] || ok=1
+      done <<< "$REGISTERED"
       if [ -z "$ok" ]; then echo "review-copy: refusing $c (not directly inside the temp folder)" >&2; rc=1; continue; fi
       if [ -L "$c" ] || [ ! -d "$c" ] || [ -L "$c/$MARK" ] || [ ! -f "$c/$MARK" ] || [ "$(head -1 "$c/$MARK" 2>/dev/null)" != "$MAGIC" ]; then
         echo "review-copy: refusing $c (no valid marker, a symlink or missing)" >&2; rc=1; continue

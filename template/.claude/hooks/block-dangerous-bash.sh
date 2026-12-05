@@ -13,10 +13,26 @@ set -u
 command -v jq &>/dev/null || exit 0
 
 INPUT=$(cat)
-COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command' 2>/dev/null || echo "")
+# One jq call: the tool name on the first line, the command (which may span lines) after it.
+_PARSED=$(echo "$INPUT" | jq -r '(.tool_name // ""), .tool_input.command' 2>/dev/null || echo "")
+TOOL_NAME=${_PARSED%%$'\n'*}
+COMMAND=${_PARSED#*$'\n'}
+[ "$COMMAND" != "$_PARSED" ] || COMMAND=""
+[ "$COMMAND" != null ] || COMMAND=""
 
 # If we couldn't parse the command, allow it (don't block on parse errors)
 [ -n "$COMMAND" ] || exit 0
+
+# The Monitor tool runs shell commands under the same permission rules as Bash, so the ask
+# rule for the Trash emptier prompts there too, with nothing watching for a parked session.
+# Registered for Monitor for this one check only: the emptier is never run through Monitor.
+if [ "$TOOL_NAME" = Monitor ]; then
+  if printf '%s' "$COMMAND" | tr -d "\"'\\\\[]{},\n" | tr '[:upper:]' '[:lower:]' | grep -Eq 'trash-e[a-z*?]*\.s|trash-e[*?]|trash-empty($|[^.a-z])'; then
+    echo "Blocked: the Monitor tool never runs ~/.megavibe/scripts/trash-empty.sh. Run it as a Bash command, typed exactly, only while the user is in the conversation to answer its approval prompt." >&2
+    exit 2
+  fi
+  exit 0
+fi
 
 # A formatter at the end of a pipeline otherwise hides the check's status from
 # the following destructive command. Keep this gate fork-free and before the
@@ -166,6 +182,17 @@ case "$_TE|$_TE_RAW" in
   *trash-e*|*/.m*|*launchctl*|*osascript*|*osacompile*|*crontab*|*terminal*|*iterm*)
     _TE_EXACT='^[[:space:]]*~/\.megavibe/scripts/trash-empty\.sh( --all)?[[:space:]]*$'
     if [[ $COMMAND =~ $_TE_EXACT ]]; then
+      # The approval prompt waits for an answer with no timeout: asked while nobody is
+      # there, it parks the whole session until someone returns. Refuse before the
+      # prompt instead (scripts/attendance.py; unknown keeps the prompt).
+      _TE_ATT="${MEGAVIBE_HOME:-$HOME/.megavibe}/scripts/attendance.py"
+      if [ -f "$_TE_ATT" ] && command -v python3 >/dev/null 2>&1; then
+        _TE_AWAY=$(printf '%s' "$INPUT" | python3 "$_TE_ATT" 2>/dev/null)
+        if [ $? = 1 ]; then
+          echo "Blocked: nobody is attending to answer the approval prompt for ~/.megavibe/scripts/trash-empty.sh (${_TE_AWAY:-not attended}). A prompt nobody answers parks this session until someone returns. Do not retry: record that the Trash needs emptying (an open decision for the user, with sizes from trash-review.py status) and continue with other work; offer the command again when the user is back in this conversation." >&2
+          exit 2
+        fi
+      fi
       exit 0
     fi
     _TE_WHY=""

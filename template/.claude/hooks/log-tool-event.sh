@@ -41,10 +41,10 @@ LOGDIR=".agent/LOGS"
 NUDGE_THRESHOLD=8
 NUDGE_REPEAT=20
 # Tiered proactive-compaction nudges (escalating urgency). Tier values are
-# computed at runtime as 50% / 75% / 90% of the model's effective auto-compact
-# threshold (set by the megavibe launcher via CLAUDE_CODE_AUTO_COMPACT_WINDOW;
-# clamps to model-native context). This guarantees all tiers fire BEFORE the
-# harness compacts, regardless of model size (1M Opus vs 200K Sonnet/Haiku).
+# computed at runtime as 50% / 75% / 90% of the point where this session
+# auto-compacts (compact-window.sh: the window in force, capped at the model's
+# context, less 33K). This keeps every tier BEFORE the harness compacts,
+# whatever the model size or the window the user or Claude Code chose.
 # Each tier fires AT MOST once per session until a higher tier is crossed;
 # the tier counter resets after an actual compaction event.
 TOKEN_COOLDOWN_SECS=300
@@ -303,11 +303,10 @@ COUNT=$(cat "$COUNTER_FILE" 2>/dev/null || echo "0")
 
 # --- Context pressure: tiered nudges + watcher ratio nudge ---
 # Runs on EVERY PostToolUse. Two distinct paths now:
-#   (a) Claude-facing tier nudges (50/75/90% of harness threshold) — only
-#       when the context-watcher is OFF; otherwise the watcher keeps
-#       .agent/ fresh and tier nudges become noise.
-#   (b) Model-facing nudge (the "ratio nudge") — fires once per
-#       session when the watcher IS on but context has grown faster than
+#   (a) Tier reminders (50/75/90% of harness threshold) when the watcher
+#       lacks a recent successful flush or has repeated failures.
+#   (b) The ratio reminder fires once per
+#       session when the watcher is healthy but context has grown faster than
 #       the watcher can keep up with (>400K tokens AND token-gain-per-hour
 #       to agent-write-per-hour ratio is poor). The statusline already
 #       shows token usage continuously, so this is rare and informational.
@@ -333,15 +332,16 @@ if [ "$IN_COOLDOWN" -eq 1 ] && [ -f "$COMPACT_TIER_FILE" ]; then
   echo "0" > "$COMPACT_TIER_FILE" 2>/dev/null || true
 fi
 
-# Watcher gate: if the context-watcher daemon is alive for this session
-# (named tmux session 'mvw-<sid>'), it is keeping .agent/ files fresh
-# between turns and Claude doesn't need in-session nudges to flush.
-# Suppress tier nudges entirely when watcher is active — they become noise
-# without value. The user can still see context size in the statusline.
-# When watcher is OFF (opted-out or prerequisites missing), tier nudges
-# remain the safety net.
+# Suppress reminders only after a durable flush within the last 15 minutes.
+# Two failed cycles restore reminders even while the tmux session stays alive.
+# Missing, malformed, future or expired health records keep the safety net on.
 WATCHER_ACTIVE=0
-if command -v tmux >/dev/null 2>&1 && tmux has-session -t "mvw-${SID}" 2>/dev/null; then
+if jq -e --argjson now "$(date +%s)" '
+     (.last_success | type) == "number" and (.failures | type) == "number"
+     and .last_success > 0 and .last_success <= $now
+     and ($now - .last_success) <= 900 and .failures >= 0 and .failures < 2
+   ' "$LOGDIR/.watcher-health.${SID_FULL}" >/dev/null 2>&1 \
+   && command -v tmux >/dev/null 2>&1 && tmux has-session -t "mvw-${SID}" 2>/dev/null; then
   WATCHER_ACTIVE=1
 fi
 
@@ -368,30 +368,9 @@ if [ "$IN_COOLDOWN" -eq 0 ] && [ "$WATCHER_ACTIVE" -eq 0 ] && [ -z "$_TE_AGENT" 
       fi
     fi
 
-    # Effective threshold = min(launcher WINDOW, model native) - 33K buffer.
-    # The harness clamps WINDOW to native context; tiers follow whichever is
-    # smaller. Sentinel 0 = "env unset" → use native ctx directly (no
-    # megavibe-imposed cap). Used to default to 533000 here; removed because
-    # the context-watcher now keeps .agent/ fresh out-of-band, and capping a
-    # 1M-context model at 500K wastes half the window.
-    COMPACT_WIN="${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-0}"
-
-    # Cache missing (statusline hasn't rendered yet for this session): infer
-    # from the launcher window. The harness clamps COMPACT_WIN to model-native
-    # context, so a >200K window can only mean a 1M-context model. Otherwise
-    # assume 200K-native — safe baseline for Sonnet/Haiku without [1m] variant.
-    # If COMPACT_WIN is also 0 (no env, no settings), we can't distinguish —
-    # default to 1M (Opus is the common 1M case; Sonnet/Haiku 200K users get
-    # statusline cache early and self-correct downward below).
-    if [ "$EFFECTIVE_CTX" -eq 0 ] 2>/dev/null; then
-      if [ "$COMPACT_WIN" -gt 200000 ] 2>/dev/null; then
-        EFFECTIVE_CTX=1000000
-      elif [ "$COMPACT_WIN" -eq 0 ] 2>/dev/null; then
-        EFFECTIVE_CTX=1000000
-      else
-        EFFECTIVE_CTX=200000
-      fi
-    fi
+    # Statusline not rendered yet for this session: assume 1M. A 200K model
+    # gets the statusline cache early and self-corrects downward.
+    [ "$EFFECTIVE_CTX" -eq 0 ] 2>/dev/null && EFFECTIVE_CTX=1000000
 
     # Empirical self-correct: if observed tokens exceed the supposed window
     # without any auto-compact firing, the cache is provably wrong (model was
@@ -403,12 +382,23 @@ if [ "$IN_COOLDOWN" -eq 0 ] && [ "$WATCHER_ACTIVE" -eq 0 ] && [ -z "$_TE_AGENT" 
       EFFECTIVE_CTX=1000000
     fi
 
-    # COMPACT_WIN=0 (sentinel for unset) means "no megavibe cap" → use native ctx.
-    if [ "$COMPACT_WIN" -gt 0 ] 2>/dev/null; then
-      EFFECTIVE_WIN=$(( COMPACT_WIN < EFFECTIVE_CTX ? COMPACT_WIN : EFFECTIVE_CTX ))
-    else
-      EFFECTIVE_WIN=$EFFECTIVE_CTX
-    fi
+    # The window compaction really uses in this session, which can be well
+    # below the context window (Claude Code's own "auto" is near 400K on
+    # current 1M models). compact-window.sh reads the variable, the launcher's
+    # --autocompact value and the settings files; "auto" on a 1M model is an
+    # assumption, since Claude Code tunes that window and does not expose it.
+    MODEL_ID=$(cat ".agent/LOGS/.model-id.${SID}" 2>/dev/null || true)
+    WIN_INFO=$(bash "$(dirname "$0")/compact-window.sh" window "$EFFECTIVE_CTX" "$MODEL_ID" 2>/dev/null) || WIN_INFO=""
+    EFFECTIVE_WIN=${WIN_INFO%%$'\t'*}
+    WIN_BASIS=$(printf '%s' "$WIN_INFO" | cut -f2)
+    # Helper missing or failed: the variable if it is a size, else the full
+    # window, or 400K on a 1M model (Claude Code's own default): early, not late.
+    case "$EFFECTIVE_WIN" in ''|*[!0-9]*)
+      WIN_BASIS=unknown; EFFECTIVE_WIN=${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}
+      case "$EFFECTIVE_WIN" in ''|*[!0-9]*|??????????*) EFFECTIVE_WIN=$EFFECTIVE_CTX; [ "$EFFECTIVE_CTX" -ge 1000000 ] && EFFECTIVE_WIN=400000 ;; esac
+      [ "$EFFECTIVE_WIN" -lt 100000 ] && EFFECTIVE_WIN=100000
+      [ "$EFFECTIVE_WIN" -gt "$EFFECTIVE_CTX" ] && EFFECTIVE_WIN=$EFFECTIVE_CTX ;;
+    esac
     THRESHOLD=$(( EFFECTIVE_WIN - 33000 ))
     [ "$THRESHOLD" -lt 50000 ] 2>/dev/null && THRESHOLD=50000  # sanity floor
     THRESHOLD_K=$(( THRESHOLD / 1000 ))
@@ -425,6 +415,10 @@ if [ "$IN_COOLDOWN" -eq 0 ] && [ "$WATCHER_ACTIVE" -eq 0 ] && [ -z "$_TE_AGENT" 
     else
       RUNWAY_DESC="~${RUNWAY_K}K to auto-compact at ~${THRESHOLD_K}K"
     fi
+    case "$WIN_BASIS" in
+      auto) RUNWAY_DESC="${RUNWAY_DESC} (assumed: Claude Code's auto window, which a hook cannot read; /autocompact shows the real one)" ;;
+      unknown) RUNWAY_DESC="${RUNWAY_DESC} (assumed: the window in force could not be read; /autocompact shows it)" ;;
+    esac
 
     # Tier thresholds as % of effective threshold — always fire below it.
     # Ratios 50/75/90: half-way is the earliest yellow, three-quarters urgent,
@@ -547,7 +541,7 @@ fi
 # scan on a transition; see its header). It runs under a kernel lock on
 # .disk-lock.<sid> (perl flock held by a perl supervisor for the helper's
 # whole run, non-blocking: a second caller skips at once; a crashed owner's
-# lock is released by the kernel, so there is no reclaim code) and a 25 s
+# lock is released by the kernel, so there is no reclaim code) and a 55 s
 # deadline (the supervisor kills the helper's process group; the helper bounds
 # its probe at 10 s and its scan at 8 s). Its stdout is the message; it is written to a file,
 # not a pipe, so a stalled grandchild cannot hold the wait open. Inside the
@@ -569,7 +563,7 @@ if [ "$DISK_CHECK_NOW" -eq 1 ] && [ "$IN_COOLDOWN" -eq 0 ]; then
       # a stalled df behind.
       my $reap = sub { kill "TERM", -$pid; select(undef, undef, undef, 0.3); kill "KILL", -$pid };
       $SIG{ALRM} = sub { $reap->(); exit 75 };
-      alarm 25; waitpid($pid, 0); my $rc = $? >> 8; $reap->(); exit $rc' \
+      alarm 55; waitpid($pid, 0); my $rc = $? >> 8; $reap->(); exit $rc' \
       "$DISK_LOCK_FILE" bash "$DISK_HELPER" > "$DISK_OUT_FILE" 2>/dev/null || true
   DISK_MSG=$(cat "$DISK_OUT_FILE" 2>/dev/null); rm -f "$DISK_OUT_FILE" 2>/dev/null || true
 fi
@@ -588,9 +582,8 @@ if [ "$IN_COOLDOWN" -eq 1 ]; then
   POST_COMPACT_GRACE=1
 fi
 
-# Threshold nudge (first hit) — suppressed during post-compact grace AND
-# when the context-watcher is alive (the watcher writes .agent/ between
-# turns; nagging Claude to flush is redundant and noisy).
+# Threshold reminders are suppressed during post-compact grace and while the
+# watcher has recent successful writes with fewer than two failed cycles.
 if [ "$POST_COMPACT_GRACE" -eq 0 ] && [ "$WATCHER_ACTIVE" -eq 0 ] && [ -z "$_TE_AGENT" ]; then
   if [ "$COUNT" -eq "$NUDGE_THRESHOLD" ] 2>/dev/null; then
     NUDGE_MSG="⚠️ $COUNT tool calls since last .agent/ update. Record current state now: .claude/hooks/agent-log.sh append (never edit FULL_CONTEXT.md, it is rendered), plus DECISIONS.md and TASKS.md where they changed."

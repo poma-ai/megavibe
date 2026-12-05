@@ -426,14 +426,40 @@ if [ -d "$M/.git" ] && [ -e "$N/memory.push" ]; then
   # A failing status (damaged index, lock held, timeout) must not read as "nothing changed".
   # Signing is off for these automatic commits: a signing agent is not reachable from a LaunchAgent, and a
   # user-wide commit.gpgsign=true would otherwise make every commit fail.
+  if ! python3 "$MH/scripts/git-size-guard.py" ignore-deliverables "$M" >"$N/memory-commit.log" 2>&1; then
+    log_once memory-ignore "memory: cannot ensure deliverables ignore; sync stopped"
+    exit 0
+  fi
+  if [ -s "$N/memory-commit.log" ]; then
+    log_once memory-deliverables "$(cat "$N/memory-commit.log")"
+  fi
+  # Recognize a successful manual push before new edits advance HEAD again.
+  if LOCAL=$(g rev-parse HEAD 2>/dev/null) && REMOTE=$(g rev-parse '@{u}' 2>/dev/null) && [ "$LOCAL" = "$REMOTE" ]; then
+    python3 "$MH/scripts/git-incoming.py" success "$M" >/dev/null 2>&1
+  fi
   if ! CHANGED=$(g status --porcelain 2>/dev/null); then
     log_once memory-status "memory: git status failed; nothing committed"
   elif [ -n "$CHANGED" ]; then
-    { g add -A && g -c user.name="$CNAME" -c user.email="$CMAIL" -c commit.gpgsign=false commit -q -m "auto: $(date '+%F %T') $NAME"; } >/dev/null 2>&1 \
-      || log_once memory-commit "memory: commit failed"
+    { python3 "$MH/scripts/git-size-guard.py" worktree "$M" && g add -A && python3 "$MH/scripts/git-size-guard.py" staged "$M" && g -c user.name="$CNAME" -c user.email="$CMAIL" -c commit.gpgsign=false commit -q -m "auto: $(date '+%F %T') $NAME"; } >"$N/memory-commit.log" 2>&1 \
+      || log_once memory-commit "memory: commit refused or failed; see $N/memory-commit.log"
   fi
   if LOCAL=$(g rev-parse HEAD 2>/dev/null) && REMOTE=$(g rev-parse '@{u}' 2>/dev/null); then
-    [ "$LOCAL" = "$REMOTE" ] || g push -q >/dev/null 2>&1 || log_once memory-push "memory: push failed"
+    if [ "$LOCAL" = "$REMOTE" ]; then
+      python3 "$MH/scripts/git-incoming.py" success "$M" >/dev/null 2>&1
+    elif python3 "$MH/scripts/git-incoming.py" blocked "$M" >/dev/null 2>&1; then
+      if python3 "$MH/scripts/git-size-guard.py" outgoing "$M" >>"$N/memory-push.log" 2>&1 && python3 "$MH/scripts/git-incoming.py" before "$M" >>"$N/memory-push.log" 2>&1; then
+        if g push -q >>"$N/memory-push.log" 2>&1; then
+          python3 "$MH/scripts/git-incoming.py" success "$M"
+        else
+          python3 "$MH/scripts/git-incoming.py" failed "$M"
+          log_once memory-push "memory: push failed; retries paused; see $N/memory-push.log"
+        fi
+      else
+        log_once memory-push "memory: push refused or inspection failed; see $N/memory-push.log"
+      fi
+    else
+      log_once memory-push "memory: auto-push paused; see $N/memory-push.log"
+    fi
   else
     log_once memory-rev "memory: cannot read HEAD or its upstream; nothing pushed"
   fi

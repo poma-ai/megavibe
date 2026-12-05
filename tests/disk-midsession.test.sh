@@ -57,8 +57,9 @@ run() {
 }
 due() { rm -f "$STAMP"; }          # no stamp: a check is due
 
-due; OUT=$(run CRIT)
+due; OUT=$(run CRIT); RC=$?
 check "due + CRITICAL: nudge fires with the sizes report" '[[ "$OUT" == *"Low disk space"* && "$OUT" == *"7.0 GB free"* ]]'
+check "critical warning is advisory for ordinary commands" '[ "$RC" = 0 ] && [[ "$OUT" == *"Other commands receive disk warnings only."* ]]'
 check "the level file records CRITICAL, the stamp is set" '[ "$(cat "$LEVEL")" = CRITICAL ] && [ -f "$STAMP" ]'
 
 P=$(probes); OUT=$(run CRIT Read)
@@ -187,12 +188,12 @@ check "no perl: no check, hook exits 0" '[ "$(probes)" = "$P" ] && [[ "$OUT" != 
 # disk-check.sh at SessionStart records level + stamp after warning, so the next
 # mid-session call neither probes nor repeats; a failed sizes scan still warns.
 rm -f "$LEVEL" "$STAMP"
-OUT=$(printf '{"session_id":"sid1","hook_event_name":"SessionStart","source":"compact"}' | HOME="$T/home" MV_FAKE=CRIT bash "$T/hooks/disk-check.sh" 2>/dev/null | jq -r '.hookSpecificOutput.additionalContext // ""')
+OUT=$(printf '{"session_id":"sid1","hook_event_name":"SessionStart","source":"compact"}' | HOME="$T/home" MV_FAKE=CRIT bash "$T/hooks/disk-check.sh" 2>/dev/null)
 check "disk-check.sh warned, wrote level and stamp" '[[ "$OUT" == *"Low disk space"* ]] && [ "$(cat "$LEVEL")" = CRITICAL ] && [ -f "$STAMP" ]'
 P=$(probes); OUT=$(run CRIT)
 check "the mid-session call after it: not due, no repeat" '[ "$(probes)" = "$P" ] && [[ "$OUT" != *"Low disk space"* ]]'
 echo OK > "$LEVEL"
-OUT=$(printf '{"session_id":"sid1"}' | HOME="$T/home" MV_FAKE=CRITNOSCAN bash "$T/hooks/disk-check.sh" 2>/dev/null | jq -r '.hookSpecificOutput.additionalContext // ""')
+OUT=$(printf '{"session_id":"sid1"}' | HOME="$T/home" MV_FAKE=CRITNOSCAN bash "$T/hooks/disk-check.sh" 2>/dev/null)
 check "disk-check.sh with a failed sizes scan still warns and records" '[[ "$OUT" == *"Low disk space"* && "$OUT" == *"did not finish"* ]] && [ "$(cat "$LEVEL")" = CRITICAL ]'
 echo OK > "$LEVEL"
 printf '{"session_id":"sid1"}' | HOME="$T/home" MV_FAKE=FAIL bash "$T/hooks/disk-check.sh" >/dev/null 2>&1
@@ -201,7 +202,7 @@ OUT=$(printf '{"session_id":"sid1","agent_id":"child"}' | HOME="$T/home" MV_FAKE
 check "disk-check.sh for a subagent's SessionStart (agent_id): silent, parent state untouched" '[ -z "$OUT" ] && [ "$(cat "$LEVEL")" = OK ]'
 OUT=$(printf '{"session_id":"sid1","source":"compact","transcript_path":"/x/sid1/subagents/agent-child.jsonl"}' | HOME="$T/home" MV_FAKE=CRIT bash "$T/hooks/disk-check.sh" 2>/dev/null)
 check "disk-check.sh for a subagent's compaction (transcript path): silent, parent state untouched" '[ -z "$OUT" ] && [ "$(cat "$LEVEL")" = OK ]'
-OUT=$(printf '{}' | HOME="$T/home" MV_FAKE=CRIT bash "$T/hooks/disk-check.sh" 2>/dev/null | jq -r '.hookSpecificOutput.additionalContext // ""')
+OUT=$(printf '{}' | HOME="$T/home" MV_FAKE=CRIT bash "$T/hooks/disk-check.sh" 2>/dev/null)
 check "disk-check.sh with no session id still warns" '[[ "$OUT" == *"Low disk space"* ]]'
 
 rm -f "$T/home/.megavibe/scripts/disk-watch.sh"

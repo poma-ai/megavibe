@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "enabled": false,
+  "providers": {
+    "claude": {
+      "hard_stop_actual_percent": 100,
+      "target_percent": 95,
+      "reserve_percent": 1,
+      "priority": 0,
+      "max_reading_age_seconds": 600,
+      "required_windows": ["weekly"],
+      "sprint": {"enabled": true, "within_hours": 4, "target_percent": 99, "max_unit_minutes": 30},
+      "tiers": {
+        "normal": {"model": "sonnet", "effort": "high"},
+        "conserve": {"model": "sonnet", "effort": "medium"},
+        "sprint": {"model": "opus", "effort": "high"},
+        "mechanical": {"model": "haiku", "effort": "low"},
+        "review": {"model": "sonnet", "effort": "high"}
+      }
+    },
+    "codex": {
+      "hard_stop_actual_percent": 100,
+      "target_percent": 95,
+      "reserve_percent": 1,
+      "priority": 0,
+      "max_reading_age_seconds": 600,
+      "required_windows": ["weekly", "five_hour"],
+      "sprint": {"enabled": true, "within_hours": 4, "target_percent": 99, "max_unit_minutes": 30},
+      "tiers": {
+        "normal": {"model": "gpt-6.1-sol", "effort": "high"},
+        "conserve": {"model": "gpt-6-luna", "effort": "medium"},
+        "sprint": {"model": "gpt-6-astra", "effort": "high"},
+        "mechanical": {"model": "gpt-6-luna", "effort": "low"},
+        "review": {"model": "gpt-6.1-sol", "effort": "high"}
+      }
+    }
+  },
+  "overrides": [
+    {
+      "id": "codex-before-reset",
+      "provider": "codex",
+      "starts_at": "2027-01-04T00:00:00Z",
+      "expires_at": "2027-01-06T12:00:00Z",
+      "weekly_reset_at": "2027-01-06T12:00:00Z",
+      "set": {"target_percent": 99, "priority": 10, "phase": "sprint"}
+    },
+    {
+      "id": "spare-claude-until-reset",
+      "provider": "claude",
+      "starts_at": "2027-01-04T00:00:00Z",
+      "expires_at": "2027-01-06T12:00:00Z",
+      "set": {"target_percent": 80, "priority": 0, "phase": "conserve"}
+    }
+  ]
+}

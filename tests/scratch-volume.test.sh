@@ -105,13 +105,16 @@ with patch.dict(os.environ, clear=False), patch.object(volume, "device", device)
         scripts.mkdir()
         for name in ("scratch-root.sh", "scratch-own.sh", "disk-watch.sh"):
             shutil.copy2(repo / "scripts" / name, scripts)
-        # Use the same device fixture through the installed root resolver.
+        # Use device and free-space fixtures in the subprocess too: the real
+        # scratch volume may be almost full, independently of this scenario.
         (scripts / "scratch-volume.py").write_text(f"""
 import runpy
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 module = runpy.run_path({str(repo / 'scripts/scratch-volume.py')!r})
+os.fstatvfs = lambda _: SimpleNamespace(f_flag=0, f_frsize=1024**3, f_bavail=100, f_blocks=100)
 mount = Path({str(mount)!r})
 def fixture_device(path):
     return os.stat(path).st_dev + int(path == mount or mount in Path(path).parents)
@@ -143,7 +146,8 @@ module['main'](sys.argv[1:])
         assert launch(alias, CLAUDE_CODE_TMPDIR="/chosen/missing") == "/chosen/missing"
         assert launch(alias, CLAUDE_CODE_TMPDIR="") == ""
         assert launch(alias, MEGAVIBE_SCRATCH_FOLLOWS_PROJECT="0") == "unset"
-        assert launcher.count('launch_claude --dangerously-skip-permissions') == 2
+        assert launcher.count('launch_claude --dangerously-skip-permissions') == 1
+        assert launcher.count('launch_claude ${PERMISSION_ARGS[@]+"${PERMISSION_ARGS[@]}"}') == 1
         (scripts / "scratch-volume.py").write_text(f"print({str(temp / 'missing')!r})")
         missing = subprocess.run([*command, alias], env=env, text=True, capture_output=True, check=True)
         assert missing.stdout == "unset\n" and missing.stderr.count("\n") == 1

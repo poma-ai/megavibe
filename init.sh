@@ -290,7 +290,9 @@ copy_if_missing() {
 # not exist yet, safety hooks included, and every tool call in the next
 # session failed on them until init.sh ran again.
 HOOKS_MISSING=0
-for hook in log-tool-event.sh block-dangerous-bash.sh block-public-push.sh rm-to-trash.sh block-stray-working-context.sh block-permission-hooks.sh nudge-native-tools.sh nudge-quiet-bash.sh enforce-pr-format.sh after-edit.sh reindex-agent.sh on-compact.sh on-pre-compact.sh on-session-start.sh on-session-end.sh scratch-end.sh scratch-tmpdir.sh scratch-orphans.sh start-context-watcher.sh start-poma-serve.sh revive-watcher.sh augment-search.sh resize-image.sh read-delta.sh read-coverage.sh truncate-verbose-bash.sh nudge-restart.sh announce-update.sh watch-background.sh redact-secrets.sh compaction-autopilot.sh compact-readiness.sh agent-log.sh cloud-token.sh disk-check.sh disk-midsession.sh usage-advisory.sh status-sync.sh rules-dedupe.sh trash-watch.sh; do
+# block-disk-growth.sh is a no-op for cached registrations in running sessions.
+# Keep syncing this retired hook so an older command parser cannot keep running.
+for hook in log-tool-event.sh block-disk-growth.sh block-dangerous-bash.sh env-dump-guard.sh block-public-push.sh rm-to-trash.sh block-stray-working-context.sh block-permission-hooks.sh nudge-native-tools.sh nudge-quiet-bash.sh enforce-pr-format.sh after-edit.sh reindex-agent.sh on-compact.sh on-pre-compact.sh on-session-start.sh on-session-end.sh scratch-end.sh scratch-tmpdir.sh scratch-orphans.sh start-context-watcher.sh start-poma-serve.sh revive-watcher.sh augment-search.sh resize-image.sh read-delta.sh read-coverage.sh truncate-verbose-bash.sh nudge-restart.sh announce-update.sh watch-background.sh redact-secrets.sh compaction-autopilot.sh compact-readiness.sh compact-window.sh agent-log.sh cloud-token.sh disk-check.sh disk-midsession.sh usage-advisory.sh status-sync.sh rules-dedupe.sh trash-watch.sh; do
   if [ -f "$TEMPLATE_DIR/.claude/hooks/$hook" ]; then
     atomic_install "$TEMPLATE_DIR/.claude/hooks/$hook" "$PROJECT/.claude/hooks/$hook" 755
     echo "  synced: .claude/hooks/$hook"
@@ -320,105 +322,54 @@ expand_hook_commands() {
   jq --arg root "$root/" --arg runner "$runner" '
     .hooks.PreToolUse[]?.hooks[]? |= (
       if (.command? // "" | test("^\\.claude/hooks/(block-dangerous-bash|block-public-push|rm-to-trash|enforce-pr-format|block-stray-working-context|block-permission-hooks)\\.sh$"))
-      then .command = $runner + "\"" + $root + .command + "\""
+      then .command = $runner + (($root + .command) | @sh)
       else . end
     )
     | walk(if type == "object" and .command? and (.command | startswith(".claude/hooks/"))
-           then .command = "\"" + $root + .command + "\"" else . end)' "$@"
+           then .command = (($root + .command) | @sh) else . end)' "$@"
 }
 
-# --- Merge hooks into .claude/settings.json (first time only) ---
-SETTINGS="$PROJECT/.claude/settings.json"
-# Per process: two overlapping init.sh runs on one project shared one fixed
-# .tmp name, so one truncated the file the other was installing and aborted.
-# The trap also removes it when a run is killed between write and install.
-SETTINGS_TMP="${SETTINGS}.tmp.$$"
-trap 'rm -f "$SETTINGS_TMP" 2>/dev/null || true' EXIT
-# A SIGKILLed run skips the trap; sweep its leftovers once they are clearly stale.
-find "$PROJECT/.claude/" -maxdepth 1 \( -name 'settings.json.tmp.*' -o -name 'settings.json.tmp' \) -mmin +10 -exec rm -f {} + 2>/dev/null || true
+# --- Prepare complete registrations before the settings transaction ---
 TEMPLATE_SETTINGS="$TEMPLATE_DIR/.claude/settings.json"
-
-# `-f` passes on a file the OS will not let us READ. An evicted iCloud file
-# (dataless, blocks=0) stats fine and then fails EPERM on open, so the jq merge
-# below died under `pipefail` with rc=2, having installed ZERO hooks and leaving
-# a settings.json.tmp behind — and the wrapper calls this script bare, so that
-# aborted the whole launch. Probe the read, and fall through to the create
-# branch when it fails.
-if [ -f "$SETTINGS" ] && ! head -c1 "$SETTINGS" >/dev/null 2>&1; then
-  echo "  warning: $SETTINGS exists but cannot be read — writing a fresh one" >&2
-  echo "           (an evicted iCloud file? \`brctl download\` rematerialises it;" >&2
-  echo "            the unreadable original is left untouched)" >&2
-  rm -f "${SETTINGS}.tmp" 2>/dev/null || true
-  SETTINGS_UNREADABLE=1
-else
-  SETTINGS_UNREADABLE=0
+if ! command -v jq >/dev/null 2>&1; then
+  echo "  warning: jq is unavailable; settings left unchanged" >&2
+  atomic_install "$TEMPLATE_SETTINGS" "$PROJECT/.claude/settings.megavibe.json"
+  exit 1
 fi
-if [ -f "$SETTINGS" ] && [ "$SETTINGS_UNREADABLE" = 0 ]; then
-  if command -v jq &>/dev/null; then
-    # Always sync hooks from template (infrastructure — matches hook script overwrite policy).
-    # One exception: UserPromptSubmit is union-merged (a project's own prompt hooks survive; megavibe's
-    # status-sync entry is replaced, not duplicated) because the template only started owning it with status-sync.
-    # Preserves any non-hooks keys (permissions, etc.) from existing settings
-    # plansDirectory: default it fleet-wide (set-if-absent) so plans persist into
-    # .agent/PLANS instead of the user-global ~/.claude/plans/, but never clobber a
-    # value the project set deliberately. Relative path resolves to project root.
-    jq -s '.[0] as $p | .[1] as $t | ($p * {hooks: $t.hooks}) | .plansDirectory = ($p.plansDirectory // $t.plansDirectory)
-        | .hooks.UserPromptSubmit = ((($p.hooks.UserPromptSubmit // []) | map(.hooks |= map(select(((.command // "") | test("^(\"[^\"]*\\.claude/hooks/status-sync\\.sh\"|[^ \"]*\\.claude/hooks/status-sync\\.sh)$")) | not))) | map(select((.hooks | length) > 0))) + ($t.hooks.UserPromptSubmit // []))' "$SETTINGS" "$TEMPLATE_SETTINGS" \
-      | expand_hook_commands \
-      > "$SETTINGS_TMP"
-    atomic_install "$SETTINGS_TMP" "$SETTINGS"
-    rm -f "$SETTINGS_TMP"
-    echo "  synced: .claude/settings.json (hooks)"
+if ! command -v python3 >/dev/null 2>&1 || [ ! -f "$SCRIPT_DIR/scripts/project-files.py" ]; then
+  echo "  error: python3 and scripts/project-files.py are required to safely update settings" >&2
+  exit 1
+fi
+# Ignore final settings and staging files before rendering or publishing paths.
+python3 "$SCRIPT_DIR/scripts/project-files.py" protect-metadata "$PROJECT"
+SETTINGS_TMP=$(mktemp "$PROJECT/.claude/.megavibe-tmp-settings-template.XXXXXX")
+trap 'rm -f "$SETTINGS_TMP" "$SETTINGS_TMP.filtered" 2>/dev/null || true' EXIT
+expand_hook_commands "$TEMPLATE_SETTINGS" > "$SETTINGS_TMP"
+
+# Install registrations absent from the fixed hook list before publication.
+# A missing template file must never leave a dangling generated registration.
+for _ref in $(jq -r '[.hooks // {} | .[]? | .[]? | .hooks[]? | .command // empty] | .[]' "$TEMPLATE_SETTINGS" \
+              | grep -oE '\.claude/hooks/[A-Za-z0-9._-]+\.sh' | sort -u); do
+  _base=$(basename "$_ref")
+  [ -f "$PROJECT/.claude/hooks/$_base" ] && continue
+  if [ -f "$TEMPLATE_DIR/.claude/hooks/$_base" ]; then
+    atomic_install "$TEMPLATE_DIR/.claude/hooks/$_base" "$PROJECT/.claude/hooks/$_base" 755
+    echo "  repaired: .claude/hooks/$_base (registered but not installed)"
   else
-    echo "  warning: .claude/settings.json exists but jq is not available to sync hooks"
-    echo "           Megavibe hooks saved to .claude/settings.megavibe.json for manual merge"
-    atomic_install "$TEMPLATE_SETTINGS" "$PROJECT/.claude/settings.megavibe.json"
+    jq --arg ref "$_ref" '
+      .hooks |= with_entries(.value |= (
+        map(.hooks |= map(select((.command // "" | contains($ref)) | not)))
+        | map(select((.hooks | length) > 0))))' "$SETTINGS_TMP" > "$SETTINGS_TMP.filtered"
+    mv -f "$SETTINGS_TMP.filtered" "$SETTINGS_TMP"
+    echo "  unregistered: $_base (no such hook in the template)"
   fi
-else
-  expand_hook_commands "$TEMPLATE_SETTINGS" > "$SETTINGS_TMP"
-  # Through atomic_install, not a bare `> "$SETTINGS"`. A redirect FOLLOWS a
-  # symlink, so when this branch is reached because the existing settings.json
-  # is an unreadable symlink, the redirect writes the unreadable target and
-  # fails — aborting the run with zero hooks installed, which is the whole
-  # failure this is recovering from. atomic_install replaces the link instead.
-  atomic_install "$SETTINGS_TMP" "$SETTINGS"
-  rm -f "$SETTINGS_TMP" 2>/dev/null || true
-  echo "  created: $SETTINGS"
-fi
+done
 
-# --- Every registration must point at a file that exists --------------------
-# settings.json and the hook list above are deployed separately, so they can
-# drift: on 2026-09-11 the deployed template's settings.json already named
-# cloud-token.sh while the deployed init.sh still listed kube-token.sh. The
-# merge wrote the new registration into a project and nothing installed the
-# file, so EVERY Bash call in that session printed
-#   PreToolUse:Bash hook error ... cloud-token.sh: No such file or directory
-# — dozens of lines per turn, in a session doing real work.
-#
-# Repair rather than warn: copy the hook if the template has it, otherwise drop
-# the registration. A pointer to a missing file has no useful middle state.
-if command -v jq >/dev/null 2>&1 && [ -f "$SETTINGS" ]; then
-  for _ref in $(jq -r '[.hooks // {} | .[]? | .[]? | .hooks[]? | .command // empty] | .[]' "$SETTINGS" 2>/dev/null \
-                | grep -oE '\.claude/hooks/[A-Za-z0-9._-]+\.sh' | sort -u); do
-    _base=$(basename "$_ref")
-    [ -f "$PROJECT/.claude/hooks/$_base" ] && continue
-    if [ -f "$TEMPLATE_DIR/.claude/hooks/$_base" ]; then
-      atomic_install "$TEMPLATE_DIR/.claude/hooks/$_base" "$PROJECT/.claude/hooks/$_base" 755
-      echo "  repaired: .claude/hooks/$_base (registered but not installed)"
-    elif jq --arg b "$_base" '
-           .hooks |= with_entries(
-             .value |= ( map(.hooks |= map(select(((.command // "") | contains($b)) | not)))
-                       | map(select((.hooks | length) > 0)) )
-           )' "$SETTINGS" > "$SETTINGS_TMP" 2>/dev/null; then
-      atomic_install "$SETTINGS_TMP" "$SETTINGS"
-      rm -f "$SETTINGS_TMP"
-      echo "  unregistered: $_base (no such hook in the template)"
-    else
-      rm -f "$SETTINGS_TMP"
-      echo "  ⚠  $_base is registered but missing, and could not be repaired" >&2
-    fi
-  done
-fi
+# Lock, snapshot, preserve ownership, merge, backup and publish in one helper.
+# A concurrent edit aborts instead of replacing settings with a stale merge.
+python3 "$SCRIPT_DIR/scripts/project-files.py" sync-settings "$PROJECT" < "$SETTINGS_TMP"
+rm -f "$SETTINGS_TMP"
+echo "  synced: .claude/settings.json (hooks)"
 
 if [ "$HOOKS_MISSING" -gt 0 ]; then
   echo "" >&2
@@ -527,10 +478,10 @@ else
 fi
 
 # Add megavibe entries to .gitignore (idempotent)
-GITIGNORE_ENTRIES=("CLAUDE.local.md" "events.jsonl")
+GITIGNORE_ENTRIES=("CLAUDE.local.md" "events.jsonl" "/.megavibe-work/")
 # Only add .claude/ subpaths if .claude/ isn't already gitignored as a whole
-CLAUDE_SUBPATH_ENTRIES=(".claude/hooks/" ".claude/rules/" ".claude/shared-memory-full.md" ".claude/skills/" ".claude/agents/" ".claude/settings.json")
-if [ -f "$PROJECT/.gitignore" ] || [ -d "$PROJECT/.git" ] || [ -f "$PROJECT/.git" ]; then
+CLAUDE_SUBPATH_ENTRIES=(".claude/hooks/" ".claude/rules/" ".claude/shared-memory-full.md" ".claude/skills/" ".claude/agents/" ".claude/settings.json" ".claude/settings.json.megavibe-backup*" ".claude/settings.local.json.megavibe-backup*" ".claude/megavibe-files.json")
+if [ -d "$PROJECT" ]; then
   [ -f "$PROJECT/.gitignore" ] || touch "$PROJECT/.gitignore"
   # If .claude/ is already ignored, skip all subpath entries
   if ! grep -qxF '.claude/' "$PROJECT/.gitignore" && ! grep -qxF '.claude' "$PROJECT/.gitignore"; then
@@ -546,15 +497,9 @@ if [ -f "$PROJECT/.gitignore" ] || [ -d "$PROJECT/.git" ] || [ -f "$PROJECT/.git
       echo "  added $entry to .gitignore"
     fi
   done
-  # One deliberate exception: an allow-list .gitignore (an exact `/*` line: everything ignored unless negated)
-  # that explicitly negates the folder (an exact `!megavibe-deliverables` line, with or without slashes) tracks
-  # it on purpose, as the PA memory repo of `megavibe node memory init` does. Only the deliverables rules below
-  # are skipped there; every other entry above is still added.
-  if grep -qx '/\*' "$PROJECT/.gitignore" && grep -qxE '!/?megavibe-deliverables/?' "$PROJECT/.gitignore"; then
-    echo "  skip: megavibe-deliverables rule (an allow-list .gitignore tracks the folder on purpose)"
   # The deliverables folder needs an EXACT rule (a comment or a negation that merely mentions the name is not one).
   # No trailing slash: "name/" matches directories only, and in a worktree the folder is a symlink.
-  elif ! grep -qxE '/?megavibe-deliverables/?' "$PROJECT/.gitignore"; then
+  if ! grep -qxE '/?megavibe-deliverables/?' "$PROJECT/.gitignore"; then
     echo "megavibe-deliverables" >> "$PROJECT/.gitignore"
     echo "  added megavibe-deliverables to .gitignore"
   fi
@@ -562,8 +507,8 @@ if [ -f "$PROJECT/.gitignore" ] || [ -d "$PROJECT/.git" ] || [ -f "$PROJECT/.git
   # does not ignore the folder, append the rule again so the last match wins.
   # Only an exit status of exactly 1 means "not ignored": git answers 128 for a path behind a symlink (the folder
   # IS a symlink in a `megavibe worktree`), and that must not read as "not ignored" on every launch.
-  if [ -e "$PROJECT/.git" ] && ! { grep -qx '/\*' "$PROJECT/.gitignore" && grep -qxE '!/?megavibe-deliverables/?' "$PROJECT/.gitignore"; }; then
-    if [ -L "$PROJECT/megavibe-deliverables" ]; then _probe="megavibe-deliverables"; else _probe="megavibe-deliverables/STATUS.md"; fi
+  if [ -e "$PROJECT/.git" ]; then
+    _probe="megavibe-deliverables"
     _rc=0; git -C "$PROJECT" check-ignore -q --no-index -- "$_probe" 2>/dev/null || _rc=$?   # (set -e: capture, never abort)
     if [ "$_rc" -eq 1 ]; then
       echo "megavibe-deliverables" >> "$PROJECT/.gitignore"
@@ -657,6 +602,12 @@ if [ -d "$HOME/.gemini" ] && command -v jq &>/dev/null; then
 fi
 
 echo ""
+# Record file checksums after installation. Command ownership was established
+# before publishing settings, so a retry need not wait for this final step.
+if [ -f "$SCRIPT_DIR/scripts/project-files.py" ] && command -v python3 >/dev/null 2>&1; then
+  python3 "$SCRIPT_DIR/scripts/project-files.py" record "$PROJECT"
+fi
+
 echo "Done. Megavibe is ready in: $PROJECT"
 echo ""
 echo "Next steps:"

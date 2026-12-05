@@ -54,6 +54,15 @@ EOF
 die() { printf 'worktrees-audit: %s\n' "$*" >&2; exit 2; }
 warn() { printf 'worktrees-audit: %s\n' "$*" >&2; }
 number() { [[ $1 =~ ^[0-9]{1,7}$ ]] || die "invalid number: $1"; }
+# Internal arrival check: reuse fresh remote verification from an explicit audit,
+# then run the SAME local assess() against the moved tree. Never fetch on a delete.
+TRASH_ORIGINAL='' TRASH_MOVED=''
+if [[ ${1:-} == trash-check ]]; then
+  [[ $# == 4 ]] || exit 2
+  TRASH_ORIGINAL=$2 TRASH_MOVED=$3
+  cd -- "$4" 2>/dev/null || exit 1
+  set -- trash-check
+fi
 CMD=${1:-help}
 [[ $# -eq 0 ]] || shift
 ROOTS=()
@@ -77,7 +86,7 @@ while [[ $# -gt 0 ]]; do
     *) die "unknown option: $1" ;;
   esac
 done
-case "$CMD" in help|-h|--help) usage; exit 0 ;; audit|remove-safe|scratch|caches) ;; *) usage >&2; exit 2 ;; esac
+case "$CMD" in help|-h|--help) usage; exit 0 ;; audit|remove-safe|scratch|caches|trash-check) ;; *) usage >&2; exit 2 ;; esac
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/worktrees-audit.XXXXXX")
 trap 'rm -rf -- "$WORK"' EXIT
@@ -168,6 +177,17 @@ verify_remotes() {
   done <<< "$remotes"
   [[ ${#REMOTE_TIPS[@]} -gt 0 && -n $DEFAULT_TIP ]] || return 0
   REMOTE_OK=yes
+  # Metadata only. A stale/missing receipt never establishes SAFE for arrival.
+  local receipts=${MEGAVIBE_HOME:-$HOME/.megavibe}/trash-audit
+  mkdir -p "$receipts" 2>/dev/null || return 0
+  python3 -I - "$receipts" "$COMMON" "$DEFAULT_TIP" "${REMOTE_TIPS[@]}" <<'PYPROOF' || :
+import hashlib, json, os, sys, tempfile, time
+root, common, default, *tips = sys.argv[1:]
+fd, path = tempfile.mkstemp(dir=root)
+with os.fdopen(fd, 'w') as f:
+    json.dump(dict(common=common, default=default, tips=tips, ts=time.time()), f)
+os.replace(path, os.path.join(root, hashlib.sha256(os.fsencode(common)).hexdigest()+'.json'))
+PYPROOF
 }
 
 # Inspect only this worktree's metadata, the common top level and common refs.
@@ -223,6 +243,11 @@ assess() {
       [[ $actual != / ]] || break
       actual=${actual%/*}; actual=${actual:-/}
     done
+  fi
+  if [[ $CMD == trash-check ]]; then
+    # PROJECT/START are the deleting session's cwd; protect the original launch tree.
+    case "$START/" in "$TRASH_ORIGINAL/"*) keep current-worktree ;; esac
+    WT=$TRASH_MOVED
   fi
   [[ $REMOTE_OK == yes ]] || keep remote-unverified
   SIZE=$(size_kb "$WT") || { SIZE='?'; keep unreadable-size; }
@@ -312,6 +337,8 @@ walk() {
       'branch refs/heads/'*) BRANCH=${token#branch refs/heads/} ;;
       detached) DETACHED=yes ;;
       locked|'locked '*) LOCKED=yes ;;
+      'prunable gitdir file points to non-existent location')
+        [[ $CMD == trash-check && $WT == "$TRASH_ORIGINAL" && ! -e $TRASH_ORIGINAL && ! -L $TRASH_ORIGINAL ]] || META_OK=no ;;
       bare|prunable|'prunable '*) META_OK=no ;;
       '')
         if [[ -n $WT && ( -z $target || $WT == "$target" ) ]]; then
@@ -432,4 +459,38 @@ caches() {
   done
   printf 'Sanctioned safe command: uv cache prune\n'
 }
-case "$CMD" in audit|remove-safe) worktrees ;; scratch) scratch ;; caches) caches ;; esac
+trash_check() {
+  COMMON=$(git -C "$TRASH_MOVED" rev-parse --git-common-dir 2>/dev/null) || return 1
+  case "$COMMON" in /*) ;; *) COMMON=$TRASH_MOVED/$COMMON ;; esac
+  COMMON=$(cd "$COMMON" && pwd -P) || return 1
+  local gitdir backpointer
+  gitdir=$(git -C "$TRASH_MOVED" rev-parse --absolute-git-dir) || return 1
+  [[ -f $TRASH_MOVED/.git && ! -L $TRASH_MOVED/.git && -f $gitdir/gitdir && ! -L $gitdir/gitdir ]] || return 1
+  backpointer=$(cat "$gitdir/gitdir") || return 1
+  [[ $backpointer == "$TRASH_ORIGINAL/.git" ]] || return 1
+  local receipts=${MEGAVIBE_HOME:-$HOME/.megavibe}/trash-audit
+  python3 -I - "$receipts" "$COMMON" > "$WORK/proof" <<'PYREAD' || return 1
+import hashlib, json, os, re, sys, time
+root, common = sys.argv[1:]
+try:
+    with open(os.path.join(root, hashlib.sha256(os.fsencode(common)).hexdigest()+'.json')) as f:
+        r = json.load(f)
+    if not (r['common'] == common and 0 <= time.time()-r['ts'] <= 300):
+        raise ValueError('stale or mismatched receipt')
+    if not (r['tips'] and all(re.fullmatch('[0-9a-f]{40,64}', x) for x in [r['default'], *r['tips']])):
+        raise ValueError('invalid receipt tips')
+    print(r['default'])
+    print('\n'.join(r['tips']))
+except (OSError, ValueError, KeyError, TypeError):
+    sys.exit(1)
+PYREAD
+  DEFAULT_TIP='' REMOTE_TIPS=()
+  while IFS= read -r tip; do
+    if [[ -z $DEFAULT_TIP ]]; then DEFAULT_TIP=$tip; else REMOTE_TIPS+=("$tip"); fi
+  done < "$WORK/proof"
+  REMOTE_OK=yes
+  git --git-dir="$COMMON" worktree list --porcelain -z > "$WORK/list" || return 1
+  walk "$TRASH_ORIGINAL" "$WORK/list" || return 1
+  [[ $VERDICT == SAFE ]]
+}
+case "$CMD" in trash-check) trash_check ;; audit|remove-safe) worktrees ;; scratch) scratch ;; caches) caches ;; esac

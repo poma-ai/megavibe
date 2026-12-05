@@ -1,3 +1,8 @@
+---
+name: prod-access-discipline
+description: Production access. Load before touching a live production system (a Kubernetes cluster, a managed database, a running service, an application connected to production data or side-effect channels), before any request or test against one, when you find harm your own work may be causing, and when you are blamed for an incident. Holds the exec-is-a-write rule and its guard, why a Deployment edit restarts it, classifying requests by their handler, staging wired to production data, light checks, the incident response steps and the timeline check.
+---
+
 # Production access discipline
 
 Rules for touching a live production system — a Kubernetes cluster, a managed
@@ -27,8 +32,8 @@ Two ways it bites:
   command fail.
 - **Escalation by increment.** `get secret` → `get pods` → `exec … env` →
   `exec … python`. Each step is a small delta on the last, so no step forces a
-  re-check of the category. The final command would never have passed on its
-  own; it passed because it was step four.
+  re-check of the category. An incremental change can let the final command pass
+  even when it would be rejected on its own.
 
 **Get the fact from the manifest instead.** `kubectl get`/`describe`, the image
 tag, the Deployment's env block, the sealed secret, the ConfigMap, the repo.
@@ -59,7 +64,7 @@ in the `default` namespace is untouched.
 - Go in deliberately: `MEGAVIBE_ALLOW_PROD_EXEC=1`, per session, when a human
   has decided to.
 
-Parsing uses Python's `shlex`, not a regex (a regex first cut was defeated by
+Parsing uses Python's `shlex`, not a regex (a regex can miss exec-class commands with
 `bash -c`, quoting, line continuations and `#` inside a word). Without
 `python3` the guard skips rather than blocks, as `rm-to-trash.sh` does; when
 `python3` is there but the check fails to run, it blocks if the text names an
@@ -92,8 +97,8 @@ runs against production data by what it is established to do, never by its URL,
 the page's name, the size of its output or its HTTP method: a GET does whatever
 the code behind it does, and legacy pages act on load.
 
-Example (2026-11-15): six plain GETs of a "read-only" admin page queued about
-70,000 mails; the page had been classified by its name and output size.
+A single plain GET of an admin page can queue mail to every active customer,
+even when the page looks read-only from its name and output size.
 
 - **Establish the effects of each route before you request it**, browser
   navigation included, from evidence that applies to it: the handler and what

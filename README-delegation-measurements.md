@@ -1,10 +1,10 @@
 # Delegation: measurements and history
 
-Evidence behind the rules in `template/CLAUDE.md` and `template/.claude/rules/` (mostly `delegation.md`, also `spinouts.md`). Moved out of those files on 2026-11-23 because they are loaded eagerly into every session and the instruction-file total passed the 150k-char limit; the rules there stay authoritative. This file is evidence and history: imperatives in the quoted text below are the original wording of rules that live in those files. Text is as moved, apart from bracketed notes and small edits that repair references.
+Evidence behind the rules in `template/CLAUDE.md` and the procedure skills (mostly `template/.claude/skills/delegation/SKILL.md`, also `spinouts`; both were rule files under `template/.claude/rules/` until 2026-11-27, which is what the dated entries below call `delegation.md` and `spinouts.md`). Moved out of those files on 2026-11-23 because they are loaded eagerly into every session and the instruction-file total passed the 150k-char limit; the rules there stay authoritative. This file is evidence and history: the quoted excerpts below include edits, and the installed protocol and skills remain authoritative.
 
-## Reasoning-effort/timeout asymmetry (2026-10-04)
+## Reasoning-effort/timeout asymmetry
 
-**Reasoning-effort/timeout asymmetry, found and fixed 2026-10-04.** `~/.codex/config.toml` had `model_reasoning_effort = "low"` while the Claude `reviewer` subagent ran `medium` (now `high`) — Codex, the *primary* reviewer by call volume, was configured to think less than its own fallback. Measured over September: of 1,015 `codex-review.sh`/`gemini-review.sh` calls, ~21.3% actually failed (10.5% timeout at the 300s default, 10.8% error — separate from the 1.9% that exited 4 as a deliberate `MEGAVIBE_REVIEWERS` skip, which is a setting, not a failure, and does not trigger a reviewer-fallback report). Each real failure on a review call falls through to the costlier Sonnet `reviewer` per the protocol's own fallback rule, which both inflates Claude spend and quietly erases the intended Codex-first ordering; non-review Codex calls (re-hydration) fall through to the `summarizer` subagent instead, per the chain above [the standard chain, in delegation.md under "Universal fallback principle"] — research is the documented exception (Gemini stays ahead of the subagent there; see the "Research memo" section of delegation.md [not in this file]). Bumped `model_reasoning_effort` to `high` directly in `~/.codex/config.toml` (a personal file, not this repo) and smoke-tested at the new setting: a small single-file review ran in 21s, well inside even the old 300s cap — but that was a trivial task, and real multi-file reviews that run tests will run longer at higher effort, which is why the timeout above doubled too [the `--timeout 600` advice in delegation.md, "Universal fallback principle"]. `~/.codex/sessions/` shows real, growing Codex usage (not idle) but at roughly 7% of Claude's measured call volume over the same window — directional evidence of headroom, not a measured quota ceiling, since one `codex exec` call can cover what several Claude turns do. A/B'd once since (2026-10-05): `gpt-6.1-sol` vs. `gpt-6-astra`, both at `high` effort, same real review task. Same ship verdict, comparable depth, astra marginally faster this run. No clear win on n=1 — kept `sol` as the default rather than switch on a tie. The backend comparison [below, under "Summarisation backend comparison"] measured summarisation, not review quality, and explicitly found astra's longer summary wasn't a more accurate one, so that comparison doesn't carry over; revisit the model choice if more review trials show a consistent gap either way.
+**Reasoning-effort/timeout asymmetry.** With `model_reasoning_effort = "low"` in `~/.codex/config.toml`, the primary reviewer can run at lower effort than its fallback. Measured over September: of 1,015 `codex-review.sh`/`gemini-review.sh` calls, ~21.3% actually failed (10.5% timeout at the 300s default, 10.8% error — separate from the 1.9% that exited 4 as a deliberate `MEGAVIBE_REVIEWERS` skip, which is a setting, not a failure, and does not trigger a reviewer-fallback report). Each real failure on a review call falls through to the costlier Sonnet `reviewer` per the protocol's own fallback rule, which both inflates Claude spend and quietly erases the intended Codex-first ordering; non-review Codex calls (re-hydration) fall through to the `summarizer` subagent instead, per the chain above [the standard chain, in delegation.md under "Universal fallback principle"] — research is the documented exception (Gemini stays ahead of the subagent there; see the "Research memo" section of delegation.md [not in this file]). A small single-file review at `model_reasoning_effort = "high"` ran in 21s, inside the 300s default. Real multi-file reviews that run tests at higher effort can take longer, so the advice is `--timeout 600` [in delegation.md, "Universal fallback principle"]. `~/.codex/sessions/` shows real, growing Codex usage (not idle) but at roughly 7% of Claude's measured call volume over the same window — directional evidence of headroom, not a measured quota ceiling, since one `codex exec` call can cover what several Claude turns do. A/B'd once (2026-10-05): `gpt-6.1-sol` vs. `gpt-6-astra`, both at `high` effort, same real review task. Same ship verdict, comparable depth, astra marginally faster this run. No clear win on n=1 — kept `sol` as the default rather than switch on a tie. The backend comparison [below, under "Summarisation backend comparison"] measured summarisation, not review quality, and explicitly found astra's longer summary wasn't a more accurate one, so that comparison doesn't carry over; revisit the model choice if more review trials show a consistent gap either way.
 
 ## Summarisation backend comparison (2026-09-18)
 
@@ -26,11 +26,11 @@ Nothing was invented by any of them — every claim traced back to the input. Li
 
 
 
-**A third conclusion, from the Haiku row above: a smaller model isn't a worse summary either, at least once.** Haiku's output matched the sonnet subagent's named-specifics density (commits, PR numbers, task IDs, acceptance criteria) at half Sonnet's per-token price and fewer total tokens, with one self-corrected hiccup (1 of 4 Read calls errored, presumably a chunk-boundary miss, and it recovered without being told to). This is **n=1 on a single real input, not a repeat of the controlled 4-way test above** — the original input file no longer exists to re-run it on. `summarizer.md` stays pinned to `sonnet` until a second run confirms this isn't a fluke; `general-purpose` + `model: haiku` is worth reaching for directly on read-and-summarize tasks with no judgment call in them (a context digest, not a decision) in the meantime.
+**A third conclusion, from the Haiku row above: a smaller model isn't a worse summary either, at least once.** Haiku's output matched the sonnet subagent's named-specifics density (commits, PR numbers, task IDs, acceptance criteria) at half Sonnet's per-token price and fewer total tokens, with 1 of 4 Read calls returning an error (possibly a chunk-boundary miss) and automatic recovery. This is **n=1 on a single real input, not a repeat of the controlled 4-way test above**; that input is unavailable for a repeat. `summarizer.md` stays pinned to `sonnet` until a second run confirms this isn't a fluke; `general-purpose` + `model: haiku` is worth reaching for directly on read-and-summarize tasks with no judgment call in them (a context digest, not a decision) in the meantime.
 
 ## Codex quota day, Gemini as lone reviewer
 
-**A Codex quota day is the weakest configuration megavibe has.** Reviews, re-hydration and the watcher's five-minute flush all draw on the same subscription; on the day these numbers were measured, Codex was exhausted for ~3 hours, leaving reviews to the `reviewer` subagent plus `gemini-review.sh --as-reviewer --fallback --pro` — the same audit recorded Gemini alone approving five changes with real blockers. On a quota day: **treat every Gemini finding as a lead to reproduce and every Gemini verdict as unverified**, say so in the synthesis, and prefer holding a risky merge over shipping on one unreproduced review. `megavibe reviewers set all` pays for the third opinion every day instead of relying on it only when the primary is down.
+**A Codex quota day is the weakest configuration megavibe has.** Reviews, re-hydration and the watcher's five-minute flush all draw on the same subscription; quota exhaustion can leave reviews to the `reviewer` subagent plus `gemini-review.sh --as-reviewer --fallback --pro`. In one audit, Gemini alone gave five SHIP verdicts on changes with confirmed blockers. On a quota day: **treat every Gemini finding as a lead to reproduce and every Gemini verdict as unverified**, say so in the synthesis, and prefer holding a risky merge over shipping on one unreproduced review. `megavibe reviewers set all` pays for the third opinion every day instead of relying on it only when the primary is down.
 
 ## Why the reviewer subagent runs at effort high (2026-10-04)
 
@@ -42,7 +42,7 @@ The honest cost of this trade: an intermediate reviewer's mistake can shape the 
 
 ## Paired-review yield, 2026-10-09
 
-**Measured 2026-10-09, and the decision it led to.** Across 31 paired rounds in six sessions (Codex and the `reviewer` subagent each reviewed the candidate of that round, which evolved between rounds) there were 201 distinct blocker/P1/P2 findings, counted by the analysing agents' judgement of "the same defect", so every percentage below is an observational estimate: about 28% found by both, about 42% by Codex only, about 30% by the subagent only. So Codex alone would have covered about 70% and the subagent alone about 58%: the two are NOT redundant, and a "second only if the first is clean" gate would almost never run it (Codex said "do not ship" in 28 of 31 rounds). The ship round therefore normally keeps two independent readers, with composition chosen by the allocation rule [in delegation.md, "Allocate every ship reader"]. The cost side: one 9-round PR spent about 950K Claude tokens on the subagent (about 100K per round measured there; ~180-200K on larger inputs), and from the sixth round on most findings were bugs introduced by the previous round's fixes. The repo owner decided: both readers only on the ship round. Read it as a COST decision, not a yield one: on any intermediate round the second reader's findings (about 30% of the serious ones) are not found then, they surface at the ship round, and a ship round that returns blockers is followed by normal rounds and then a NEW full-set ship round on the final state, so the saving is on the rounds in between. Caveats: the subagent often ran after Codex's fixes had landed (inflating its unique count); the two samples disagree (on one narrow shell change, 7 paired rounds, the subagent alone found 1 of 16 serious findings; on five wider protocol, security and multi-file sessions, 24 paired rounds, it alone found 56 of 185); no transcript contains a higher-effort single reviewer.
+**Measured 2026-10-09, and the decision it led to.** Across 31 paired rounds in six sessions (Codex and the `reviewer` subagent each reviewed the candidate of that round, which evolved between rounds) there were 201 distinct blocker/P1/P2 findings, counted by the analysing agents' judgement of "the same defect", so every percentage below is an observational estimate: about 28% found by both, about 42% by Codex only, about 30% by the subagent only. So Codex alone would have covered about 70% and the subagent alone about 58%: the two are NOT redundant, and a "second only if the first is clean" gate would almost never run it (Codex said "do not ship" in 28 of 31 rounds). The ship round therefore normally keeps two independent readers, with composition chosen by the allocation rule [in delegation.md, "Allocate every ship reader"]. The cost side: in one nine-round sample, subagent reviews used about 950K Claude tokens in total, roughly 100K per round; larger inputs measured about 180-200K per round. In that nine-round sample, most findings from round six onward concerned defects introduced by the preceding round's fixes. The repo owner decided: both readers only on the ship round. Read it as a COST decision, not a yield one: on any intermediate round the second reader's findings (about 30% of the serious ones) are not found then, they surface at the ship round, and a ship round that returns blockers is followed by normal rounds and then a NEW full-set ship round on the final state, so the saving is on the rounds in between. Caveats: the subagent often ran after Codex's fixes had landed (inflating its unique count); the two samples disagree (on one narrow shell change, 7 paired rounds, the subagent alone found 1 of 16 serious findings; on five wider protocol, security and multi-file sessions, 24 paired rounds, it alone found 56 of 185); no transcript contains a higher-effort single reviewer.
 
 ## Cache heartbeat: measured, verdict unresolved (2026-10-04/05)
 
@@ -52,64 +52,52 @@ Proposed once: ping an idle session every ~50 min (under the 1h ephemeral cache 
 
 ## Codex MCP server removal (codex-cli 0.154.0, 2026-09-10)
 
-**There is no Codex MCP server, since codex-cli 0.154.0 (2026-09-10).** That release deleted the `mcp-server` subcommand — `strings` on the native binary returns zero occurrences, so it is gone from compiled code, not just from help; `codex mcp` now manages Codex as a *client* (list/get/add/remove/login/logout). Do not try to register it, and do not read `CONNECTION_CLOSED` from a `codex` MCP entry as a network fault: codex forwards an unrecognised subcommand to the interactive CLI as a prompt, the TUI starts, dies with "stdin is not a terminal", and the pipe closes mid-handshake. The error never names the real cause, which is why this read as an outage for hours. `setup.sh` removes the dead registration; `on-session-start.sh` asserts `codex exec` exists rather than assuming it.
+**There is no Codex MCP server, since codex-cli 0.154.0 (2026-09-10).** That release deleted the `mcp-server` subcommand — `strings` on the native binary returns zero occurrences, so it is gone from compiled code, not just from help; `codex mcp` now manages Codex as a *client* (list/get/add/remove/login/logout). Do not try to register it, and do not read `CONNECTION_CLOSED` from a `codex` MCP entry as a network fault: codex forwards an unrecognised subcommand to the interactive CLI as a prompt, the TUI starts, dies with "stdin is not a terminal", and the pipe closes mid-handshake. The error never names the real cause. `setup.sh` removes the dead registration; `on-session-start.sh` asserts `codex exec` exists rather than assuming it.
 
-## Model steering table: rows moved whole
+## Model steering table: selected rows
 
 | Role | Model | Effort | Why | Confidence |
 |---|---|---|---|---|
-| Main/captain (your own session) | Opus for most work; Fable for one deep, continuous, hard thread; Sonnet for routine work | session default | Fable is 2.5x Opus per token — reserve it for sustained hard reasoning in a SINGLE context. Avoid using it to fan out across many project contexts at once: each pays its own fresh floor regardless of model, so that step should run the cheapest model ADEQUATE for the judgment that step actually needs — not automatically the cheapest available, and not the priciest by default either (reported from a 2026-10-04 transcript audit on one machine, not yet written to a durable record: 5 projects' first calls within 50s on 2026-09-28, ~1.83M fresh tokens, ~97% of that day's Fable cost) | reported, not independently re-checked — see caveat |
-| Codex, reviews | `gpt-6.1-sol` | **high** | was `low` (a real misconfiguration — Codex, the primary reviewer by volume, was thinking less than its own Sonnet fallback; fixed). A/B'd once against `gpt-6-astra` on a real review task: same verdict, comparable depth, astra actually faster this run — no clear win, kept `sol` as the default rather than switch on an n=1 tie | fixed; model choice inconclusive, revisit if evidence accumulates |
+| Main/captain (your own session) | Opus for most work; Fable for one deep, continuous, hard thread; Sonnet for routine work | session default | Fable is 2.5x Opus per token — reserve it for sustained hard reasoning in a SINGLE context. Avoid using it to fan out across many project contexts at once: each pays its own fresh floor regardless of model, so that step should run the cheapest model ADEQUATE for the judgment that step actually needs — not automatically the cheapest available, and not the priciest by default either (a transcript audit without a durable record reported 5 projects’ first calls within 50s, ~1.83M fresh tokens, ~97% of the sampled day’s Fable cost) | reported, not independently re-checked — see caveat |
+| Codex, reviews | `gpt-6.1-sol` | **high** | A/B'd once against `gpt-6-astra` on a real review task: same verdict, comparable depth, astra actually faster this run — no clear win, kept `sol` as the default rather than switch on an n=1 tie | model choice inconclusive, revisit if evidence accumulates |
 
-What this table is *not*: a result of finding one mega-pattern in aggregate error rates (there wasn't one — tool-call error rates sit flat at 1-4% across every model/effort combo, most likely task-difficulty confound rather than model quality signal). It's task-shape-based reasoning plus the handful of things that WERE directly measurable (the Haiku test, the Codex misconfiguration, the Codex A/B) — formalized so the next session doesn't have to re-derive it. Two reported findings — the Main/captain row's incident citation above, and the "## Cache heartbeat" section [above in this file] — come from one machine's transcript audit and haven't been written to a durable record or independently reproduced. Treat those two as leads, not settled fact, until they are.
+What this table is *not*: a result of finding one mega-pattern in aggregate error rates (there wasn't one — tool-call error rates sit flat at 1-4% across every model/effort combo, most likely task-difficulty confound rather than model quality signal). It's task-shape-based reasoning plus the handful of things that WERE directly measurable (the Haiku test, the Codex timing data, the Codex A/B) — formalized so the next session doesn't have to re-derive it. Two reported findings — the Main/captain row's cost estimate above, and the "## Cache heartbeat" section [above in this file] — come from a single-machine transcript audit and haven't been written to a durable record or independently reproduced. Treat those two as leads, not settled fact, until they are.
 
-## Text removed from delegation.md on 2026-11-23 (verbatim fragments)
+## Extracts from delegation.md, 2026-11-23 (edited)
 
-- [sandbox note, codex-review.sh paragraph] until 2026-10-15 the sandbox was strictly read-only and 22 of 23 reviews in one session said they could not create a scratch file and reviewed by reading, which is the "reviewer that only reads the diff" failure this protocol names.
+- [sandbox note, codex-review.sh paragraph] in one sample of 23 reviews under a strictly read-only sandbox, 22 reported that they could not create a scratch file and reviewed by reading alone, which is the "reviewer that only reads the diff" failure this protocol names; a writable scratch directory lets reviewers run harnesses.
 
 -  `exec` has no interactive approver, and the wrapper pins `approval_policy="never"` so a user's on-request or auto-review setting cannot approve an escalation; the elicitation problem that `codex-approval-never.sh` existed for cannot arise. That hook is therefore gone from the template and from new projects; existing projects keep an inert copy, since pruning it would mean a settings.json migration for zero behavioural gain — re-running `init.sh` drops the registration anyway. One caveat if you never re-init: that copy matches the tool NAME `mcp__codex__codex`, so a third-party MCP server registered under the name `codex` (which the cleanup deliberately does not delete) would have its input rewritten by a hook written for a different server.
 
--  *(Found 2026-10-05: this line previously scoped "sanctioned" too narrowly, contradicting the Tool routing table and non-negotiable 4, both of which already required `--pro` on every reviewer-role Gemini call, review-tier or not — pre-existing, not introduced by the change in this diff.)*
+-  *(Use `--pro` on every reviewer-role Gemini call, whatever the review tier.)*
 
 - it moves events older than 30 days into the snapshot (`--before YYYY-MM-DD` to choose the cutoff), no content is lost, and `FULL_CONTEXT.md` renders the same apart from one `registers-fold-cutoff` comment line; it refuses while events are uncovered, so review the registers and run `compact-readiness.sh --mark` first. Re-hydration reads a bounded slice of it (`/rehydrate`), so the size of the rendered file is not a problem in itself. The old procedure (send the file to a backend, delete the lines it names, append a compaction note) is retired for exactly that reason; `/prune-context` is kept only for old projects that still hand-append to `FULL_CONTEXT.md`.
 
-## Second extraction, 2026-11-23 (review round on PR #120; verbatim originals)
+## Second extraction, 2026-11-23
 
 ### Gemini as the no-Codex alternative: full text
 
-**Without Codex, Gemini is the (metered) alternative for non-review work — and only then.** Added 2026-10-08 after finding teammates with no Codex at all, for whom every re-hydration otherwise cost ~125K tokens of their own Claude quota. `reviewers.sh digest-chain` prints `codex subagent` where `codex exec` works (or the probe cannot tell), `gemini subagent` where it answered "unusable" and a `$GEMINI_API_KEY` is set, and `subagent` otherwise; the Claude subagent is printed last; allocation below chooses the first backend among those available. On a machine WITH Codex, `gemini-review.sh` refuses general (non-`--as-reviewer`) calls outright (exit 4; `MEGAVIBE_GEMINI_DIGEST=1` overrides), so Gemini cannot quietly become a third paid path. Where it is allowed, every call is rationed by the script itself, not by this text: flash-lite at thinkingLevel low only (a `--pro` or `--auto` outside a review is downgraded), output capped at 12000 tokens and input at 300 KB, at most 40 general calls and an estimated $1.00 per local day (`MEGAVIBE_GEMINI_DAILY_CALLS`, `MEGAVIBE_GEMINI_DAILY_USD`, `MEGAVIBE_GEMINI_MAX_INPUT_KB`, `MEGAVIBE_GEMINI_MAX_OUT`; a daily cap of 0 or an unreadable value switches general use off). Each call is reserved in the ledger under a lock BEFORE it is sent (a call that fails after sending still counts) and an unreadable or unwritable ledger refuses; the context watcher may use at most 60% of the day so `/rehydrate` keeps a share; the lock needs `perl`, without it general calls refuse and `digest-chain` does not advertise Gemini, exit 5 when a cap is hit so the caller falls through to the subagent, and every call logged to `~/.megavibe/gemini-usage.jsonl` (`gemini-review.sh --budget` shows today's). The context watcher — the heaviest recurring caller — goes through the same script and flushes at half rate while Gemini is its backend. Reviews are never refused by these caps (a skipped review is worse than a spent cent) but are logged and count toward the day's spend. The dollar figure is an estimate priced on the high side (`MEGAVIBE_GEMINI_PRICES` tunes it), not a bill; the API key's own project budget is the real ceiling.
+**Without Codex, Gemini is the (metered) alternative for non-review work — and only then.** Added 2026-10-08 because without Codex a re-hydration that falls through to the subagent can cost ~125K tokens of Claude quota. `reviewers.sh digest-chain` prints `codex subagent` where `codex exec` works (or the probe cannot tell), `gemini subagent` where it answered "unusable" and a `$GEMINI_API_KEY` is set, and `subagent` otherwise; the Claude subagent is printed last; allocation below chooses the first backend among those available. On a machine WITH Codex, `gemini-review.sh` refuses general (non-`--as-reviewer`) calls outright (exit 4; `MEGAVIBE_GEMINI_DIGEST=1` overrides), so Gemini cannot quietly become a third paid path. Where it is allowed, every call is rationed by the script itself, not by this text: flash-lite at thinkingLevel low only (a `--pro` or `--auto` outside a review is downgraded), output capped at 12000 tokens and input at 300 KB, at most 40 general calls and an estimated $1.00 per local day (`MEGAVIBE_GEMINI_DAILY_CALLS`, `MEGAVIBE_GEMINI_DAILY_USD`, `MEGAVIBE_GEMINI_MAX_INPUT_KB`, `MEGAVIBE_GEMINI_MAX_OUT`; a daily cap of 0 or an unreadable value switches general use off). Each call is reserved in the ledger under a lock BEFORE it is sent (a call that fails after sending still counts) and an unreadable or unwritable ledger refuses; the context watcher may use at most 60% of the day so `/rehydrate` keeps a share; the lock needs `perl`, without it general calls refuse and `digest-chain` does not advertise Gemini, exit 5 when a cap is hit so the caller falls through to the subagent, and every call logged to `~/.megavibe/gemini-usage.jsonl` (`gemini-review.sh --budget` shows today's). The context watcher — the heaviest recurring caller — goes through the same script and flushes at half rate while Gemini is its backend. Reviews are never refused by these caps (a skipped review is worse than a spent cent) but are logged and count toward the day's spend. The dollar figure is an estimate priced on the high side (`MEGAVIBE_GEMINI_PRICES` tunes it), not a bill; the API key's own project budget is the real ceiling.
 
 ### codex-review.sh paragraph: full text
 
-**Use `~/.megavibe/scripts/codex-review.sh`**, which mirrors `gemini-review.sh`'s interface: `--prompt`/`--prompt-file` plus `FILE...`, files appended as `===== path =====` blocks, `--out`, `--model`, `--timeout` (default 300s, exit 124 on timeout so the chain falls through instead of hanging). The project under review is never writable and there is **no `--sandbox` flag** — passing one is refused (exit 2), as are `--approve-for-me`, `--full-auto` and `--dangerously-bypass-approvals-and-sandbox`. Under `--as-reviewer` Codex runs with a throwaway **scratch directory** as its working directory (writable, `TMPDIR` inside it, deleted on exit; network off; `/tmp` and the project read-only, measured with a canary file), so it can write and run the harnesses a review needs. Both modes also pass `--ignore-rules`: a user's codex exec-policy rules (`$CODEX_HOME/rules`, which codex writes when someone answers "always allow") run an allowed command outside any sandbox and re-opened the project, `$HOME`, `/tmp` and the network (found 2026-10-15 with the real codex, in strict mode too). Not covered: a `notify` command or MCP server in the user's own codex config runs as part of codex itself. `--strict` or `MEGAVIBE_CODEX_SCRATCH=0` restores a fully read-only run; the non-review uses (`/rehydrate`, summaries, memos) stay strict, `--scratch` opts them in. `exec` has no interactive approver and the wrapper pins `approval_policy="never"`, so a user's on-request or auto-review setting cannot approve an escalation; `codex-approval-never.sh` is gone from the template and from new projects; existing projects keep an inert copy, and re-running `init.sh` drops its registration. If you never re-init, that copy matches the tool name `mcp__codex__codex`, so a third-party MCP server named `codex` would have its input rewritten by it (history: **`README-delegation-measurements.md`**).
+**Use `~/.megavibe/scripts/codex-review.sh`**, which mirrors `gemini-review.sh`'s interface: `--prompt`/`--prompt-file` plus `FILE...`, files appended as `===== path =====` blocks, `--out`, `--model`, `--timeout` (default 300s, exit 124 on timeout so the chain falls through instead of hanging). The project under review is never writable and there is **no `--sandbox` flag** — passing one is refused (exit 2), as are `--approve-for-me`, `--full-auto` and `--dangerously-bypass-approvals-and-sandbox`. Under `--as-reviewer` Codex runs with a throwaway **scratch directory** as its working directory (writable, `TMPDIR` inside it, deleted on exit; network off; `/tmp` and the project read-only, measured with a canary file), so it can write and run the harnesses a review needs. Both modes also pass `--ignore-rules`: a user's codex exec-policy rules (`$CODEX_HOME/rules`, which codex writes when someone answers "always allow") can run an allowed command outside any sandbox and reopen the project, `$HOME`, `/tmp` and the network, even in strict mode. Not covered: a `notify` command or MCP server in the user's own codex config runs as part of codex itself. `--strict` or `MEGAVIBE_CODEX_SCRATCH=0` restores a fully read-only run; the non-review uses (`/rehydrate`, summaries, memos) stay strict, `--scratch` opts them in. `exec` has no interactive approver and the wrapper pins `approval_policy="never"`, so a user's on-request or auto-review setting cannot approve an escalation; `codex-approval-never.sh` is gone from the template and from new projects; existing projects keep an inert copy, and re-running `init.sh` drops its registration. If you never re-init, that copy matches the tool name `mcp__codex__codex`, so a third-party MCP server named `codex` would have its input rewritten by it (history: **`README-delegation-measurements.md`**).
 
 ### The sweep gate: full text with the 2026-11-19 audit
 
-**The sweep is enforced, not remembered (added 2026-11-16, tightened 2026-11-19).** The step below was skipped almost every time it relied on memory, so `codex-review.sh` and `claude-review.sh` refuse an `--as-reviewer` call (exit 6) unless the amass ledger holds an `amass.sh run` for the directory you run in (full path; rows from before the path was recorded match on the basename) from the last 120 minutes (`MEGAVIBE_AMASS_GATE_MINS`) in which at least one call succeeded and, in a git checkout, of the same content: the run records a tree hash of the tracked files, taken when it froze its input (every `.agent/` and `megavibe-deliverables/` left out), so a fix edit or fix commit after the sweep needs a new sweep, while committing exactly the swept content does not. The only waivers are `--no-amass "oversize: ..."` (the files handed to the reviewer, data files left out, exceed 140 KB: amass caps its whole prompt at 150 KB) and `--no-amass "prose: ..."` (every file, and every path in a passed `.patch`/`.diff`, is prose or data), both checked by the script, and `--no-amass "hotfix: ..."`, accepted unchecked but shown as an owed sweep at session start and in `tick.sh` until a sweep runs in that directory. Any other reason is refused (exit 2): "the sweep ran earlier on the branch", "a small diff" and "another author's PR" are not waivers (an audit of 71 free-text waivers on 2026-11-19 found about 52 outside the exemptions, and readers found defects in most of the waived re-review rounds). A `--dry-run` does not count. `MEGAVIBE_AMASS_GATE=0` switches the gate off. Outside git, and for untracked files, only the window applies. The `reviewer` subagent is not a script and is not gated: run the sweep before it by the same rule, and say in the round if you waived it. Detail: `scripts/amass-gate.sh`.
+**The sweep is enforced, not remembered (added 2026-11-16, tightened 2026-11-19).** To keep the sweep from being skipped, `codex-review.sh` and `claude-review.sh` refuse an `--as-reviewer` call (exit 6) unless the amass ledger holds an `amass.sh run` for the directory you run in (full path; rows from before the path was recorded match on the basename) from the last 120 minutes (`MEGAVIBE_AMASS_GATE_MINS`) in which at least one call succeeded and, in a git checkout, of the same content: the run records a tree hash of the tracked files, taken when it froze its input (every `.agent/` and `megavibe-deliverables/` left out), so a fix edit or fix commit after the sweep needs a new sweep, while committing exactly the swept content does not. The only waivers are `--no-amass "oversize: ..."` (the files handed to the reviewer, data files left out, exceed 140 KB: amass caps its whole prompt at 150 KB) and `--no-amass "prose: ..."` (every file, and every path in a passed `.patch`/`.diff`, is prose or data), both checked by the script, and `--no-amass "hotfix: ..."`, accepted unchecked but shown as an owed sweep at session start and in `tick.sh` until a sweep runs in that directory. Any other reason is refused (exit 2): "the sweep ran earlier on the branch", "a small diff" and "another author's PR" are not waivers (an audit of 71 free-text waivers on 2026-11-19 found about 52 outside the exemptions, and readers found defects in most of the waived re-review rounds). A `--dry-run` does not count. `MEGAVIBE_AMASS_GATE=0` switches the gate off. Outside git, and for untracked files, only the window applies. The `reviewer` subagent is not a script and is not gated: run the sweep before it by the same rule, and say in the round if you waived it. Detail: `scripts/amass-gate.sh`.
 
 ### Cut rounds: motivating measurement
 
-In one session, four PRs cost about 22 Codex review calls and 8 implementation runs: the rounds were the expense, not the price of a call. 
-
-### Cut rounds: stale-base example
-
- (a stale base returned findings already fixed on main)
-
-### Cut rounds: untested-claim example
-
- (an untested claim cost a whole two-reader round)
-
-### Cut rounds: dismissed-cluster example
-
- (measured 2026-11-16: a dismissed cluster was exactly the P1 both readers then reported, a whole two-reader round spent on what the sweep had already found)
+In one session, four PRs cost about 22 Codex review calls and 8 implementation runs: the rounds were the expense, not the price of a call. Reviewing a stale base can return findings already fixed upstream. An untested claim can force another review round. Dismissing a sweep lead before reproducing its exact input can send readers back over a defect the sweep already surfaced.
 
 ### reviewers: auto/all history
 
 `auto` and `all` used to be the same word for the same thing, because the default WAS all three. They are different now, so `set all` writes the literal value instead of clearing the setting. A pin written by the OLD command cannot be recovered — it cleared the setting, which is indistinguishable from never having chosen — so the session-start hook says once, per machine, that the default changed and how to get all three back.
 
-### reviewers: first-cut bug
+### reviewers: review-only scope
 
- Getting this backwards is the bug the first cut shipped — `MEGAVIBE_REVIEWERS="reviewer"` silently stripped `/rehydrate` of both external backends.
+Applying a review-only pin such as `MEGAVIBE_REVIEWERS="reviewer"` to `/rehydrate` would silently strip it of both external backends.
 
 ### reviewers: committed-file rationale
 
@@ -127,15 +115,15 @@ Allow-list rather than ignore-list on purpose: the config states exactly which b
 | `reviewer` subagent | Sonnet | **high** | ~4% of measured Claude spend; under-thinking here costs missed blockers; base cost too small to justify going cheaper | deliberate, cost floor measured, review *quality* not A/B'd |
 | `summarizer` subagent | Sonnet | session default | proven since the 2026-09-18 four-backend test (table in the README). Haiku matched it once on a real task — comparable density, fewer tokens, half the price — not yet switched; needs a second confirming run | n=1, promising |
 | Explore / Plan / general-purpose — judgment-heavy | inherit parent | — | architecture tradeoffs, ambiguous debugging — state why when letting it inherit | deliberate default-to-override |
-| Explore / Plan / general-purpose — moderate research/search | **Sonnet** | — | the main fix: 76% of all subagent calls were silently riding an Opus/Fable parent for work that didn't need it | measured, fixed 2026-10-04 |
+| Explore / Plan / general-purpose — moderate research/search | **Sonnet** | — | in one audit, 76% of subagent calls inherited Opus or Fable for work that did not need that tier | measured |
 | Explore / Plan / general-purpose — pure digest/extraction, no judgment | **Haiku** | — | matched the sonnet subagent's output density once, fewer tokens, half the price | n=1, promising |
 | `fork` | n/a — shares parent's cache; **default to inheriting, don't override** | n/a | a fork can reuse the parent's warm, MATCHING prefix, avoiding another cache write for that shared portion — it does NOT make new reasoning, new output, or the cache reads on top of that prefix free, and the reuse only holds while the prefix still matches (changing the model invalidates it, trading the cache saving for whatever that model swap was meant to buy). Override the model only when the task's judgment need is high enough to justify losing the cache — that's the exception, not the default | by design, scope corrected 2026-10-05 |
-| Codex, reviews | `gpt-6.1-sol` | **high** | was `low` (a misconfiguration, fixed); one A/B against `gpt-6-astra` was a tie, so `sol` stays | fixed; model choice inconclusive |
+| Codex, reviews | `gpt-6.1-sol` | **high** | one A/B against `gpt-6-astra` was a tie, so `sol` stays | model choice inconclusive |
 | Codex, summarize/rehydrate | `gpt-6.1-sol` | `low` | effort doesn't help digesting a log — the model sets time and length, not the effort knob (2026-09-18 measurement) | established, for this task shape only |
 | Codex, research memos | `gpt-6.1-sol` | judge per task | the 2026-09-18 measurement only tested log-digesting; a research memo makes tradeoff judgments and recommendations, a different task shape — not covered by that result | unmeasured, don't extend the low-effort finding here |
-| Gemini | eligible by default, off as a peer by default, never as a reviewer on **this machine** | — | the template still ships Gemini as Codex's configurable fallback (`megavibe reviewers set all` restores it everywhere) — this row records a personal `MEGAVIBE_REVIEWERS=reviewer codex` pin on this one machine, not a protocol change. Every other section of this file and of `CLAUDE.md` describing Gemini as Codex's fallback is still the shipped default for every other user | personal setting, scope-corrected 2026-10-05 — do not read as "removed from megavibe" |
+| Gemini | eligible by default, off as a peer by default | — | Gemini is Codex’s configurable fallback (`megavibe reviewers set all` restores it everywhere); a `MEGAVIBE_REVIEWERS=reviewer codex` pin excludes Gemini from review | configurable default |
 
-### Spinouts: batch-job measurement (second extraction, verbatim)
+### Spinouts: batch-job measurement (second extraction)
 
 **Why, measured 2026-10-11 on one real job** (one Sonnet subagent, 109 image pairs and 3,744 image reads as counted by the author from the transcript, 387 requests; input tokens only, parent orchestration not counted):
 - **No re-caching at first.** The context grew to 394K tokens without one.
@@ -147,7 +135,7 @@ Allow-list rather than ignore-list on purpose: the config states exactly which b
 
 This is a projection from one job on one Claude Code build, not a measured re-run; re-measure if a later build behaves differently. Across the single-assumption checks the saving is about 2-4x; it holds only while each batch's fixed cost stays small next to the context it saves. At this job's 74K first call, a 350K cap instead of 250K changes the simulated saving by only about 0.1x; with a large briefing the higher cap recovers much more (2.1x against 1.1x at 200K), so a bulky briefing is a reason to batch closer to 350K, at the cost of less margin below the first reset.
 
-### Spinouts: cache-warm measurement (second extraction, verbatim)
+### Spinouts: cache-warm measurement (second extraction)
 
 Measured
 2026-10-14 in one project: three long subagents (contexts of 790-970K) each sat
@@ -155,11 +143,11 @@ in 34-38 foreground waits of 5-9 minutes and re-wrote about 500K tokens every
 time: 51M cache-written tokens (about 64M weighted at 1.25x) plus 548M cache
 reads (about 55M at 0.1x) made about 119M of that session's 190M price-weighted
 tokens that day (63%). The weights are API list-price ratios, an assumption: how
-plan limits meter cache reads and writes is not documented, and `delegation.md`
+plan limits meter cache reads and writes is not documented, and the `delegation` skill
 ("Cache heartbeat") shows the raw-token count can point the other way. Not
 reproduced on another project.
 
-## CLAUDE.md moves, second extraction (verbatim originals)
+## CLAUDE.md moves, second extraction
 
 ### CLAUDE.md: Deliverables paragraph (full)
 
@@ -175,39 +163,9 @@ reproduced on another project.
 
 ### CLAUDE.md: long-running processes paragraph (full)
 
-**Long-running processes.** Don't disown servers, watchers, or polling loops to launchd — no `nohup`, no bare `&` from a shell that's about to exit, no `disown`. Use Bash `run_in_background`, foreground in a terminal the user is watching, or a named tmux session. Anything else and the user finds the process parented to PID 1 a week later. Bind dev servers to `127.0.0.1` by default — uvicorn, `python -m http.server`, vite, next dev all default to `0.0.0.0`, exposing internal services on the LAN; change it explicitly. Polling loops against authenticated APIs (kubectl, gcloud, GitHub, k8s) **must exit on auth failure** rather than retry — one watchdog with no fail-fast generated 1.2M gcloud log files in 14 days. When you start a long-running process, report PID/session, port, how to find it, and how to kill it. **A background task nobody is watching is a task that can crashloop forever.** The harness notifies on completion only; a hung or restarting task never completes, so silence looks exactly like progress. Never end a turn "waiting" on a `run_in_background` Bash or an async Agent: arm a `Monitor` heartbeat on its output file (every ≤5 min: byte or entry delta plus tail) the moment you start it, read the output on every beat, and judge `+0` against what the task is — a build at `+0` is hung, an idle server at `+0` is fine, repeating lines are a crashloop — then act. `watch-background.sh` tells you to arm it at start and blocks a turn from ending on an unchecked task older than the interval (default 5 min, `MEGAVIBE_BG_CHECK_SECS`) — the net, not the mechanism. Full rules: **`.claude/rules/process-discipline.md`**.
+**Long-running processes.** Don't disown servers, watchers, or polling loops to launchd — no `nohup`, no bare `&` from a shell that's about to exit, no `disown`. Use Bash `run_in_background`, foreground in a terminal the user is watching, or a named tmux session. A disowned process can remain running under PID 1. Bind dev servers to `127.0.0.1` by default — uvicorn, `python -m http.server`, vite, next dev all default to `0.0.0.0`, exposing internal services on the LAN; change it explicitly. Polling loops against authenticated APIs (kubectl, gcloud, GitHub, k8s) **must exit on auth failure** rather than retry — a watchdog with no fail-fast can produce millions of failure-log files. When you start a long-running process, report PID/session, port, how to find it, and how to kill it. **A background task nobody is watching is a task that can crashloop forever.** The harness notifies on completion only; a hung or restarting task never completes, so silence looks exactly like progress. Never end a turn "waiting" on a `run_in_background` Bash or an async Agent: arm a `Monitor` heartbeat on its output file (every ≤5 min: byte or entry delta plus tail) the moment you start it, read the output on every beat, and judge `+0` against what the task is — a build at `+0` is hung, an idle server at `+0` is fine, repeating lines are a crashloop — then act. `watch-background.sh` tells you to arm it at start and blocks a turn from ending on an unchecked task older than the interval (default 5 min, `MEGAVIBE_BG_CHECK_SECS`) — the net, not the mechanism. Full rules: **`.claude/rules/process-discipline.md`**.
 
-### Trash paragraph: 2026-09-08 incident
-
- — the hook rewrites those too, and reaching for one is the exact move that destroyed a credential file on 2026-09-08.
-
-### Trash paragraph: 2026-10-26 incident
-
-(a glob plus `rmtree` destroyed finished work on 2026-10-26; a worktree removal deletes
-
-### Trash paragraph: 2026-09-30 incident
-
- (an agent "freeing space" wiped one on 2026-09-30)
-
-### Disk paragraph: 2026-11-03 incident
-
- (14.8 GB in one session on 2026-11-03, found by the user at 8 GB free)
-
-## Third extraction, 2026-11-23 (small history/anecdote cuts; verbatim originals)
-
-### prod-access: 2026-11-15 mail incident narrative
-
-On 2026-11-15 a "read-only" comparison of admin pages, run before and after a
-routing change, requested one page that queues a mail to every active customer
-on each plain GET. Six requests queued about 70,000 mails; about 9,300 were
-delivered before anyone looked. The page had been classified by its name and
-the size of its output. Its code was 71 lines.
-
-
-### process-discipline: silence anecdote
-
-Sessions have waited an
-hour on that silence. A completion event is not monitoring.
+## Third extraction, 2026-11-23
 
 ### process-discipline: main-thread cache note
 
@@ -229,7 +187,7 @@ and not a reason to beat faster.
 
 ### delegation: steering table disclaimer
 
-What this table is *not*: a result of an aggregate error-rate pattern (there was none). It is task-shape reasoning plus the few things directly measured (the Haiku test, the Codex misconfiguration, the Codex A/B). The Main/captain row's audit and the cache-heartbeat numbers come from one machine's transcript audit, not independently reproduced: treat both as leads. Detail: **`README-delegation-measurements.md`**.
+What this table is *not*: a result of an aggregate error-rate pattern (there was none). It is task-shape reasoning plus the few things directly measured (the Haiku test, the Codex timing data, the Codex A/B). The Main/captain row's audit and the cache-heartbeat numbers come from a single-machine transcript audit, not independently reproduced: treat both as leads. Detail: **`README-delegation-measurements.md`**.
 
 ### delegation: Codex idle-gap measurement
 
@@ -237,9 +195,9 @@ What this table is *not*: a result of an aggregate error-rate pattern (there was
 
 ### delegation: Codex .output remark
 
- (false Stop-hook alarms, and a user asking what the job is doing)
+ (watching `.output` alone can trigger false Stop-hook alarms and leave the user without a progress update while Codex is still working)
 
-## Fourth extraction, 2026-11-23 (verbatim originals)
+## Fourth extraction, 2026-11-23 (edited)
 
 ### CLAUDE.md: Skills list (full)
 
@@ -259,11 +217,11 @@ What this table is *not*: a result of an aggregate error-rate pattern (there was
 
 there `gemini-review.sh` meters every call (flash-lite only, never Pro; daily caps of 40 calls, $1 and 300 KB input; `--budget` shows today's spend), so a missing key costs nothing while Codex is up.
 
-### delegation: xhigh removal history
+### delegation: review effort
 
- (the automatic `xhigh` was removed on 2026-10-11 after it timed out on real large reviews and a blind benchmark found it no better)
+The usage router's `under` band leaves review effort unchanged. `xhigh` can time out on large reviews, and one blind benchmark found no improvement over `high` at about twice the runtime.
 
-## Fifth extraction, 2026-11-23 (verbatim originals)
+## Fifth extraction, 2026-11-23
 
 ### CLAUDE.md: Disk space paragraph (full)
 
@@ -277,12 +235,12 @@ there `gemini-review.sh` meters every call (flash-lite only, never Pro; daily ca
 
 **Proactive nudge** (safety net, only when context-watcher is OFF): A hook measures transcript token usage and nudges at three escalating tiers — 🟡 50% / 🟠 75% / 🔴 90% of the model's effective auto-compact threshold (Claude Code's native default, typically ~80% of model context). When the context-watcher daemon is alive for the session (the default), these nudges suppress entirely — the watcher keeps `.agent/` fresh between turns and the in-session nudges become noise. Set `autoCompactWindow` in `.claude/settings.json` or `$CLAUDE_CODE_AUTO_COMPACT_WINDOW` to impose a project- or user-level cap. Each tier fires at most once; the counter resets after an actual compaction.
 
-### prod-access: shlex history
+### prod-access: shlex rationale
 
-Parsing uses Python's `shlex`, not a regex. A regex first cut was defeated by
+Parsing uses Python's `shlex`, not a regex. A regex can miss exec-class commands in
 `bash -c "kubectl exec …"`, by `kube'ctl' exec`, by a backslash-newline
-continuation between `kubectl` and `exec`, and by `COLOR=#ff00aa kubectl exec …`
-(a `#` inside a word is not a comment) — and it wrongly blocked
-`kubectl get pod exec` by scanning every word for the verb instead of parsing
-the subcommand. Shell is not a regular language. Without `python3` the guard
+continuation between `kubectl` and `exec`, and `COLOR=#ff00aa kubectl exec …`
+(a `#` inside a word is not a comment). Scanning every word for the verb can
+also wrongly block `kubectl get pod exec` without parsing the subcommand.
+Shell is not a regular language. Without `python3` the guard
 skips rather than blocks, the same posture `rm-to-trash.sh` takes.

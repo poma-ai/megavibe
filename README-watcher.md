@@ -20,14 +20,30 @@ One `python3 ~/.megavibe/scripts/context-watcher.py` process per Claude session,
 
 1. Reads new turns from the transcript JSONL past the cursor at `.agent/LOGS/.flush-cursor.<sid>`.
 2. If fewer than `--min-new-turns` (default 10), skips.
-3. Sends slice + existing `.agent/` files to **Codex → Gemini** (fallback). Codex runs on `gpt-5.6-terra` at `model_reasoning_effort=low` by default (`MEGAVIBE_CODEX_MODEL` / `MEGAVIBE_CODEX_EFFORT` override both): extraction does not reason, so effort buys nothing and the model sets the cost. A flush every 5 minutes per session is the single heaviest recurring backend load megavibe generates, which is why it runs on plan tokens rather than billed ones. Gemini is called through `gemini-review.sh` (direct API, flash-lite, `thinkingLevel: low`) when `GEMINI_API_KEY` is set — `gemini -p` on 3.x Flash thinks for minutes and timed out on every watcher attempt in the logs (measured 2026-09-06), so the CLI fallback is gone. It is the alternative for machines WITHOUT Codex only: while Codex is usable the script refuses (the cycle is skipped), the daily call/dollar/input caps apply (see `delegation.md`), and the watcher flushes at half rate while Gemini is its backend. `--backend gemini` is an explicit choice and skips the Codex gate, not the caps. All-backends-fail = cycle skipped, log entry written, no user impact.
+3. Sends the slice and existing memory to Codex, with Gemini as the fallback. Codex defaults to `gpt-5.6-terra` at low reasoning effort; `MEGAVIBE_CODEX_MODEL` and `MEGAVIBE_CODEX_EFFORT` override those settings. Gemini is called through `gemini-review.sh` (direct API, flash-lite, `thinkingLevel: low`) when `GEMINI_API_KEY` is set, and has no Gemini CLI fallback: `gemini -p` on 3.x Flash can spend minutes thinking, and in the 2026-09-06 watcher log sample every CLI attempt timed out. Use a billed-project key; the documented daily call, cost and input caps apply. It is available for this work only when Codex is unavailable, unless `--backend gemini` explicitly selects it; that flag does not bypass caps. Cycles run at half rate while Gemini is the backend. If all backends fail, the cursor stays put, the failure is logged, and fallback memory reminders remain enabled or return after two failed cycles. `--once` exits nonzero on backend, parsing or write failure.
 4. Parses the JSON envelope. Drops any item whose `verbatim_evidence` (>=20 chars) isn't a substring of the slice. Lessons additionally require evidence from a **user-role** turn — so the assistant's self-reflection can't masquerade as a user-confirmed pattern.
 5. **Auto-applies** (low-stakes, easy to revert, under `flock`):
-   - `narrative` → append to `FULL_CONTEXT.md` with the slice's actual date
-   - `lessons` → append to `LESSONS.md`
-   - `tasks_patch` → append rows to `TASKS.md`; status changes / comments land as `<!-- watcher notes -->`
+   - `narrative` → write a redacted event in `.agent/events/` with the slice's actual date, then render `FULL_CONTEXT.md`
+   - `lessons` → redact and append to `LESSONS.md`
+   - `tasks_patch` → redact complete field values, then append rows to `TASKS.md`; status changes / comments land as `<!-- watcher notes -->`
 6. **Stages** (high-stakes, durable rationale):
    - `decisions` → `.agent/LOGS/pending-decisions.<sid>.jsonl` — gated by human review
+
+A narrative flush succeeds only after `FULL_CONTEXT.md` is published. An event
+read failure, temporary-file write failure or rename failure fails the cycle,
+keeps its cursor for retry and increments the health failure count. An event
+already written remains available; the previous rendered view stays in place.
+A retry can produce another recap of the same slice.
+
+Lessons and task writes require the same strict redactor as narrative events.
+Task redaction filters complete string values before shortening display text;
+schema keys stay unchanged even when a credential value matches a key.
+Published task fields must be strings. Numeric or other non-string field values
+fail the cycle before any task rows are written, keeping its cursor for retry.
+Unavailable or failed redaction leaves the affected register unchanged and keeps
+the cursor for retry. Writes completed earlier in the cycle remain in place.
+The optional `~/.megavibe/redact-vars` file may be absent, but a configuration
+read error makes strict redaction fail before it emits any content.
 
 ## Reviewing staged decisions
 
@@ -39,7 +55,18 @@ python3 ~/.megavibe/scripts/review-decisions.py --yes-all  # accept everything (
 
 Accepted decisions get appended to `.agent/DECISIONS.md` continuing the existing sequence number; rejected ones stay in the staging JSONL with `status: rejected` for audit.
 
-A staged row that nobody reviews stays pending forever and never reaches `DECISIONS.md` — nothing in the session reads this file. `.claude/hooks/compact-readiness.sh` reports the current session's pending-row count and queue path as advisory text (measured 2026-10-18: 31 pending in one session, 45 across four, the oldest six weeks old), so the count reaches the user in the pre-compact alert (stderr and the saved `.agent/LOGS/pre-compact-alert.*.md`; Claude Code discards a PreCompact hook's message to the model) and reaches the model in the tier-2/3 nudge only while the watcher is OFF (the watcher suppresses tier nudges). With the watcher on, the session can run `.claude/hooks/compact-readiness.sh` while refreshing its close-out; this is advisory and never a reason to wait for the user.
+Accepted rows pass through the strict redactor in full immediately before they
+are appended, including evidence beyond the review preview. This also applies
+to `--yes-all` and accepting rows before quitting. Missing or failed redaction
+exits nonzero and leaves the register and review queues unchanged for retry.
+Queue rows are marked accepted only after publication succeeds.
+Before publication, every reviewed row is checked against its latest queue under
+the watcher's lock. A changed row aborts the review without changing the register
+or saving any statuses. Queue locks stay held through publication, preserving
+new rows and excluding conflicting reviews on the same machine. A separate
+register lock keeps numbering consecutive across reviews of different sessions.
+
+Pending decisions remain in the review queue until handled; they do not automatically enter `DECISIONS.md`. `compact-readiness.sh` reports the queue count and path in the pre-compact alert and in tier reminders when the watcher lacks recent successful writes or has repeated failures. It can also be run directly while refreshing the close-out; the report is advisory.
 
 ## Enabling / disabling
 
@@ -53,11 +80,20 @@ MEGAVIBE_WATCHER=0 claude
 echo 'export MEGAVIBE_WATCHER=0' >> ~/.zshrc   # or ~/.bashrc
 ```
 
-When the watcher is alive (its `mvw-<sid12>` tmux session exists), the in-session tier nudges and the 8-call stale-context nudge in `log-tool-event.sh` both suppress automatically — the daemon is keeping `.agent/` fresh, so Claude doesn't need a "flush now" reminder. When the watcher is off, those nudges remain the safety net. The close-out prompt in `compaction-autopilot.sh` is independent of this gate and still fires with the watcher on.
+The in-session tier nudges and eight-call stale-context reminder suppress only when the watcher has a durable write in the last 15 minutes, fewer than two failed cycles since that write, and a live `mvw-<sid12>` tmux session. Health is recorded separately for each full session identifier in `.agent/LOGS/.watcher-health.<session>`. Before the first write, after two failures, or with an expired, missing or invalid health record, fallback reminders stay enabled. Skipped cycles and valid responses that write no memory do not refresh the success time. A new successful write resets the failure count. The close-out prompt in `compaction-autopilot.sh` remains independent of this gate.
+
+Only narrative, lesson or task writes establish successful publication. A cycle
+that only stages decisions advances the transcript cursor but leaves the prior
+success time and failure count unchanged, so pending proposals cannot suppress
+fallback reminders.
+
+If health publication fails, the watcher removes the previous success record and
+exits nonzero. It also exits if removal is refused, so its liveness cannot keep
+stale success active. The revival hook can retry on a later tool call.
 
 ## The ratio nudge (model-facing)
 
-With the watcher running and the launcher's 500K cap removed, context can grow much larger before the harness auto-compacts. Most of the time that's fine — the watcher is flushing knowledge as you work. But occasionally context grows faster than the watcher can keep up with: a long exploration burst, a wall of tool output, etc.
+With the watcher running and sessions on the model's full window (the launcher sets it unless you chose a window yourself), context can grow much larger before the harness auto-compacts. Most of the time that's fine — the watcher is flushing knowledge as you work. But occasionally context grows faster than the watcher can keep up with: a long exploration burst, a wall of tool output, etc.
 
 For that case `log-tool-event.sh` fires a **once-per-session** reminder to the model when:
 
@@ -95,7 +131,7 @@ python3 ~/.megavibe/scripts/review-decisions.py --list
 
 ## When it skips
 
-- `MEGAVIBE_WATCHER` not set → never spawns
+- `MEGAVIBE_WATCHER=0` → never spawns; unset defaults to enabled
 - No `.agent/` directory in cwd → not a megavibe project
 - `tmux` not on PATH → silent skip
 - Transcript file not yet on disk at SessionStart → spawn skipped, but **self-heals**: see below
@@ -105,7 +141,7 @@ The watcher never blocks the user, never throws errors into the Claude context. 
 
 ## Self-heal + visibility
 
-The spawn hook (`start-context-watcher.sh`) fires once at `SessionStart` and globs for the transcript JSONL. Claude Code sometimes hasn't written that file yet — the hook would then give up *permanently*, leaving the watcher dead all session and `.agent/` silently stale (the failure mode that motivated this section).
+The spawn hook (`start-context-watcher.sh`) fires once at `SessionStart` and globs for the transcript JSONL. Claude Code sometimes hasn't written that file yet — without a retry, the watcher can stay down for the session and leave `.agent/` stale.
 
 Two guards close that gap:
 
@@ -131,4 +167,4 @@ This is acceptable noise; the cost of a false-positive rejection (silent data lo
 
 Tier nudges in `log-tool-event.sh` stay live until the watcher has empirical evidence (a few real-session runs) that it keeps files current without intervention. Once that bar is cleared, the tier-nudge code in `log-tool-event.sh` (~80 lines) can be removed.
 
-Until then: both run side-by-side. Tier nudges fire at 50/75/90% of the effective auto-compact threshold only when the watcher is off; the watcher writes files between turns when on. The independent close-out hook covers both cases.
+Until then: both run side-by-side. Tier nudges fire at 50/75/90% of the effective auto-compact threshold whenever the watcher lacks recent successful writes or has repeated failures; a healthy watcher writes files between turns. The independent close-out hook covers both cases.

@@ -10,6 +10,7 @@ AM="$REPO/scripts/amass.sh"
 T=$(mktemp -d "${TMPDIR:-/tmp}/amass-test.XXXXXX") || exit 2
 T=$(cd "$T" && pwd -P)
 trap '/bin/rm -rf "$T"' EXIT
+cd "$T" || exit 2
 PASS=0; FAIL=0
 ok() { PASS=$((PASS + 1)); }
 bad() { FAIL=$((FAIL + 1)); printf 'FAIL: %s\n' "$1"; [ -z "${AMASS_TEST_DEBUG:-}" ] || printf '%s\n' "--- out: ${out:-}" >&2; }
@@ -192,7 +193,7 @@ check "binary file refused" '[ $rc -eq 2 ] && [ "$(calls)" = 0 ]'
 "$AM" run --out "$T/o2" --lens x=t "$T/a.txt" >/dev/null 2>&1; rc=$?
 check "an existing run directory is not reused" '[ $rc -eq 2 ]'
 "$AM" run --lens x=t "$T/a.txt" >/dev/null 2>&1; rc=$?
-check "missing --out refused" '[ $rc -eq 2 ]'
+check "missing --out selects project storage" '[ $rc -eq 0 ]'
 "$AM" run --out "$T/o3c" --lens "bad name=t" "$T/a.txt" >/dev/null 2>&1; rc=$?
 check "bad lens name refused" '[ $rc -eq 2 ]'
 "$AM" run --out "$T/o3d" --lens x=t --lens x=u "$T/a.txt" >/dev/null 2>&1; rc=$?
@@ -493,6 +494,7 @@ first=$(ls -d "$FAKE_LOG"/call_* 2>/dev/null | head -1)
 check "codex is headless, read-only, never approves, ignores rules, ephemeral, stdin prompt" '[ -n "$first" ] && grep -qx exec "$first/argv" && grep -qx read-only "$first/argv" && grep -qx "approval_policy=\"never\"" "$first/argv" && grep -qx -- --ignore-rules "$first/argv" && grep -qx -- --skip-git-repo-check "$first/argv" && grep -qx -- --ephemeral "$first/argv" && tail -1 "$first/argv" | grep -qx -- - && grep -q alpha "$first/prompt"'
 check "codex defaults to the full luna id and writes final answer in the run dir" '[ -n "$first" ] && grep -qx gpt-5.6-luna "$first/argv" && grep -qF "$T/cx-ok/raw/" "$first/output" && [ -s "$(cat "$first/output")" ]'
 check "codex login and workers exclude all planted credentials, endpoints, headers" '[ -n "$first" ] && ! cat "$first/envnames" "$FAKE_LOG/login_envnames" "$FAKE_LOG/help_envnames" | grep -qE "OPENAI|ANTHROPIC|AWS_|CODEX_API_KEY|CODEX_FUTURE|CLAUDE_CODE_USE" && grep -qx CODEX_HOME "$first/envnames" && grep -qx HOME "$first/envnames" && grep -qx PATH "$first/envnames"'
+check "codex worker shells read no startup files and no login shell; KEY/SECRET/TOKEN names stay out of commands" '[ -n "$first" ] && grep -qx ZDOTDIR "$first/envnames" && grep -qx allow_login_shell=false "$first/argv" && grep -qx shell_environment_policy.ignore_default_excludes=false "$first/argv"'
 check "codex runs outside project/output and cleans scratch after success" '[ -n "$first" ] && grep -qF "$T/scratch/" "$first/cwd" && [ ! -d "$(cat "$first/cwd")" ] && clean_scratch'
 check "codex records tokens without inventing cost" 'tail -1 "$AMASS_LEDGER" | jq -e ".provider == \"codex\" and .tokens == 1234 and .cost == null" >/dev/null && echo "$out" | grep -q "tokens 1234" && ! echo "$out" | grep -q "\$0\.000"'
 out=$(cxrun model --model gpt-6-luna 2>&1); rc=$?
@@ -504,8 +506,12 @@ for mode in helpfail apikey loggedout loginfail; do
 done
 # An isolated PATH has the shell utilities but cannot possibly find a real codex.
 mkdir "$T/no-codex"
-for utility in bash jq perl dirname mkdir cat tr cmp wc mktemp sed rm chmod pwd; do
-  ln -s "$(command -v "$utility")" "$T/no-codex/$utility"
+for utility in bash jq perl dirname mkdir cat tr cmp wc mktemp sed rm chmod pwd python3 git df awk uname stat date; do
+  if [ "$utility" = python3 ]; then
+    ln -s "$(python3 -c 'import sys; print(sys.executable)')" "$T/no-codex/$utility"
+  else
+    ln -s "$(command -v "$utility")" "$T/no-codex/$utility"
+  fi
 done
 out=$(PATH="$T/no-codex" cxrun missing 2>&1); rc=$?
 check "missing codex refuses clearly and cleans scratch" '[ $rc -eq 2 ] && echo "$out" | grep -q "codex" && clean_scratch'
@@ -569,7 +575,7 @@ check "claude still defaults to 150 KB and Haiku reason, and a refused dry run l
 out=$("$AM" --help)
 for doc in help readme; do
   if [ "$doc" = help ]; then printf '%s\n' "$out" > "$T/doc"; else cp "$REPO/README-amass.md" "$T/doc"; fi
-  check "$doc explains provider routing, full model ids and unknown comparative precision" 'grep -q -- "--provider" "$T/doc" && grep -q "gpt-5.6-luna" "$T/doc" && grep -q "gpt-6-luna" "$T/doc" && grep -q "headroom" "$T/doc" && grep -q "unknown until compared" "$T/doc"'
+  check "$doc explains provider routing, full model ids and unknown comparative precision" 'grep -q -- "--provider" "$T/doc" && grep -q "gpt-5.6-luna" "$T/doc" && grep -q "gpt-6-luna" "$T/doc" && grep -q "headroom" "$T/doc" && grep -qE "unknown until compared|not a settled ranking" "$T/doc"'
 done
 
 # 12. Mixed runs: both providers in one run, split inversely to the projected usage.
@@ -722,7 +728,7 @@ for doc in help readme; do
   if [ "$doc" = help ]; then printf '%s\n' "$out" > "$T/doc"; else cp "$REPO/README-amass.md" "$T/doc"; fi
   check "$doc documents mixed runs: auto, the split rule, the override and the two model flags" 'grep -q -- "--provider auto" "$T/doc" && grep -q -- "--split" "$T/doc" && grep -q "MEGAVIBE_AMASS_SPLIT" "$T/doc" && grep -q -- "--claude-model" "$T/doc" && grep -q -- "--codex-model" "$T/doc" && grep -q "150 KB" "$T/doc"'
 done
-check "the delegation rule says amass mixes Claude and Codex calls" 'grep -q "mixes Claude (Haiku) and Codex (luna) calls" "$REPO/template/.claude/rules/delegation.md"'
+check "the delegation rule says amass mixes Claude and Codex calls" 'grep -q "mixes Claude (Haiku) and Codex (luna) calls" "$REPO/template/.claude/skills/delegation/SKILL.md"'
 
 # 13. Review fixes: provider pin, supervised and reaped Claude workers, bounded pace probe, summaries, dedupe provider.
 cxargv() { cat $(ls -d "$FAKE_LOG"/call_*/output 2>/dev/null | sed 's|/output$|/argv|'); }
@@ -840,11 +846,11 @@ check "--help does not end on a dangling heading" '! echo "$out" | tail -1 | gre
 newlog r3s
 out=$("$AM" run --claude-model sonnet --dry-run --out "$T/r3s" --no-lens --whole 2 "$T/a.txt" 2>&1); rc=$?
 check "the documented Sonnet escalation (--claude-model sonnet) runs with both providers usable" '[ $rc -eq 0 ] && echo "$out" | grep -q "claude [0-9]* (sonnet)"'
-for doc in "$REPO/README-amass.md" "$REPO/template/.claude/rules/delegation.md"; do
+for doc in "$REPO/README-amass.md" "$REPO/template/.claude/skills/delegation/SKILL.md"; do
   check "$(basename "$doc") no longer recommends a bare --model sonnet escalation" '! grep -q "amass.sh run --model sonnet\|one-shots (\`--model sonnet\`)" "$doc"'
 done
 # F7: docs say Codex workers are sandboxed, not tool-less
-for doc in "$REPO/README-amass.md" "$REPO/README.md" "$REPO/template/.claude/rules/delegation.md"; do
+for doc in "$REPO/README-amass.md" "$REPO/README.md" "$REPO/template/.claude/skills/delegation/SKILL.md"; do
   check "$(basename "$doc") says Codex workers run in a read-only sandbox and can read local files" 'grep -i "amass" "$doc" | grep -qi "read-only sandbox" && grep -i "amass\|codex worker" "$doc" | grep -qi "read local files\|read files"'
 done
 

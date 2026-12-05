@@ -1,7 +1,7 @@
 #!/bin/bash
 # amass.sh — a cheap first pass: many headless one-shot model calls over the SAME inlined
 # input, one lens per prompt, then ONE dedupe call. It is a source of LEADS, never a review
-# or a verdict (the review tiers in .claude/rules/delegation.md are unchanged), but a
+# or a verdict (the review tiers in .claude/skills/delegation/SKILL.md are unchanged), but a
 # successful run must PRECEDE every reader round: codex-review.sh and claude-review.sh
 # --as-reviewer exit 6 without one from this directory, of this content (a tree hash of the
 # tracked files, taken when the input is frozen), in the last 120 minutes, unless the call passes a checked waiver
@@ -134,7 +134,9 @@ CLAUDE_MODEL=haiku; CODEX_MODEL=gpt-5.6-luna
 # minutes per call and often hit the timeout; low answers in seconds. --codex-effort overrides.
 CODEX_EFFORT=low
 CX_WORK=''; SUP_PID=''; WORKERS=(); CX_DRY=''; DD_LOCK=''; SCR=''; CX_IGNORE=0; CX_IUC=0
-CX_CLEAN=(env -i)
+# ZDOTDIR=/var/empty and allow_login_shell=false (in call_model): a shell that codex starts for a model-issued
+# command would otherwise re-read the user's shell startup files and bring back what env -i removed (worker-env.sh).
+CX_CLEAN=(env -i ZDOTDIR=/var/empty)
 for _v in HOME PATH CODEX_HOME HTTPS_PROXY HTTP_PROXY NO_PROXY ALL_PROXY https_proxy http_proxy no_proxy all_proxy NODE_EXTRA_CA_CERTS SSL_CERT_FILE SSL_CERT_DIR; do
   if [ -n "${!_v+x}" ]; then CX_CLEAN+=("$_v=${!_v}"); fi
 done
@@ -249,7 +251,7 @@ call_model() { # provider model timeout prompt_file out_json out_err
   rm -f "$answer" "$4"
   # model_provider is pinned to the built-in id on every call: a saved config or profile naming a custom
   # provider (its own base_url or token) must not receive the inlined files; -c beats config and profiles.
-  local cxa=(exec --model "$1" -c "model_reasoning_effort=\"$CODEX_EFFORT\"" -c 'model_provider="openai"' --sandbox read-only -c 'approval_policy="never"')
+  local cxa=(exec --model "$1" -c "model_reasoning_effort=\"$CODEX_EFFORT\"" -c 'model_provider="openai"' --sandbox read-only -c 'approval_policy="never"' -c allow_login_shell=false -c shell_environment_policy.ignore_default_excludes=false)
   [ "$CX_IGNORE" != 1 ] || cxa+=(--ignore-rules)   # older builds without the flag run as before
   # Saved config can redirect the endpoint (openai_base_url, chatgpt_base_url) and with it the
   # login token and the inlined files; auth still comes from CODEX_HOME without it.
@@ -591,7 +593,9 @@ cmd_run() {
     esac
   done
   setup_provider
-  [ -n "${OUT:-}" ] || die "--out DIR is required"
+  if [ -z "${OUT:-}" ]; then
+    OUT="$(python3 "$(dirname "$0")/project-storage.py" root "$PWD")/amass-$(date +%Y%m%d-%H%M%S)-$$" || die "cannot select project storage"
+  fi
   [ "$MODEL_SET" = 0 ] || valid_model "$MODEL" || die "bad --model"
   valid_model "$CLAUDE_MODEL" || die "bad --claude-model"
   valid_model "$CODEX_MODEL" || die "bad --codex-model"
@@ -658,6 +662,10 @@ cmd_run() {
   # the output directory is claimed exclusively and atomically: mkdir without -p fails when
   # anything (a directory, a file, a symlink) already has that name, so two runs cannot share one
   local DRYDIR=''
+  if [ "$DRY" != 1 ]; then
+    python3 "$(dirname "$0")/project-storage.py" check-location "$PWD" "$OUT" || die "choose --out on the project volume"
+    bash "$(dirname "$0")/disk-watch.sh" admit "$OUT" || die "disk admission refused"
+  fi
   if [ "$DRY" = 1 ]; then
     OUT=$(mktemp -d "${TMPDIR:-/tmp}/amass-dry.XXXXXX") || die "cannot create a scratch directory"; DRYDIR=$OUT; CX_DRY=$OUT   # a refusal after this point must not leave the scratch directory
   else
@@ -668,6 +676,7 @@ cmd_run() {
   fi
   mkdir "$OUT/raw" "$OUT/lists" "$OUT/prompts" "$OUT/work"
   OUT=$(cd "$OUT" && pwd -P); WORK="$OUT/work"
+  [ "$DRY" = 1 ] || python3 "$(dirname "$0")/project-storage.py" register "$OUT" || die "cannot register sweep output"
   # The reader gate counts this sweep only for the candidate it read: take the fingerprint before
   # and after freezing the input; an edit in between records a value no candidate matches.
   local gate fp0=""; gate="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd -P)/amass-gate.sh"

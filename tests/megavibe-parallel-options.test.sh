@@ -13,14 +13,24 @@ cleanup() {
 trap cleanup EXIT
 T=$(cd "$T" && pwd -P)
 export HOME="$T/home" MEGAVIBE_HOME="$T/install" PATH="$T/bin:$PATH"
+export CLAUDE_CONFIG_DIR="$HOME/.claude"
 export MEGAVIBE_ROUTER=0 MEGAVIBE_STYLE=0 GIT_CONFIG_NOSYSTEM=1
-unset MEGAVIBE_PARALLEL_BRANCH MEGAVIBE_PARALLEL_STASH BASH_ENV
-mkdir -p "$HOME/.claude" "$MEGAVIBE_HOME" "$T/bin"
+export MEGAVIBE_DISK_CRIT_GB=8
+unset MEGAVIBE_PARALLEL_BRANCH MEGAVIBE_PARALLEL_STASH MEGAVIBE_PROJECT_VOLUME MEGAVIBE_ALLOW_CRITICAL_DISK BASH_ENV
+mkdir -p "$HOME/.claude" "$HOME/.Trash" "$MEGAVIBE_HOME/scripts" "$T/bin"
 printf 'megavibe-v3\n' > "$HOME/.claude/CLAUDE.md"
 # Use a deployed copy with a stub init and a fresh stamp to skip sync and updates.
 cp "$REPO/megavibe" "$MEGAVIBE_HOME/megavibe"
+cp "$REPO/scripts/project-storage.py" "$REPO/scripts/disk-watch.sh" "$MEGAVIBE_HOME/scripts/"
 : > "$MEGAVIBE_HOME/init.sh"
 date +%s > "$MEGAVIBE_HOME/.last-update-check"
+cat > "$T/bin/df" <<'STUB'
+#!/bin/bash
+free=104857600
+if [ "${FAKE_CRITICAL:-0}" = 1 ] && [ "${*: -1}" = / ]; then free=1024; fi
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfixture 209715200 104857600 %s 50%% /\n' "$free"
+STUB
+chmod +x "$T/bin/df"
 cat > "$T/bin/claude" <<'STUB'
 #!/bin/bash
 if [ "$*" = "auth status" ]; then
@@ -83,8 +93,13 @@ finally:
 PY
 }
 branch_created() {
+  local worktree
   git show-ref --verify --quiet "refs/heads/$1"
-  [ "$(git -C "$MEGAVIBE_HOME/worktrees/$CASE-$1" branch --show-current)" = "$1" ]
+  worktree=$(git worktree list --porcelain | sed -n 's/^worktree //p' | tail -1)
+  [[ "$worktree" == "$T/.megavibe-work/"*"/worktrees/$CASE-$1" ]]
+  [ "$(git -C "$worktree" branch --show-current)" = "$1" ]
+  # Drain the producer: grep -q can close early and fail it with EPIPE under pipefail.
+  python3 "$MEGAVIBE_HOME/scripts/project-storage.py" paths | grep -Fx "$worktree" >/dev/null
 }
 no_parallel() {
   [ "$(git worktree list --porcelain | grep -c '^worktree ')" = 1 ]
@@ -102,6 +117,20 @@ unchanged() {
 pass() {
   printf 'PASS %s\n' "$CASE"
 }
+
+setup_case critical
+if FAKE_CRITICAL=1 launch --parallel-branch=review --no-stash; then exit 1; fi
+grep -Fq 'disk admission refused: CRITICAL' "$T/err"
+grep -Fq MEGAVIBE_ALLOW_CRITICAL_DISK "$T/err"
+no_prompt
+no_parallel
+unchanged
+[ ! -e "$CLAUDE_ARGS" ]
+FAKE_CRITICAL=1 MEGAVIBE_ALLOW_CRITICAL_DISK=1 launch --parallel-branch=review --no-stash
+grep -Fq 'proceeding under MEGAVIBE_ALLOW_CRITICAL_DISK=1' "$T/err"
+branch_created review
+unchanged
+pass
 
 setup_case options
 MEGAVIBE_PARALLEL_BRANCH=ignored MEGAVIBE_PARALLEL_STASH=invalid \

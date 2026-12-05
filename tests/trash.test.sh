@@ -14,6 +14,8 @@ HOOKS="$REPO/template/.claude/hooks"
 T=$(mktemp -d "${TMPDIR:-/tmp}/trash-test.XXXXXX") || exit 2
 T=$(cd "$T" && pwd -P)
 trap '/bin/rm -rf "$T"' EXIT
+export HOME="$T" MEGAVIBE_HOME="$T/.megavibe" CLAUDE_CONFIG_DIR="$T/.claude"
+export MEGAVIBE_TRASH_MODEL=0 MEGAVIBE_TRASH_WORKER=0
 PASS=0; FAIL=0
 ok() { PASS=$((PASS + 1)); }
 bad() { FAIL=$((FAIL + 1)); printf 'FAIL: %s\n' "$1"; }
@@ -43,11 +45,11 @@ RV="python3 $REPO/scripts/trash-review.py"
 ids() { python3 -c 'import json,sys; print(" ".join(json.loads(l)["id"] for l in sys.stdin if json.loads(l)["path"].endswith(sys.argv[1])))' "$1"; }
 
 # 1. Wrapper: records originals and Trash locations, keeps rmtrash's exit status.
-W="$T/work"; mkdir -p "$W/d/sub" "$W/x"; echo a > "$W/a.txt"; echo d > "$W/d/sub/f"; echo other > "$W/x/a.txt"
-echo old > "$MEGAVIBE_TRASH_DIR/a.txt"            # forces a clash rename for one of the two a.txt
-bash "$TR" -rf "$W/a.txt" "$W/d" "$W/x/a.txt"; rc=$?
+W="$T/work"; mkdir -p "$W/d/sub" "$W/x"; echo a > "$W/a.opaque"; echo d > "$W/d/sub/f"; echo other > "$W/x/a.opaque"
+echo old > "$MEGAVIBE_TRASH_DIR/a.opaque"            # forces a clash rename for one of the two a.opaque
+bash "$TR" -rf "$W/a.opaque" "$W/d" "$W/x/a.opaque"; rc=$?
 check "wrapper exit 0" '[ $rc = 0 ]'
-check "files gone" '[ ! -e "$W/a.txt" ] && [ ! -e "$W/d" ] && [ ! -e "$W/x/a.txt" ]'
+check "files gone" '[ ! -e "$W/a.opaque" ] && [ ! -e "$W/d" ] && [ ! -e "$W/x/a.opaque" ]'
 check "three ledger lines" '[ "$(wc -l < "$MEGAVIBE_TRASH_LEDGER_DIR/ledger.jsonl" | tr -d " ")" = 3 ]'
 check "every trash_path exists" 'python3 -c "import json,os,sys; sys.exit(0 if all(os.path.exists(json.loads(l)[\"trash_path\"]) for l in open(\"$MEGAVIBE_TRASH_LEDGER_DIR/ledger.jsonl\")) else 1)"'
 check "distinct trash paths" '[ "$(python3 -c "import json; print(len({json.loads(l)[\"trash_path\"] for l in open(\"$MEGAVIBE_TRASH_LEDGER_DIR/ledger.jsonl\")}))")" = 3 ]'
@@ -64,10 +66,10 @@ grp() {  # grp <label> <id>...: registers one group, prints "<code>\t<summary>"
 }
 dec() { printf '{"decisions":[{"group":"%s","action":"%s"}]}' "$1" "$2" > "$T/dec.json"; $RV apply "$T/dec.json"; }
 P=$($RV pending --json)
-A=$(printf '%s\n' "$P" | ids "/work/a.txt"); D=$(printf '%s\n' "$P" | ids "/work/d"); X=$(printf '%s\n' "$P" | ids "/x/a.txt")
+A=$(printf '%s\n' "$P" | ids "/work/a.opaque"); D=$(printf '%s\n' "$P" | ids "/work/d"); X=$(printf '%s\n' "$P" | ids "/x/a.opaque")
 GA=$(grp "a" "$A" | cut -f1); GD=$(grp "d" "$D" | cut -f1)
 dec "$GA" restore >/dev/null; dec "$GD" backup >/dev/null
-check "restored" '[ "$(cat "$W/a.txt")" = a ]'
+check "restored" '[ "$(cat "$W/a.opaque")" = a ]'
 check "backed up keeps the original path" '[ "$(cat "$MEGAVIBE_TRASH_BACKUP_DIR"/*/"${W#/}/d/sub/f")" = d ]'
 check "unknown group refused" '! dec Gnope keep >/dev/null'
 GX=$(grp "x" "$X"); GXC=$(printf '%s' "$GX" | cut -f1); GXS=$(printf '%s' "$GX" | cut -f2-)
@@ -77,7 +79,7 @@ dec "$GXC" drop >/dev/null 2>&1; rc=$?
 check "drop is not an action: nothing deleted" '[ $rc != 0 ] && [ -e "$XT" ]'
 dec "$GXC" droppable >/dev/null
 check "droppable leaves it in the Trash and reports it" '[ -e "$XT" ] && $RV status | grep -q "^1 item(s).*marked droppable"'
-check "user's own Trash item untouched" '[ "$(cat "$MEGAVIBE_TRASH_DIR/a.txt")" = old ]'
+check "user's own Trash item untouched" '[ "$(cat "$MEGAVIBE_TRASH_DIR/a.opaque")" = old ]'
 check "nothing pending" '$RV status | grep -q "^0 unreviewed"'
 echo b > "$W/b"; bash "$TR" "$W/b"; echo again > "$W/b"
 GB=$(grp "b" "$($RV pending --json | ids "/work/b")" | cut -f1)
@@ -87,16 +89,16 @@ dec "$GB" keep >/dev/null
 check "keep marks reviewed, leaves it in the Trash" '$RV status | grep -q "^0 unreviewed" && ls "$MEGAVIBE_TRASH_DIR" | grep -q "^b mv-"'
 
 # 2b. Regressions from the review rounds.
-mkdir -p "$W/build" "$W/audits"; echo build > "$W/build/r.txt"; echo audit > "$W/audits/r.txt"
-bash "$TR" "$W/build/r.txt" "$W/audits/r.txt"
-GBU=$(grp "build" "$($RV pending --json | ids "/build/r.txt")" | cut -f1)
+mkdir -p "$W/source" "$W/audits"; echo build > "$W/source/r.opaque"; echo audit > "$W/audits/r.opaque"
+bash "$TR" "$W/source/r.opaque" "$W/audits/r.opaque"
+GBU=$(grp "build" "$($RV pending --json | ids "/source/r.opaque")" | cut -f1)
 dec "$GBU" restore >/dev/null
-check "same basename: each id keeps its own file" '[ "$(cat "$W/build/r.txt")" = build ] && [ ! -e "$W/audits/r.txt" ]'
-AUI=$($RV pending --json | ids "/audits/r.txt"); GAU=$(grp "audit" "$AUI" | cut -f1)
+check "same basename: each id keeps its own file" '[ "$(cat "$W/source/r.opaque")" = build ] && [ ! -e "$W/audits/r.opaque" ]'
+AUI=$($RV pending --json | ids "/audits/r.opaque"); GAU=$(grp "audit" "$AUI" | cut -f1)
 AT=$(python3 -c 'import json,sys; print(next(json.loads(l)["trash_path"] for l in open(sys.argv[1]) if json.loads(l)["id"]==sys.argv[2]))' "$MEGAVIBE_TRASH_LEDGER_DIR/ledger.jsonl" "$AUI")
 mv "$AT" "$T/rescued"; echo "user file" > "$AT"
 out=$(dec "$GAU" restore 2>&1)
-check "stale id never moves a replacement entry" '[ "$(cat "$AT")" = "user file" ] && [ "$(cat "$W/audits/r.txt" 2>/dev/null)" != "user file" ] && printf "%s" "$out" | grep -q "gone or was replaced"'
+check "stale id never moves a replacement entry" '[ "$(cat "$AT")" = "user file" ] && [ "$(cat "$W/audits/r.opaque" 2>/dev/null)" != "user file" ] && printf "%s" "$out" | grep -q "gone or was replaced"'
 echo u > "$W/u1"; bash "$TR" "$W/u1"; GU=$(grp "u" "$($RV pending --json | ids "/work/u1")" | cut -f1)
 printf '{"decisions":[{"group":"%s","action":"keep"},{"group":"%s","action":"restore"}]}' "$GU" "$GU" > "$T/dup.json"
 $RV apply "$T/dup.json" >/dev/null 2>&1; rc=$?
@@ -245,6 +247,7 @@ import datetime, json, os, sys
 from pathlib import Path
 root = Path(os.environ["MEGAVIBE_TRASH_DIR"])
 rows = []
+Path(os.environ["MEGAVIBE_TRASH_LEDGER_DIR"], "reviewed.jsonl").write_text("")
 count, kb, days = map(int, sys.argv[1:4])
 for i in range(count):
     path = root / ("foo 2" if i == 0 else str(i))
@@ -271,14 +274,12 @@ done
 fixture 1 102400 0
 check "100 MB of young items is quiet" '[ -z "$(hook "{}")" ]'
 fixture 1 102400 8
-# Known gap inherited from main. See the follow-up ledger item "auto-drop with the safe rule".
+# A rename within the Trash is relocated by identity, not closed as manually emptied.
 mv "$MEGAVIBE_TRASH_DIR/foo 2" "$MEGAVIBE_TRASH_DIR/foo renamed"
-check "known gap: a rename inside the Trash leaves in_trash false" 'python3 -B -c '"'"'
-import runpy, sys
-records = runpy.run_path(sys.argv[1])["pending"]()
-sys.exit(not (len(records) == 1 and records[0]["in_trash"] is False))
-'"'"' "$REPO/scripts/trash-review.py" && [ -z "$($RV pending --json)" ]'
+$RV status >/dev/null
+check "a renamed Trash item remains pending at its new name" '[ -n "$($RV pending --json)" ] && tail -1 "$MEGAVIBE_TRASH_LEDGER_DIR/ledger.jsonl" | grep -q "foo renamed"'
 mv "$MEGAVIBE_TRASH_DIR/foo renamed" "$MEGAVIBE_TRASH_DIR/foo 2"
+fixture 1 102400 8
 
 stamp="$MEGAVIBE_TRASH_LEDGER_DIR/nudge.json"
 while IFS='|' read -r label attended kind entrypoint payload expected; do
@@ -319,6 +320,17 @@ fixture 2 102400 8
 check "a new newest id re-arms the stamp in the same size bucket" '[ -n "$(hook "{\"session_id\":\"three\"}")" ]'
 fixture 2 1048576 0
 check "1 GB of young items is due" '[ -n "$(hook "{}")" ]'
+out=$(hook '{"hook_event_name":"Stop"}')
+check "Stop refuses once despite a prior PostToolUse nudge" 'printf "%s" "$out" | jq -e ".decision == \"block\"" >/dev/null'
+out=$(hook '{"hook_event_name":"Stop"}')
+check "Stop does not loop at the same due state" '[ -z "$out" ]'
+fixture 3 1048576 0
+out=$(CLAUDE_CODE_SESSION_ATTENDED=0 hook '{"hook_event_name":"Stop"}')
+check "unattended Stop never blocks" '[ -z "$out" ]'
+out=$(hook '{"hook_event_name":"Stop","stop_hook_active":true}')
+check "active Stop recursion never blocks" '[ -z "$out" ]'
+out=$(hook '{"hook_event_name":"Stop"}')
+check "a new due state re-arms Stop" 'printf "%s" "$out" | jq -e ".decision == \"block\"" >/dev/null'
 }
 HOME="$T/due-home" MEGAVIBE_TRASH_DIR="$T/due-home/.Trash" MEGAVIBE_TRASH_LEDGER_DIR="$T/due-home/.megavibe/trash" review_due_tests
 mkdir -p "$T/home/.megavibe/scripts"
@@ -1000,7 +1012,7 @@ mark_() {  # mark_ <action> <path suffix>...: one group per call, then apply (th
 }
 lsT() { ls -A "$H/.Trash" | LC_ALL=C sort; }
 check "the rewritten copy points at the scratch home and managed file" 'grep -q "^def db_home(): return \"$H\"" "$H/.megavibe/scripts/trash-empty.sh" && grep -q "^MANAGED = \"$T/managed.json\"" "$H/.megavibe/scripts/trash-empty.sh"'
-TW="$T/tw"; mkdir -p "$TW/dropdir/sub" "$TW/keep-me" "$TW/pending-me" "$T/outside"
+TW="$H/tw"; mkdir -p "$TW/dropdir/sub" "$TW/keep-me" "$TW/pending-me" "$T/outside"
 echo d > "$TW/dropdir/sub/f"; echo k > "$TW/keep-me/f"; echo p > "$TW/pending-me/f"
 echo own > "$H/.Trash/own.txt"
 tr_ -r "$TW/dropdir" "$TW/keep-me" "$TW/pending-me"

@@ -14,9 +14,11 @@ check() { if eval "$2"; then PASS=$((PASS+1)); echo "PASS $1"; else FAIL=$((FAIL
 
 # Simulate a project installed before the pickup registration existed.
 cp "$REPO/init.sh" "$MEGAVIBE_HOME/init.sh"
-cp "$REPO/scripts/guard-run.sh" "$MEGAVIBE_HOME/scripts/"
+cp "$REPO/scripts/guard-run.sh" "$REPO/scripts/project-files.py" "$MEGAVIBE_HOME/scripts/"
 cp -R "$REPO/template" "$MEGAVIBE_HOME/template"
-git -C "$REPO" show origin/main:template/.claude/settings.json > "$MEGAVIBE_HOME/template/.claude/settings.json"
+jq '.hooks.SessionStart |= (map(.hooks |= map(select(.command != ".claude/hooks/restart-pickup.sh")))
+    | map(select(.hooks | length > 0)))' "$REPO/template/.claude/settings.json" \
+    > "$MEGAVIBE_HOME/template/.claude/settings.json"
 rm -f "$MEGAVIBE_HOME/template/.claude/hooks/restart-pickup.sh"
 PROJECT="$MEGAVIBE_HOME/personal"
 SETTINGS="$PROJECT/.claude/settings.json"

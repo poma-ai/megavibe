@@ -24,7 +24,7 @@ set -u
 # user, not a symlink), never inside the project, so nothing a project or a
 # clone can write is ever shown as a copy and pruning cannot reach project
 # files. (A Read of that path may prompt for permission outside bypass mode,
-# and fail under -p or dontAsk; every megavibe launcher runs in bypass mode.)
+# and fail under -p or dontAsk; megavibe defaults to bypass but allows other modes.)
 # A copy is keyed by the original's CONTENT hash, written to a temp file, checked
 # (decodes, fits the limit) and only then renamed into place, so a partial or
 # foreign file is never shown; copies untouched for about two days are pruned

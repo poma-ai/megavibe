@@ -1,7 +1,7 @@
 #!/bin/bash
 # claude-review.sh — the Claude-side counterpart of codex-review.sh: one lean headless worker
 # call, with or without execution, on the Claude subscription. Same interface on purpose, so
-# the allocation rule in .claude/rules/delegation.md can give a unit of work to either
+# the allocation rule in .claude/skills/delegation/SKILL.md can give a unit of work to either
 # provider by weighing both weekly windows, not by which side is easier to spawn.
 #
 #   claude-review.sh [--as-reviewer [--no-amass "oversize|prose|hotfix[: note]"]] [--prompt TEXT | --prompt-file F] [--out FILE]
@@ -41,11 +41,14 @@ SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 # The environment of every claude call is an ALLOW-LIST (env -i plus what claude legitimately needs), so no
 # credential, endpoint or header variable (ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, ANTHROPIC_CUSTOM_HEADERS,
 # cloud-provider switches and tokens, ...) can reach it, whatever it is called: a deny-list of names would miss
-# the next one. A saved claude.ai login is found through HOME or CLAUDE_CONFIG_DIR.
-CLEAN=(env -i)
-for _v in PATH HOME USER LOGNAME SHELL TERM LANG LC_ALL LC_CTYPE TMPDIR TZ CLAUDE_CONFIG_DIR HTTPS_PROXY HTTP_PROXY NO_PROXY ALL_PROXY https_proxy http_proxy no_proxy all_proxy NODE_EXTRA_CA_CERTS SSL_CERT_FILE SSL_CERT_DIR; do
-  if [ -n "${!_v+x}" ]; then CLEAN+=("$_v=${!_v}"); fi
-done
+# the next one. A saved claude.ai login is found through HOME or CLAUDE_CONFIG_DIR. The list, the
+# MEGAVIBE_REVIEWER_ENV_PASS pass-through and ZDOTDIR=/var/empty (so the worker's shell does not re-read
+# the user's .zshenv) live in worker-env.sh; without it nothing is sent.
+[ -f "$SELF_DIR/worker-env.sh" ] || { printf '%s: %s\n' "$PROG" "worker-env.sh is missing next to this script; refusing to start claude with the caller's environment (run setup.sh)" >&2; exit 2; }
+# shellcheck source=worker-env.sh
+. "$SELF_DIR/worker-env.sh"
+mv_worker_env claude || exit 2
+CLEAN=("${MV_WORKER_ENV[@]}")
 
 
 die() { printf '%s: %s\n' "$PROG" "$*" >&2; exit 2; }
@@ -504,7 +507,9 @@ M=$(jq -r 'select(.loggedIn == true) | .authMethod // empty' "$CTL/auth.json" 2>
     printf ' Every file write outside it is denied by the operating system, so work and run harnesses only there, by absolute path, and never run anything against the real HOME or the real repository. Never kill processes by pattern (pkill, killall, tmux, launchctl): kill only a PID you started yourself.'
   fi
   [ "$TOOLS" = none ] || printf ' Copies of the attached files are under %s/in/ (the same content is also in this prompt).' "$SC"
-  printf ' The caller ran this from %s, which is the project: treat it as READ-ONLY.\n\n' "$PWD"
+  printf ' The caller ran this from %s, which is the project: treat it as READ-ONLY.' "$PWD"
+  [ "$TOOLS" = none ] || printf ' %s' "$MV_WORKER_ENV_NOTE"
+  printf '\n\n'
   printf '%s\n' "$PROMPT"
   if [ ${#FILES[@]} -gt 0 ]; then
     n=0
