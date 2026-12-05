@@ -90,8 +90,6 @@ launchctl bootstrap gui/<uid> ~/Library/LaunchAgents/com.megavibe.node.plist
 
 After `install`, run `megavibe node status` after the next watchdog run, and again later if the node seems stuck; read the retained `node notice:` line (not the log excerpt, which can show an old warning). A `Node lock:` notice appears only after a blocked run of the upgraded `node.sh`, and also while a current node run is merely slow, so check who holds the lock first with the read-only `lsof <node folder>/.lock`, using the `node folder:` path that `status` prints. Only if the holder is a tmux server started by an older `node.sh` does it still hold the run lock; end that tmux server yourself once its sessions are saved or closed: ending it stops every session in it, the PA included (the node never breaks the lock).
 
-
-
 When the agent is already loaded and the plist did not change, nothing needs loading: the next run uses the refreshed `node.sh`. When the plist changed, `install` prints a `bootout` line first. To remove the node: `launchctl bootout gui/<uid>/com.megavibe.node`, then move its owned plist to Trash. Preserve or archive the node folder with the installation; it holds configuration and session state. Close running sessions separately. See README, **How do I uninstall?**, before moving the installation.
 
 Requires tmux, perl, and the `megavibe` and `claude` commands on the PATH that `node.sh` sets (`/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, system paths): a LaunchAgent does not see a shell profile, so a `claude` that lives only under nvm or a custom npm prefix needs a symlink in `~/.local/bin`. `megavibe assistant` keeps the PATH of the shell it runs in.
