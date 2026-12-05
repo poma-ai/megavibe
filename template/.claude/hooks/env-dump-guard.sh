@@ -34,6 +34,37 @@
 #
 # Runs in every project (a dump is not project-specific), like
 # block-dangerous-bash.sh. Without python3 it does nothing. Parse failures pass.
+#
+# Off switch: set "MEGAVIBE_ENV_DUMP_GUARD": "0" in the env block of your own
+# ~/.claude/settings.json. Both checks are then off. The hook cannot tell a variable
+# exported before launch from one Claude Code injected from a project's
+# .claude/settings*.json, which a cloned repository controls, so the process value
+# alone never counts: it must be exactly 0 AND the user-level settings file (found
+# through $HOME, the same trust boundary as scripts/memory-config.sh) must set it to
+# exactly "0". A value set inside the guarded command never counts. Anything unclear
+# (file missing, not a regular file, unreadable, too large, unparseable) keeps the
+# guard on.
+if [ "${MEGAVIBE_ENV_DUMP_GUARD-}" = "0" ] && [ -n "${HOME-}" ] && command -v python3 >/dev/null 2>&1; then
+  if python3 -I -c '
+import json, os, stat, sys
+try:
+    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 1048576:
+            sys.exit(1)
+        raw = os.read(fd, 1048577)
+    finally:
+        os.close(fd)
+    data = json.loads(raw.decode("utf-8-sig"))
+except Exception:
+    sys.exit(1)
+env = data.get("env") if isinstance(data, dict) else None
+sys.exit(0 if isinstance(env, dict) and env.get("MEGAVIBE_ENV_DUMP_GUARD") == "0" else 1)' "$HOME/.claude/settings.json" 2>/dev/null; then
+    cat >/dev/null 2>&1
+    exit 0
+  fi
+fi
 command -v python3 >/dev/null 2>&1 || exit 0
 
 # Cheap prefilter in bash, so python starts only when there is something to look at.
