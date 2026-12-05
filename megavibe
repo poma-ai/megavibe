@@ -1698,6 +1698,7 @@ fi
 # megavibe usage probe run|status: the Codex usage probe (scripts/usage-probe.sh); the PA's node runs it, see README.
 # megavibe usage forecast: the recent-pace forecast for both subscriptions (usage-route.sh forecast).
 # megavibe usage sprint: the end-of-window sprint state for both subscriptions (usage-route.sh sprint), then the advice.
+# megavibe usage redeemed claude|codex [HH:MM|epoch]: record that a reset credit was redeemed (usage-route.sh redeemed).
 if [ "${1:-}" = "usage" ]; then
   shift
   _s="$MEGAVIBE_HOME/scripts/usage-probe.sh"; _r="$MEGAVIBE_HOME/scripts/usage-route.sh"
@@ -1723,7 +1724,15 @@ if [ "${1:-}" = "usage" ]; then
         done <<<"$_adv"
       fi
       printf '%s' "$_out"; [ -z "$_adv" ] || printf '%s\n' "$_adv"; exit 0 ;;
-    *) echo "usage: megavibe usage probe {run [--every MIN]|status} | megavibe usage forecast | megavibe usage sprint" >&2; exit 2 ;;
+    redeemed) [ -f "$_r" ] || { echo "megavibe usage: usage-route.sh not installed" >&2; exit 1; }
+      case "${2:-}" in claude|codex) ;; *) echo "usage: megavibe usage redeemed claude|codex [HH:MM today | epoch seconds]" >&2; exit 2 ;; esac
+      _at="${3:-}"
+      if [[ "$_at" =~ ^([01]?[0-9]|2[0-3]):[0-5][0-9]$ ]]; then
+        _at=$(date -j -f '%Y-%m-%d %H:%M:%S' "$(date +%Y-%m-%d) $_at:00" +%s 2>/dev/null || date -d "$(date +%Y-%m-%d) $_at" +%s 2>/dev/null) \
+          || { echo "megavibe usage: cannot read the time $3" >&2; exit 2; }
+      fi
+      MEGAVIBE_ROUTER_PROVIDER="$2" exec bash "$_r" redeemed ${_at:+"$_at"} ;;
+    *) echo "usage: megavibe usage probe {run [--every MIN]|status} | megavibe usage forecast | megavibe usage sprint | megavibe usage redeemed claude|codex [HH:MM|epoch]" >&2; exit 2 ;;
   esac
 fi
 
