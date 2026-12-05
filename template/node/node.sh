@@ -59,7 +59,9 @@ bounded() { perl -e 'alarm shift; exec { $ARGV[0] } @ARGV or exit 127' "$@"; }
 # after waiting for the helper itself. Later descendant writes cannot extend it.
 bounded_output() (
   # Restrict the file without changing the umask inherited by tmux sessions.
-  out=$(umask 077; mktemp "$N/.bounded-output.XXXXXX") || exit 1
+  # Captures are never renamed into place: they live in the system temp directory (0600 files).
+  out=$(umask 077; mktemp "${TMPDIR:-/tmp}/megavibe-node.XXXXXX") || {
+    log_once tempfile "could not create a temporary file in ${TMPDIR:-/tmp} (disk full?); helper calls are skipped"; exit 1; }
   trap 'rm -f "$out"' EXIT
   bounded "$@" > "$out"
   rc=$?
@@ -91,6 +93,8 @@ restart_note() {
       open(my $in, "<", $path) or exit 1;
       @lines = <$in>; close $in or exit 1;
     } elsif ($op eq "clear" || $op eq "secret") { exit 0; }
+    # A note holding only a lock notice has no restart details; a sync status must not make it permanent.
+    exit 0 if $op eq "secret" && !grep { !/^(?:Node lock|Secret sync succeeded since start):/ } @lines;
     if ($op eq "restart") {
       # Replace obsolete restart details, retaining any concurrent lock notice.
       my @lock = grep { /^Node lock:/ } @lines;
@@ -98,8 +102,11 @@ restart_note() {
     } else {
       my $prefix = $op eq "secret" ? "Secret sync succeeded since start:" : "Node lock:";
       @lines = grep { index($_, $prefix) != 0 } @lines;
+      # Nothing but blank lines or a sync status is not a restart note.
+      @lines = () if $op eq "clear" && !grep { /\S/ && index($_, "Secret sync succeeded since start:") != 0 } @lines;
       $lines[-1] .= "\n" if @lines && $lines[-1] !~ /\n\z/;
       push @lines, "$value\n" unless $op eq "clear";
+      if (!@lines) { unlink $path; exit 0; }
     }
     my ($out, $tmp) = tempfile("restart-note.txt.XXXXXX", DIR => $dir, UNLINK => 1);
     print $out @lines or exit 1;
@@ -112,13 +119,14 @@ log_once() {
   # interval check on its existing stamp; this Perl process starts no children.
   perl -MFcntl=:DEFAULT,:flock -e '
     my ($stamp, $log, $line) = @ARGV;
+    # The stamp inode is never removed (waiters may hold it). Without a usable stamp, still append
+    # to an existing log. The cooldown starts only after a successful append.
     my $new = sysopen(my $f, $stamp, O_WRONLY|O_CREAT|O_EXCL, 0600);
-    $new || sysopen($f, $stamp, O_WRONLY) or exit;
-    flock($f, LOCK_EX) or exit;
-    exit if !$new && time - (stat $f)[9] < 3600;
-    open(my $out, ">>", $log) or exit;
-    print $out "$line\n"; close $out or exit;
-    utime undef, undef, $f;
+    my $have = ($new || sysopen($f, $stamp, O_WRONLY)) && flock($f, LOCK_EX);
+    exit if $have && !$new && time - (stat $f)[9] < 3600;
+    exit if !$have && !-e $log;
+    my $out; my $ok = open($out, ">>", $log) && (print $out "$line\n") && close $out;
+    if ($have) { $ok ? utime(undef, undef, $f) : ($new && utime(0, 0, $f)); }
   ' "$N/.once-$1" "$N/node.log" "$(date '+%F %T') $2"
 }
 PEERS=$(conf NODE_PEERS "" '[^[:cntrl:]]*')
@@ -215,8 +223,12 @@ secret_note() {
 # file; allow-list diagnostics before retaining a report, then remove the raw file.
 secret_sync() (
   umask 077
-  err=$(mktemp "$N/.secret-stderr.XXXXXX") || return 1
-  trap 'rm -f "$err" "$err.report"' EXIT
+  err=$(mktemp "${TMPDIR:-/tmp}/megavibe-node.XXXXXX") || {
+    log_once tempfile "could not create a temporary file in ${TMPDIR:-/tmp} (disk full?); secret sync skipped"; return 1; }
+  # The report is renamed into the node folder, so it is written there (same filesystem).
+  report=$(mktemp "$N/.secret-report.XXXXXX") || {
+    rm -f "$err"; log_once tempfile "could not create a temporary file in $N (disk full?); secret sync skipped"; return 1; }
+  trap 'rm -f "$err" "$report"' EXIT
   bounded 60 "$HOME/.local/bin/secret" sync >/dev/null 2> "$err" </dev/null
   rc=$?
   if [ "$rc" = 0 ]; then
@@ -252,8 +264,8 @@ secret_sync() (
     }
     keep($line, $long) if length($line) || $long;
     print @tail;
-    ' < "$err"; } > "$err.report" &&
-      mv -f "$err.report" "$N/secret-sync-failed.txt"
+    ' < "$err"; } > "$report" &&
+      mv -f "$report" "$N/secret-sync-failed.txt"
   fi
   return "$rc"
 )
