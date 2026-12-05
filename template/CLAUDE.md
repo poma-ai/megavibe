@@ -130,7 +130,6 @@ Megavibe provides slash commands for common workflows. Type `/` to see them. `/m
 - `/catchup` — orient yourself at session start (.agent/ + git state)
 - `/init-feature <description|issue link>` — scope a feature before building: summary and estimate to confirm, then a fork (spec, or vibe it)
 - `/finish-feature [base]` — measure what a finished feature cost, score it against the estimate, comment it on the PR and offer to merge
-- `/prune-context` — **superseded** by `.claude/hooks/agent-log.sh fold`; **not the same as `/compact`** (see the `compaction-lifecycle` skill)
 - `/megavibe-restart` — update megavibe and restart this session with new hooks/rules/skills applied
 - `/watch [interval] [org/repo ...]` — unattended ticks (default every 30 min): a deterministic `tick.sh` report of review requests, comments and pushes from others, Linear comments, login lifetime and usage; act on it, one line when quiet. Before any unattended window run `~/.megavibe/scripts/claude-auth-check.sh` (`megavibe auth`): a lapsed refresh token kills the session and `/login` does not work over Remote Control. `/watch off` stops it.
 

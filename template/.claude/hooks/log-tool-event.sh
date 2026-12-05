@@ -468,7 +468,7 @@ Advisory only. After reconciling the registers, record coverage with compact-rea
       fi
 
       # If FULL_CONTEXT.md is large, also hint at agent-log.sh fold (the superseded
-      # /prune-context asked an AI which lines to delete from the rendered file; fold
+      # the removed /prune-context skill asked an AI which lines to delete from the rendered file; fold
       # moves old events into the snapshot; the rendered view changes only by one fold-cutoff
       # comment line, and fold refuses uncovered events).
       # Distinct from /compact. Tier-gated so wc -l runs at most once per tier per session.
