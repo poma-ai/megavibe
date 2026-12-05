@@ -96,6 +96,9 @@ Three gotchas:
   wins" and "deletion over addition" are dropped — as absolutes they invite the
   under-delivery this harness forbids — and its `shortcut:` marker is upper-cased to
   `SHORTCUT:` so the convention does not depend on knowing that project.
+- Section 5's three paragraphs after the ladder (unverified assumptions in a plan,
+  nearby conventions, removing what the change made unused) are
+  megavibe's own wording, not taken from either upstream.
 
 
 ## Critical invariants
@@ -226,13 +229,6 @@ For hook changes, ask Codex — it runs the script in a scratch-write sandbox (t
 - **Codex** (`codex-review.sh`): protocol text review, reviewing the full README for consistency — Gemini only as its fallback
 
 Don't use subagents for: single-file edits, README tweaks, reading one script.
-
-## Future development vectors
-
-These are NOT currently implemented but are worth considering as megavibe evolves:
-
-- **PreToolUse input modification** (v2.0.10+): Hooks can now modify tool inputs, not just block. Could enable transparent sandboxing or convention enforcement.
-- **Custom subagents** (`.claude/agents/`): A review subagent with `model: haiku` could cheaply validate hook scripts before committing.
 
 ## Compaction lifecycle
 
