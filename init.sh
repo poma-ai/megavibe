@@ -497,9 +497,22 @@ if [ -d "$PROJECT" ]; then
       echo "  added $entry to .gitignore"
     fi
   done
+  # A repository that tracks the folder on purpose (tracked files AND an explicit `!megavibe-deliverables` negation
+  # in .gitignore, as an allow-list .gitignore has) is left alone: no rule appended, no warning. An appended rule
+  # after the negation would silently keep every new deliverable out of git.
+  _mvd_keep=0
+  if [ -e "$PROJECT/.git" ] && grep -qxE '!/?megavibe-deliverables(/|/\*|/\*\*|/\*\*/)?[[:space:]]*' "$PROJECT/.gitignore" &&
+     [ -n "$(git -C "$PROJECT" ls-files -- megavibe-deliverables 2>/dev/null | head -n 1)" ]; then
+    _mvd_keep=1
+  fi
   # The deliverables folder needs an EXACT rule (a comment or a negation that merely mentions the name is not one).
   # No trailing slash: "name/" matches directories only, and in a worktree the folder is a symlink.
-  if ! grep -qxE '/?megavibe-deliverables/?' "$PROJECT/.gitignore"; then
+  if [ "$_mvd_keep" = 1 ]; then
+    # new files there must not be ignored by a later rule (an earlier megavibe appended one after the negation)
+    _mvd_src=$(git -C "$PROJECT" check-ignore -v --no-index megavibe-deliverables/new-file.md 2>/dev/null | cut -f1) || _mvd_src=""
+    case "${_mvd_src#*:*:}" in '!'*) _mvd_src="" ;; esac   # the last match is a negation: new files are kept
+    [ -z "$_mvd_src" ] || echo "  warning: megavibe-deliverables/ is tracked on purpose, but new files there are still ignored by $_mvd_src; remove that line (an earlier megavibe may have appended it)" >&2
+  elif ! grep -qxE '/?megavibe-deliverables/?' "$PROJECT/.gitignore"; then
     echo "megavibe-deliverables" >> "$PROJECT/.gitignore"
     echo "  added megavibe-deliverables to .gitignore"
   fi
@@ -507,7 +520,7 @@ if [ -d "$PROJECT" ]; then
   # does not ignore the folder, append the rule again so the last match wins.
   # Only an exit status of exactly 1 means "not ignored": git answers 128 for a path behind a symlink (the folder
   # IS a symlink in a `megavibe worktree`), and that must not read as "not ignored" on every launch.
-  if [ -e "$PROJECT/.git" ]; then
+  if [ -e "$PROJECT/.git" ] && [ "$_mvd_keep" = 0 ]; then
     _probe="megavibe-deliverables"
     _rc=0; git -C "$PROJECT" check-ignore -q --no-index -- "$_probe" 2>/dev/null || _rc=$?   # (set -e: capture, never abort)
     if [ "$_rc" -eq 1 ]; then
@@ -515,7 +528,7 @@ if [ -d "$PROJECT" ]; then
       echo "  added megavibe-deliverables to .gitignore again (a later rule had overridden it)"
     fi
   fi
-  if [ -n "$(git -C "$PROJECT" ls-files -- megavibe-deliverables 2>/dev/null | head -n 1)" ]; then
+  if [ "$_mvd_keep" = 0 ] && [ -n "$(git -C "$PROJECT" ls-files -- megavibe-deliverables 2>/dev/null | head -n 1)" ]; then
     echo "  warning: megavibe-deliverables/ is already tracked by git: .gitignore does not untrack it (git rm -r --cached megavibe-deliverables)" >&2
   fi
 fi

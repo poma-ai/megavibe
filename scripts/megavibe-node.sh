@@ -234,6 +234,7 @@ cmd_status() {
 deliverables_check() {
   [ -e "$M/.git" ] || return 0
   python3 "$MH/scripts/git-size-guard.py" deliverables "$M"
+  python3 "$MH/scripts/git-size-guard.py" on-purpose "$M" 2>/dev/null && return 0   # kept in git on purpose
   if ! git -C "$M" check-ignore -q --no-index megavibe-deliverables 2>/dev/null; then
     say "  WARNING: megavibe-deliverables/ is not ignored; run init.sh before automatic memory sync."
   fi
