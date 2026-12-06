@@ -17,6 +17,8 @@ printf '%s\n' "$*" >> "$FIXTURE/ps-calls"
 case "$*" in
   '-o lstart= -p '*) echo 'Wed Nov 25 10:00:00 2026' ;;
   '-axo pid=,ppid=,lstart=,command='|'-axo pid=,ppid=,lstart=,comm=') echo scan >> "$FIXTURE/scans"; cat "$FIXTURE/processes" ;;
+  '-o comm= -p '*) if [ "$4" = "${FIXTURE_CLAUDE_PID:-100}" ]; then echo "${FIXTURE_COMM:-/opt/bin/claude}"; elif [ "${FIXTURE_HOOK_COMM:-}" = __fail__ ]; then exit 1; else echo "${FIXTURE_HOOK_COMM:-bash}"; fi ;;
+  '-o args= -p '*) if [ "$4" = "${FIXTURE_CLAUDE_PID:-100}" ] || [ -n "${FIXTURE_HOOK_ARGS:-}" ]; then if [ "$4" = "${FIXTURE_CLAUDE_PID:-100}" ]; then echo "${FIXTURE_ARGS:-claude}"; else echo "$FIXTURE_HOOK_ARGS"; fi; else echo bash; fi ;;
   '-o ppid= -p '*)
     if [ "$4" = "${FIXTURE_CLAUDE_PID:-100}" ]; then echo "$MEGAVIBE_RESTART_WRAPPER_PID"; else echo "${FIXTURE_CLAUDE_PID:-100}"; fi ;;
   *) exit 1 ;;
@@ -135,10 +137,10 @@ printf '{"hook_event_name":"Stop","session_id":"posttool","background_tasks":[]}
 check 'empty live registry clears finished task evidence' '[ "$(jq length .agent/LOGS/.restart-tasks.posttool.json)" = 0 ]'
 printf '{"hook_event_name":"PostToolUse","tool_name":"Bash","session_id":"posttool","tool_input":{"run_in_background":true,"command":"curl --token FAKE_POST"},"tool_response":{"backgroundTaskId":"new-job"}}' | bash "$REPO/template/.claude/hooks/watch-background.sh" >/dev/null
 helper capture posttool 100
-check 'new task after empty Stop is captured without its command' 'grep -q new-job .agent/sessions/posttool/restart-handover.txt && ! rg FAKE_POST .agent/LOGS/.restart-tasks.posttool.json .agent/sessions/posttool'
+check 'new task after empty Stop is captured without its command' 'grep -q new-job .agent/sessions/posttool/restart-handover.txt && ! grep -rq FAKE_POST .agent/LOGS/.restart-tasks.posttool.json .agent/sessions/posttool'
 printf '%s' '[{"id":"old","command":"curl --token FAKE_OLD","environment":{"X":"FAKE_ENV"}}]' > .agent/LOGS/.restart-tasks.posttool.json
 printf '{"hook_event_name":"PostToolUse","tool_name":"Bash","session_id":"posttool","tool_input":{"run_in_background":true,"command":"curl --token FAKE_NEW"},"tool_response":{"backgroundTaskId":"newer-job"}}' | bash "$REPO/template/.claude/hooks/watch-background.sh" >/dev/null
-check 'PostToolUse sanitizes retained legacy registry entries too' '! rg FAKE_ .agent/LOGS/.restart-tasks.posttool.json'
+check 'PostToolUse sanitizes retained legacy registry entries too' '! grep -rq FAKE_ .agent/LOGS/.restart-tasks.posttool.json'
 # Missing/incomplete observations must not turn into a claim of no running work.
 helper request no-registry 100 >/dev/null
 check 'missing registry explicitly reported' 'grep -q "Registry unavailable" .agent/sessions/no-registry/restart-handover.txt'
@@ -156,7 +158,7 @@ cat >> "$T/processes" <<'DATA'
 DATA
 printf '%s' '[{"id":"cred-task","command":"curl --token FAKE_REGISTRY", "environment":{"HOME":"FAKE_ENV"}, "description":"FAKE_DESCRIPTION"}]' > .agent/LOGS/.restart-tasks.credentials.json
 helper request credentials 100 >/dev/null
-check 'credentials absent at every restart persistence boundary' '! rg "FAKE_" .agent/sessions/credentials'
+check 'credentials absent at every restart persistence boundary' '! grep -rq "FAKE_" .agent/sessions/credentials'
 check 'handover and snapshots are owner-only' '[ "$(stat -c %a .agent/sessions/credentials/restart-handover.txt 2>/dev/null || stat -f %Lp .agent/sessions/credentials/restart-handover.txt)" = 600 ] && [ "$(stat -c %a .agent/sessions/credentials/restart-processes.json 2>/dev/null || stat -f %Lp .agent/sessions/credentials/restart-processes.json)" = 600 ]'
 helper request cancelled 100 >/dev/null
 helper cancel cancelled 100 || true
@@ -196,7 +198,7 @@ printf '{"hook_event_name":"Stop","session_id":"never-restarted","stop_hook_acti
 check 'ordinary disabled Stop does not scan processes or persist restart processes' '[ ! -e "$T/ps-calls" ] && [ ! -d .agent/sessions/never-restarted ] && [ ! -e .agent/LOGS/.restart-tasks.never-restarted.json ]'
 helper request safe-registry 100 >/dev/null
 printf '%s' '{"hook_event_name":"Stop","session_id":"safe-registry","background_tasks":[{"id":"secret-job","status":"running","command":"curl --auth FAKE_WATCH","environment":{"X":"FAKE_ENV"},"description":"FAKE_DESCRIPTION"}]}' | MEGAVIBE_BG_WATCH=0 MEGAVIBE_DISK_WATCH=0 bash "$REPO/template/.claude/hooks/watch-background.sh"
-check 'Stop registry drops commands descriptions and environment before persistence' '! rg FAKE_ .agent/LOGS/.restart-tasks.safe-registry.json'
+check 'Stop registry drops commands descriptions and environment before persistence' '! grep -rq FAKE_ .agent/LOGS/.restart-tasks.safe-registry.json'
 # The shipped restart function, with all external actions stubbed, tests the
 # exact argv at re-exec rather than merely grepping its implementation.
 sed -n '/^restart_after_exit() {/,/^}/p' "$REPO/megavibe" > "$T/fn"
@@ -245,6 +247,7 @@ update_lock_pid() { :; }
 record_launch() { echo recorded >> "$FIXTURE/recorded"; }
 rc_name_prefix() { echo fixture; }
 compute_router_args() { :; }
+compact_window_setup() { COMPACT_LINE=""; COMPACT_CARRY_ARGS=(); }
 launch_claude() {
   bash -c 'echo "$PPID"' > "$FIXTURE/child-pid"
   read -r FIXTURE_CLAUDE_PID < "$FIXTURE/child-pid"
@@ -263,6 +266,73 @@ for branch in fresh resume; do
 done
 check 'both installer paths ship restart helpers' 'grep -q '\''"$SCRIPT_DIR/scripts/restart.sh" "$SCRIPT_DIR/scripts/restart-all.sh"'\'' "$REPO/setup.sh" && grep -q '\''"$REPO_DIR/scripts/restart.sh" "$REPO_DIR/scripts/restart-all.sh"'\'' "$REPO/megavibe"'
 check 'startup and resume use plain relative hook registrations' 'jq -e '\''[.hooks.SessionStart[] | .matcher as $m | .hooks[] | select(.command == ".claude/hooks/on-session-start.sh" or .command == ".claude/hooks/restart-pickup.sh") | [$m, .command]] | sort == [["resume", ".claude/hooks/restart-pickup.sh"], ["startup", ".claude/hooks/on-session-start.sh"]]'\'' "$REPO/template/.claude/settings.json" >/dev/null'
+# Claude Code writes its registry entry after the SessionStart hooks and removes it
+# before the SessionEnd hooks: capture and show must still find their own Claude.
+export MEGAVIBE_RESTART_MARKER="$MEGAVIBE_HOME/.restart-session.noreg"
+unset MEGAVIBE_RESTART_PICKUP FIXTURE_CLAUDE_PID
+rm -rf .agent/sessions/noreg
+helper request noreg 100 >/dev/null
+rm -f "$CLAUDE_CONFIG_DIR/sessions/100.json"
+helper capture noreg "" "" other >/dev/null || true
+check 'capture without a registry entry confirms through the Claude executable' '[ "$(jq -r .state "$MEGAVIBE_RESTART_MARKER")" = confirmed ]'
+helper complete noreg 100 || true
+out=$(hook '{"source":"resume","session_id":"noreg"}')
+check 'pickup without a registry entry shows the handover' '[ "$(jq -r .state "$MEGAVIBE_RESTART_MARKER")" = shown ] && printf "%s" "$out" | jq -e ".hookSpecificOutput.additionalContext" >/dev/null'
+unset MEGAVIBE_RESTART_PICKUP
+helper request noreg 100 >/dev/null
+rm -f "$CLAUDE_CONFIG_DIR/sessions/100.json"
+FIXTURE_COMM=/usr/bin/zsh FIXTURE_ARGS='/usr/bin/zsh -l' helper capture noreg "" "" other >/dev/null || true
+check 'a non-Claude ancestor without a registry entry is no owner' '[ "$(jq -r .state "$MEGAVIBE_RESTART_MARKER")" = armed ]'
+FIXTURE_COMM=node FIXTURE_ARGS='node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js --resume x' helper capture noreg "" "" other >/dev/null || true
+check 'an npm-installed Claude (node cli.js) is recognised' '[ "$(jq -r .state "$MEGAVIBE_RESTART_MARKER")" = confirmed ]'
+helper request noreg 100 >/dev/null
+rm -f "$CLAUDE_CONFIG_DIR/sessions/100.json"
+FIXTURE_COMM=node FIXTURE_ARGS='node app.js claude' helper capture noreg "" "" other >/dev/null || true
+check 'node running another script is no Claude' '[ "$(jq -r .state "$MEGAVIBE_RESTART_MARKER")" = armed ]'
+FIXTURE_COMM=node FIXTURE_ARGS='node /usr/local/bin/claude --resume x' helper capture noreg "" "" other >/dev/null || true
+check 'node running the claude launcher is recognised' '[ "$(jq -r .state "$MEGAVIBE_RESTART_MARKER")" = confirmed ]'
+# node with options and no script never loops (the hook would hang); a failed ps stops the walk; a native install
+# running under its version's file name is recognised by its first argument
+helper request noreg 100 >/dev/null
+rm -f "$CLAUDE_CONFIG_DIR/sessions/100.json"
+t0=$SECONDS; FIXTURE_HOOK_COMM=node FIXTURE_HOOK_ARGS='node --inspect' helper capture noreg "" "" other >/dev/null 2>&1 || true
+check 'node with options and no script returns at once and is no owner' '[ $((SECONDS - t0)) -lt 5 ] && [ "$(jq -r .state "$MEGAVIBE_RESTART_MARKER")" = armed ]'
+FIXTURE_HOOK_COMM=__fail__ helper capture noreg "" "" other >/dev/null 2>&1 || true
+check 'an ancestor ps cannot read stops the walk (fails closed)' '[ "$(jq -r .state "$MEGAVIBE_RESTART_MARKER")" = armed ]'
+FIXTURE_COMM=2.1.337 FIXTURE_ARGS='/opt/claude/bin/claude --resume y' helper capture noreg "" "" other >/dev/null 2>&1 || true
+check 'a native install named after its version is recognised by its launcher argument' '[ "$(jq -r .state "$MEGAVIBE_RESTART_MARKER")" = confirmed ]'
+# a native install under its version's name with a launcher path that contains a space, as the owner and as a nested
+# child; node with an option that takes a value
+helper request noreg 100 >/dev/null
+rm -f "$CLAUDE_CONFIG_DIR/sessions/100.json"
+FIXTURE_HOOK_COMM=2.1.337 FIXTURE_HOOK_ARGS='/opt/claude code/bin/claude --resume child' helper capture other-conversation "" "" other >/dev/null 2>&1 || true
+check 'a nested native Claude with a spaced path never touches the parent request' '[ "$(jq -r .state "$MEGAVIBE_RESTART_MARKER")" = armed ]'
+FIXTURE_COMM=2.1.337 FIXTURE_ARGS='/opt/claude code/bin/claude --resume y' helper capture noreg "" "" other >/dev/null 2>&1 || true
+check 'an owning native Claude with a spaced path is recognised' '[ "$(jq -r .state "$MEGAVIBE_RESTART_MARKER")" = confirmed ]'
+helper request noreg 100 >/dev/null
+rm -f "$CLAUDE_CONFIG_DIR/sessions/100.json"
+FIXTURE_COMM=node FIXTURE_ARGS='node --require ./preload.cjs /usr/local/bin/claude' helper capture noreg "" "" other >/dev/null 2>&1 || true
+check 'node with an option that takes a value is recognised' '[ "$(jq -r .state "$MEGAVIBE_RESTART_MARKER")" = confirmed ]'
+for a in 'node /opt/npm global/bin/claude --resume x' 'node --max-old-space-size=4096 /opt/node modules/lib/node_modules/@anthropic-ai/claude-code/cli.js' '/opt/node dir/bin/node /usr/local/bin/claude'; do
+  helper request noreg 100 >/dev/null
+  rm -f "$CLAUDE_CONFIG_DIR/sessions/100.json"
+  FIXTURE_COMM=node FIXTURE_ARGS="$a" helper capture noreg "" "" other >/dev/null || true
+  check "owning npm Claude recognised: $a" '[ "$(jq -r .state "$MEGAVIBE_RESTART_MARKER")" = confirmed ]'
+done
+# A nested Claude (or any node process) below the owner that cannot be identified stops the climb:
+# its hook never reaches the parent's request, whether it would cancel or confirm it.
+for sid in noreg other-conversation; do
+  helper request noreg 100 >/dev/null
+  rm -f "$CLAUDE_CONFIG_DIR/sessions/100.json"
+  FIXTURE_HOOK_COMM=node FIXTURE_ARGS='node --inspect /opt/my tool/server.js' helper capture "$sid" "" "" other >/dev/null 2>&1 || true
+  check "unidentifiable node ancestor leaves the parent request alone ($sid)" '[ "$(jq -r .state "$MEGAVIBE_RESTART_MARKER")" = armed ]'
+  FIXTURE_HOOK_COMM=/opt/bin/claude helper capture "$sid" "" "" other >/dev/null 2>&1 || true
+  check "nested native Claude leaves the parent request alone ($sid)" '[ "$(jq -r .state "$MEGAVIBE_RESTART_MARKER")" = armed ]'
+done
+helper request noreg 100 >/dev/null
+rm -f "$CLAUDE_CONFIG_DIR/sessions/100.json"
+helper capture noreg "" "" clear >/dev/null 2>&1 || true
+check '/clear without a registry entry still cancels' '[ "$(jq -r .state "$MEGAVIBE_RESTART_MARKER")" = cancelled ]'
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]
 bash "$REPO/tests/restart-lifecycle.test.sh"

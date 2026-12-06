@@ -25,6 +25,8 @@ case "$*" in
       *) if [ "${REPLACING:-0}" = 1 ] || [ -f "$CLAUDE_CONFIG_DIR/sessions/$MEGAVIBE_RESTART_WRAPPER_PID.json" ]; then echo "$MEGAVIBE_RESTART_WRAPPER_PID"; else echo "$FIXTURE_PROCESS"; fi ;;
     esac ;;
   '-axo '*) [ "${FAIL_SCAN:-0}" = 0 ] || exit 1; echo '300 100 Wed Nov 25 10:00:00 2026 server' ;;
+  '-o comm= -p '*) case "$4" in 100|200) echo claude ;; *) echo bash ;; esac ;;
+  '-o args= -p '*) case "$4" in 100|200) echo claude ;; *) echo bash ;; esac ;;
   *) exit 1 ;;
 esac
 STUB

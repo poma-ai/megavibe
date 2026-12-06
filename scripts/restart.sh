@@ -12,6 +12,25 @@ owner=${MEGAVIBE_RESTART_OWNER:-}
 exec 3>&2
 [ "$mode" != capture ] || exec 2>/dev/null
 valid_id() { [[ "$1" =~ ^[A-Za-z0-9-]{1,64}$ ]]; }
+# Whether a process is Claude: 0 = Claude, 1 = not Claude, 2 = cannot tell (a process ps cannot read, or a node or
+# version-named process without a claude launcher or cli.js in its arguments): the caller stops there, so a hook can
+# never climb past a nested Claude to its parent's request.
+is_claude() {
+  local c a
+  c=$(ps -o comm= -p "$1" 2>/dev/null) && [ -n "$c" ] || return 2   # cannot look: no owner (fails closed)
+  c=${c##*/}
+  [ "$c" = claude ] && return 0
+  # A native install running under its version's file name (2.1.337), or node running Claude Code: the claude launcher
+  # or cli.js is in its arguments, matched by the end of its path (paths may contain spaces; node options may take
+  # values). A wrong match fails closed: ownership still needs the recorded pid. Anything else of these two kinds stops
+  # the walk, so a hook in a nested Claude never reaches its parent's request.
+  if [ "$c" = node ] || [[ "$c" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+    a=$(ps -o args= -p "$1" 2>/dev/null) || return 2
+    [[ "$a" =~ (/claude|/claude-code/cli\.js)($|[[:space:]]) ]] && return 0
+    return 2
+  fi
+  return 1
+}
 notice() {
   if valid_id "$sid"; then
     printf 'megavibe restart: skipped: %s; start by hand: megavibe --resume %s (capture retained).\n' "$1" "$sid" >&3
@@ -31,6 +50,15 @@ if [ "$mode" != complete ] && [ "$mode" != replace ]; then
       pid=$p
       current_sid=$(jq -r '.sessionId // empty' "$REG/$p.json")
       break
+    fi
+    # Claude Code writes its registry entry after the SessionStart hooks and removes
+    # it before the SessionEnd hooks (measured on 2.1.337), so the hooks' own Claude
+    # process has none: it is the nearest Claude by executable, and its conversation
+    # is the one the hook was given. /clear is still cancelled by its end reason.
+    if [ "$mode" = capture ] || [ "$mode" = show ]; then
+      rc=0; is_claude "$p" || rc=$?
+      if [ "$rc" = 0 ]; then pid=$p; current_sid=$sid; break; fi
+      [ "$rc" = 1 ] || break   # an unidentifiable node process: no owner (fails closed)
     fi
     p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ') || break
   done
