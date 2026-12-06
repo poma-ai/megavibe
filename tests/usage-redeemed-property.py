@@ -10,7 +10,7 @@ after a credit; credits go to 0 or part of the way; marks are written on time, a
   2. with no marks file, status and forecast are byte for byte what origin/main prints (when MAIN_SCRIPT is given).
 Usage: usage-redeemed-property.py ROUTER_SCRIPT [MAIN_SCRIPT] [TRACES]
 """
-import json, os, random, subprocess, sys, tempfile
+import json, math, os, random, subprocess, sys, tempfile
 
 ROUTER = sys.argv[1]
 MAIN = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] != '-' else None
@@ -102,9 +102,41 @@ def band(hours_left):
     return 8 + 0.23 * hours_left
 
 
+def reference_forecast(rows, marks, t):
+    """The forecast the documented rule gives (README, "Recent-pace forecast" and the redemption mark), computed from the
+    same rows independently of the router, for these traces only (full horizons, every session falling at a credit, one
+    window, no reading at a mark's second): per horizon H (6 and 24 hours), the use is the highest reading up to t minus the
+    highest reading strictly before the horizon began; a mark splits the horizon, and a part after a mark counts from its
+    first reading (every session here falls at a credit, so every reading after a mark counts). Pace = 0.6 x the 6 h use / 6
+    + 0.4 x the 24 h use / 24; forecast = used (the highest reading since the last mark) + pace x hours left."""
+    seen = [(tt, v) for tt, _, v in rows if tt <= t]
+    past = [m for m in marks if m <= t]
+    used = max(v for tt, v in seen if not past or tt > past[-1])
+
+    def use(h):
+        hs = t - h * 3600
+        total, lo = 0, None
+        for hi in past + [None]:   # the parts: readings after lo (a mark) and before hi (the next mark)
+            part = [(tt, v) for tt, v in seen if (lo is None or tt > lo) and (hi is None or tt < hi)]
+            if part and not (hi is not None and hi < hs):
+                before = [v for tt, v in part if tt < hs]
+                total += max(v for _, v in part) - (max(before) if before else min(part)[1])
+            lo = hi
+        return total
+    pace = 0.6 * use(6) / 6 + 0.4 * use(24) / 24
+    return used + pace * (RESET - t) / 3600.0
+
+
+def reference_tolerance(hours_left):
+    # the router computes the forecast from the unrounded pace and prints it to 1 decimal
+    return 0.05 + 1e-6
+
+
 def forecast_traces(rng, run_env, tmp):
-    """Constant true rates with credits (full and partial) and a flat stretch after a partial credit: the router's
-    end-of-window forecast must lie within BAND of the true end value at 1, 3, 7 and 20 hours after each credit."""
+    """Constant true rates with credits (full and partial) and a flat stretch after a partial credit, readings from a day
+    before the first credit so every horizon is covered. At 1, 3, 7 and 20 hours after each credit the router's
+    end-of-window forecast must equal the documented rule's (reference_forecast, to the router's rounding) and lie within
+    BAND of the true end value."""
     fails = checks = 0
     cases = [(1.0, [(10, 0)]), (1.0, [(10, 25)]), (0.5, [(8, 40), (20, 0)]), (0.0, [(10, 25)])]
     for n, (rate, credits) in enumerate(cases):
@@ -118,10 +150,10 @@ def forecast_traces(rng, run_env, tmp):
             for ct, lv in cts:
                 if ct <= t:
                     s0, v0 = ct, lv
-            return v0 + int(rate * (t - s0) / 3600 + 1e-9)
+            return v0 + math.floor(rate * (t - s0) / 3600 + 1e-9)
         rows = []
         for s, off, step in (('a', 0, 120), ('b', 37, 300), ('c', 91, 600)):
-            t = start + off
+            t = start - 86400 + off
             while t <= end:
                 rows.append((t, s, last(t)))
                 t += step
@@ -136,13 +168,25 @@ def forecast_traces(rng, run_env, tmp):
                 t = ct + h * 3600
                 if t > end or any(ct < c2 <= t for c2, _ in cts):
                     continue
-                write_rows(tmp + '/u.jsonl', rows, t)
+                # the newest reading is 25 minutes old: a pace measured to it, or hours left counted from it, instead of
+                # from now, differs from the rule (checks that fall on a reading cannot tell them apart)
+                write_rows(tmp + '/u.jsonl', rows, t - 1500)
                 out = run(ROUTER, 'forecast', dict(env, MEGAVIBE_NOW=str(t)))
                 try:
                     fc = float(out.split('|')[3])
                 except (IndexError, ValueError):
+                    fc = float('nan')
+                if not math.isfinite(fc):   # every case has a day of readings: no forecast is a failure, not a skip
+                    checks += 1
+                    fails += 1
+                    print('FAIL forecast case %d (rate %s, credits %s) at %d h after a credit: no forecast in %r' % (n, rate, credits, h, out.strip()))
                     continue
                 true_end = last(t) + rate * (RESET - t) / 3600.0
+                ref = reference_forecast([r for r in rows if r[0] <= t - 1500], [c for c, _ in cts], t)
+                checks += 1
+                if abs(fc - ref) > reference_tolerance((RESET - t) / 3600.0):
+                    fails += 1
+                    print('FAIL forecast case %d (rate %s, credits %s) at %d h after a credit: %s, documented rule %.2f' % (n, rate, credits, h, fc, ref))
                 checks += 1
                 if abs(fc - true_end) > band((RESET - t) / 3600.0):
                     fails += 1
