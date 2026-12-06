@@ -148,7 +148,7 @@ megavibe reviewers set auto                 # back to the default
 
 It writes `MEGAVIBE_REVIEWERS` into the `env` block of `~/.claude/settings.json`, or with `--project` into the project's uncommitted `.claude/settings.local.json`, which Claude Code applies to the session so hooks and Bash calls inherit it. `reviewers.sh` also reads those files directly, so a review script run from a plain terminal honours the same setting. Precedence: the exported variable, then `settings.local.json`, then the project's committed `settings.json`, then the user file — except that the committed project file may only **add** reviewers. A reducing pin there is ignored with a warning (a cloned repo must not switch off the reviewers reading its own code). `~/.megavibe/scripts/reviewers.sh list` prints the resolved set, `source` says which of them supplied it.
 
-**It gates the reviewer ROLE, not the backend.** `gemini-review.sh` and `codex-review.sh` are also the general Codex/Gemini transport — steps 1 and 3 of the fallback chain above, and what `/rehydrate` and `/prune-context` call — so they consult the allow-list **only when the caller passes `--as-reviewer`**. Pass that flag for the reviews of non-negotiable 4 and for nothing else: switching a reviewer off must not cost anyone context recovery. (Separately, and not through `MEGAVIBE_REVIEWERS`: `gemini-review.sh` without `--as-reviewer` is the rationed no-Codex alternative described at the top, and refuses on a machine where Codex is usable.)
+**It gates the reviewer ROLE, not the backend.** `gemini-review.sh` and `codex-review.sh` are also the general Codex/Gemini transport — steps 1 and 3 of the fallback chain above, and what `/rehydrate` calls — so they consult the allow-list **only when the caller passes `--as-reviewer`**. Pass that flag for the reviews of non-negotiable 4 and for nothing else: switching a reviewer off must not cost anyone context recovery. (Separately, and not through `MEGAVIBE_REVIEWERS`: `gemini-review.sh` without `--as-reviewer` is the rationed no-Codex alternative described at the top, and refuses on a machine where Codex is usable.)
 
 The setting is an allow-list on purpose: a reviewer added to megavibe later is off for anyone who has pinned a list.
 
@@ -211,7 +211,7 @@ Rules:
 
 ### Context compaction (superseded: fold, not AI line removal)
 
-`.agent/FULL_CONTEXT.md` is RENDERED from `.agent/snapshot.md` plus the write-once events in `.agent/events/`; it is never edited in place and needs no AI pruning. When `.agent/events/` has accumulated a lot of old entries, run `.claude/hooks/agent-log.sh fold`: it moves events older than 30 days into the snapshot (`--before YYYY-MM-DD` to choose the cutoff) without losing content, and refuses while events are uncovered (review the registers, run `compact-readiness.sh --mark` first); see `CLAUDE.md`. `/prune-context` remains only for old projects that still hand-append to `FULL_CONTEXT.md`.
+`.agent/FULL_CONTEXT.md` is RENDERED from `.agent/snapshot.md` plus the write-once events in `.agent/events/`; it is never edited in place and needs no AI pruning. When `.agent/events/` has accumulated a lot of old entries, run `.claude/hooks/agent-log.sh fold`: it moves events older than 30 days into the snapshot (`--before YYYY-MM-DD` to choose the cutoff) without losing content, and refuses while events are uncovered (review the registers, run `compact-readiness.sh --mark` first); see `CLAUDE.md`.
 
 ## Codex delegation protocols
 

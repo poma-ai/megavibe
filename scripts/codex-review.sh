@@ -123,7 +123,7 @@ TIMEOUT=$((10#$TIMEOUT))   # "0600" is decimal 600 here, not octal
 # review the user did not want.
 #
 # Only under --as-reviewer. This script is also megavibe's general codex path —
-# /rehydrate and /prune-context and every large-context task come through here —
+# /rehydrate and every large-context task come through here —
 # and MEGAVIBE_REVIEWERS is a statement about reviewing, not about the backend.
 # Gating unconditionally would have stripped context recovery of its backend for
 # anyone who switched one reviewer off.
