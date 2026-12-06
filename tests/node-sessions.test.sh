@@ -217,7 +217,7 @@ L=(low medium high xhigh max); C=(11 22 30 39 47); pos=1
 for k in 0 1 2 3 4; do [ "${L[$k]}" = "$5" ] && pos=$k; done
 draw() { printf '  Effort\n%*s\xe2\x96\xb2\n          low      medium   high     xhigh    max\n  \xe2\x86\x90/\xe2\x86\x92 to adjust \xc2\xb7 s to use this session only \xc2\xb7 Enter to save \xc2\xb7 Esc to cancel\n' "${C[$pos]}" ''; }
 while :; do
-  printf '%s\n' "$1" '────────────────────────────────────────'
+  printf '%s\n' '────────────────────────────────────────' "$1" '────────────────────────────────────────'
   [ "${6:-}" != working ] || printf '  auto mode on \xc2\xb7 esc to interrupt\n'
   IFS= read -r x; printf '%s' "$x" > "$2/typed.$3"
   [ "$x" = /effort ] && [ "${6:-}" != nopicker ] || { sleep 600; exit 0; }
@@ -284,6 +284,11 @@ steer_win st10 $'\xe2\x9d\xaf\xc2\xa0abc\e[7m \e[0m' medium
 ctl session steer st10 --effort high
 check "steer: typed text with the cursor after it refuses" '[ "$RC" = 1 ] && [ ! -e "$T/typed.st10" ]'
 ctl session drop st10
+printf '{"effort":"medium"}' > "$SD/$SSID.json"
+steer_win st11 $'\xe2\x9d\xaf Please inspect this terminal output:\n  command output\n\xe2\x9d\xaf' medium
+ctl session steer st11 --effort high
+check "steer: a draft of several lines ending in a lone prompt marker refuses and types nothing" '[ "$RC" = 1 ] && [ ! -e "$T/typed.st11" ]'
+ctl session drop st11
 printf '{"effort":"medium"}' > "$SD/$SSID.json"
 steer_win st4 '❯ No, exit' medium
 ctl session steer st4 --effort high

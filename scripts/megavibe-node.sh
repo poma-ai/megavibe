@@ -724,7 +724,16 @@ cmd_session_steer() {
   # working indicator catches it
   ! steer_screen "$pane" | grep -q 'esc to interrupt' || die "session steer: $name is working on a turn (its screen says so); nothing typed"
   cur=$(jq -r '.effort // empty' "$sd/$sid.json" 2>/dev/null) || cur=""
-  steer_screen "$pane" | awk '/❯/ { l = $0; getline nx } END { exit !(l ~ /^[ \t]*❯[ \t]*$/ && nx ~ /^─/) }' \
+  # The whole input box (between its two border lines, the last two on screen) must hold one line, the bare marker: a
+  # draft of several lines can end in a line of its own that looks like an empty prompt. A marker below the box is a
+  # dialog's cursor.
+  steer_screen "$pane" | awk '{ l[NR] = $0 }
+    END { b = 0; a = 0
+          for (i = NR; i > 0; i--) if (l[i] ~ /^─/) { if (!b) b = i; else { a = i; break } }
+          if (!a) exit 1
+          for (i = b + 1; i <= NR; i++) if (l[i] ~ /❯/) exit 1
+          n = 0; for (i = a + 1; i < b; i++) if (l[i] !~ /^[ \t]*$/) { n++; t = l[i] }
+          exit !(n == 1 && t ~ /^[ \t]*❯[ \t]*$/) }' \
     || die "session steer: $name has text in its input line or a dialog open; nothing typed"
   { tm send-keys -t "$pane" -l "/effort" && tm send-keys -t "$pane" Enter; } || die "session steer: could not type into $pane"
   at=""
