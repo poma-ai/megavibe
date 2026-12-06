@@ -24,7 +24,9 @@ Stated plainly, because you should decide before pasting:
   [permission mode](#permission-modes). Guard hooks remain active in every mode.
 - **Commits get a co-author trailer** (`megavibe <megavibe@poma-ai.com>`) so
   agent-assisted commits are identifiable. Change it in
-  `~/.claude/settings.json` under `attribution`, or clear it.
+  `~/.claude/settings.json` under `attribution`, or clear it. Setup sets `attribution.commit`
+  and `attribution.pr` only where you have no value (a missing key or `null`), so your own
+  (or an empty) one stays.
 - **MCP servers are registered** user-wide: Gemini and Playwright if their CLIs
   are present, plus the bundled poma-memory semantic search. Codex is NOT an MCP
   server — codex-cli 0.154.0 removed its `mcp-server` subcommand, so megavibe
