@@ -31,7 +31,17 @@ if [ -n "$RL_OUT" ]; then
   [ "${#RL_PTS}" -gt 12 ] && RL_PTS=0
   RL_PTS=$((10#$RL_PTS))                              # 08 is not an octal error
   case "$RL_NOW" in ''|*[!0-9]*) RL_NOW=0 ;; esac
-  if [ "${RL_PREV%% *}" != "$RL_KEY" ] || [ "$((RL_NOW - RL_PTS))" -ge 300 ]; then
+  # A session whose own weekly reading is new or changed also writes a row, even when another session wrote the same
+  # values a moment ago: a redemption mark records each session's last reading before it (usage-route.sh redeemed),
+  # and a session missing from the history would count its stale old value as new after a credit.
+  SD_NEW=0; SD_F=""; SD_CUR=""
+  SD_AT=$(printf '%s' "$RL_ROW" | jq -r '[.sid, .sd.p, .sd.r] | map(tostring) | join(" ")' 2>/dev/null) || SD_AT=""
+  read -r SD_SID SD_P SD_R <<<"$SD_AT"
+  if [[ "${SD_SID:-}" =~ ^[A-Za-z0-9-]{1,64}$ ]] && [[ "${SD_P:-}" =~ ^[0-9]{1,4}(\.[0-9]+)?$ ]] && [[ "${SD_R:-}" =~ ^[0-9]{1,13}$ ]]; then
+    SD_F="$RL_DIR/.sd-last.$SD_SID"; SD_CUR="$SD_R $SD_P"
+    [ -f "$SD_F" ] && [ "$(head -c 200 "$SD_F" 2>/dev/null | cut -d' ' -f1-2)" = "$SD_CUR" ] || SD_NEW=1
+  fi
+  if [ "${RL_PREV%% *}" != "$RL_KEY" ] || [ "$((RL_NOW - RL_PTS))" -ge 300 ] || [ "$SD_NEW" = 1 ]; then
     mkdir -p "$RL_DIR" 2>/dev/null \
       && { [ ! -e "$RL_DIR/claude.jsonl" ] || [ -f "$RL_DIR/claude.jsonl" ]; } \
       && printf '%s\n' "$RL_ROW" >> "$RL_DIR/claude.jsonl" 2>/dev/null \
@@ -40,6 +50,11 @@ if [ -n "$RL_OUT" ]; then
            && mv -f "$RL_DIR/.claude-shape.$$" "$RL_DIR/claude-shape.json" 2>/dev/null; true; } \
       && printf '%s %s\n' "$RL_KEY" "$RL_NOW" > "$RL_LAST.$$" 2>/dev/null \
       && mv -f "$RL_LAST.$$" "$RL_LAST" 2>/dev/null || true
+    if [ "$SD_NEW" = 1 ] && [ -n "$SD_F" ]; then
+      { printf '%s\n' "$SD_CUR" > "$SD_F.$$" && mv -f "$SD_F.$$" "$SD_F"; } 2>/dev/null || rm -f "$SD_F.$$" 2>/dev/null
+      # the files of ended sessions: a few at a time, older than a week and a day
+      find "$RL_DIR" -maxdepth 1 -type f -name '.sd-last.*' -mtime +8 2>/dev/null | head -n 5 | while IFS= read -r SD_X; do rm -f -- "$SD_X"; done
+    fi
   fi
 fi
 
