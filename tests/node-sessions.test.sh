@@ -275,6 +275,16 @@ ctl session steer st6 --effort high
 check "steer: dim placeholder text counts as an empty input line" '[ "$RC" = 0 ] && [ "$(cat "$T/chose.st6" 2>/dev/null)" = high ]'
 ctl session drop st6
 printf '{"effort":"medium"}' > "$SD/$SSID.json"
+steer_win st9 $'\xe2\x9d\xaf\xc2\xa0\e[7mT\e[0;2mry "fix lint"\e[0m' medium
+ctl session steer st9 --effort high
+check "steer: the placeholder under the cursor (as tmux draws it) counts as an empty input line" '[ "$RC" = 0 ] && [ "$(cat "$T/chose.st9" 2>/dev/null)" = high ]'
+ctl session drop st9
+printf '{"effort":"medium"}' > "$SD/$SSID.json"
+steer_win st10 $'\xe2\x9d\xaf\xc2\xa0abc\e[7m \e[0m' medium
+ctl session steer st10 --effort high
+check "steer: typed text with the cursor after it refuses" '[ "$RC" = 1 ] && [ ! -e "$T/typed.st10" ]'
+ctl session drop st10
+printf '{"effort":"medium"}' > "$SD/$SSID.json"
 steer_win st4 '❯ No, exit' medium
 ctl session steer st4 --effort high
 check "steer: a dialog choice refuses and types nothing" '[ "$RC" = 1 ] && [ ! -e "$T/typed.st4" ]'

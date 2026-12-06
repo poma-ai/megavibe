@@ -697,7 +697,7 @@ cmd_session_resume() {
 # checks the marker before pressing `s` and presses Esc (nothing saved) on any doubt, then waits for the status line to
 # report the level. Medium and high only: the other levels are the user's to pick by hand.
 STEER_LEVELS="low medium high xhigh max"
-steer_screen() { tm capture-pane -e -p -t "$1" 2>/dev/null | perl -ne 's/\xc2\xa0/ /g; s/\e\[2m.*?(?=\e\[(?:0|22)?m|$)//g; s/\e\[[0-9;]*m//g; print'; }
+steer_screen() { tm capture-pane -e -p -t "$1" 2>/dev/null | perl -ne 's/\xc2\xa0/ /g; s/\e\[7m[^\e](?=\e\[[0-9;]*;?2m)//g; s/\e\[(?:[0-9;]*;)?2m.*?(?=\e\[(?:0|22)?m|$)//g; s/\e\[[0-9;]*m//g; print'; }
 # the level under the picker's marker on the screen (the last marker line, labels on the next line), or nothing
 steer_marker() {
   perl -CS -ne 'BEGIN { @L = split / /, $ENV{STEER_LEVELS} }

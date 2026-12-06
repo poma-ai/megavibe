@@ -2,8 +2,9 @@
 # DO NOT use set -e — this hook must never block Claude.
 # Megavibe — whether this session is working on a turn, for other processes (a coordinator deciding whether it may
 # type into the session's pane). UserPromptSubmit writes "busy <epoch>", Stop writes "idle <epoch>", to
-# ~/.megavibe/sessions-state/<session id>.busy (beside the status line's <session id>.json). A reader treats a missing,
-# unreadable or stale file as unknown, never as idle. Nothing outside ~/.megavibe is written; MEGAVIBE_SESSION_STATE=0
+# ~/.megavibe/sessions-state/<session id>.busy (beside the status line's <session id>.json). A reader treats a missing
+# or unreadable file as busy; an old "idle" is only as good as the last turn end, so `node session steer` also checks the
+# session's screen. Nothing outside ~/.megavibe is written; MEGAVIBE_SESSION_STATE=0
 # turns it off. Registered on UserPromptSubmit and Stop; the event name in the hook input says which.
 set -u
 [ -d ".agent" ] || exit 0
