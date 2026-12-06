@@ -455,7 +455,7 @@ fi
 # shipped (sha256 below), say so once per run and leave it for the user to
 # remove. Anything else, including a hash that cannot be computed, is silent.
 # Lines are name:successor:sha256[,sha256...]; add one when a skill is retired.
-# prune-context still ships (the note stays silent while it does); "fold" = agent-log.sh fold.
+# The note stays silent for a skill the template still ships; "fold" = agent-log.sh fold.
 RETIRED_SKILLS='
 copy:clip:1dcee63c970fae444da9fa9db47dbcb2a802aad6b5e1e63984ca84976a6f4467
 compact-context:fold:df074a540c95f3390243d81c88b39afcece39ffad7335d7a702531d661c322aa,efb7212e5ab2e8a0bf6e5d51835d6edd4601fa149da54800638f848f0d9574ac

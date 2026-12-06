@@ -76,7 +76,7 @@ CC_B64='LS0tCm5hbWU6IGNvbXBhY3QtY29udGV4dApkZXNjcmlwdGlvbjogU2VsZWN0aXZlbHkgY29t
 P="$T/p10"; mkdir -p "$P/.claude/skills/compact-context"; cp "$CC" "$P/.claude/skills/compact-context/SKILL.md"
 out=$(run "$P")
 check 'old compact-context copy is noted once' '[ "$(printf "%s\n" "$out" | grep -cF "megavibe retired the /compact-context skill (use .claude/hooks/agent-log.sh fold instead)")" = 1 ] && cmp -s "$CC" "$P/.claude/skills/compact-context/SKILL.md"'
-check 'prune-context stays silent while shipped' '! printf "%s" "$out" | grep -q "retired the /prune-context" && [ -f "$P/.claude/skills/prune-context/SKILL.md" ]'
+check 'prune-context: no note, and installed only while shipped' '! printf "%s" "$out" | grep -q "retired the /prune-context" && { [ ! -d "$REPO/template/.claude/skills/prune-context" ] || [ -f "$P/.claude/skills/prune-context/SKILL.md" ]; }'
 P="$T/p11"; mkdir -p "$P"
 out=$(run "$P")
 check 'a fresh project prints nothing about retired skills' '! printf "%s" "$out" | grep -q "retired the"'
