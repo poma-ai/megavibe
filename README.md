@@ -511,7 +511,7 @@ Inside a megavibe session, type the commands below. `/megavibe-restart` and `/fi
 | `/watch [interval] [org/repo ...]` | **Before leaving a session unattended** — schedules `tick.sh` as a recurring prompt (30 min default): review requests, pushes, reviews and comments from others on the watched repos, Linear comments, orphaned sessions, the login lifetime, both subscriptions' usage; the session acts on it. `/watch status`, `/watch off`. See "Unattended windows" |
 | `/rc` | Get a QR code to connect from your phone (Claude app) |
 
-**Upgrading from the custom `/copy` skill:** it is now `/clip`. Until the old `.claude/skills/copy/` directory is removed, the old skill keeps shadowing Claude Code's built-in `/copy` command. Project sync in `init.sh` (also called by the launcher) copies current skills but has no retired-file cleanup mechanism. After syncing, confirm `.claude/skills/clip/SKILL.md` exists, then manually remove the old megavibe `.claude/skills/copy/` directory from each previously initialized project. Inspect it first and preserve any local customizations outside the skills directory. Restart the session to refresh the command list.
+**Upgrading from the custom `/copy` skill:** it is now `/clip`. Project sync in `init.sh` (also called by the launcher) does not delete it: when `.claude/skills/copy/SKILL.md` is byte-identical to the file megavibe shipped, `init.sh` prints one line saying the skill was retired, and you remove the folder yourself (inspect it first). A modified copy, or a project without the folder, gets no line. Retired `compact-context` copies are noted the same way. Until it is gone, the old skill keeps shadowing Claude Code's built-in `/copy` command. Restart the session to refresh the command list.
 
 ---
 
