@@ -201,7 +201,7 @@ printf '%s' '{"hook_event_name":"Stop","session_id":"safe-registry","background_
 check 'Stop registry drops commands descriptions and environment before persistence' '! grep -rq FAKE_ .agent/LOGS/.restart-tasks.safe-registry.json'
 # The shipped restart function, with all external actions stubbed, tests the
 # exact argv at re-exec rather than merely grepping its implementation.
-sed -n '/^restart_after_exit() {/,/^}/p' "$REPO/megavibe" > "$T/fn"
+sed -n '/^switch_compact() {/,/^}/p;/^restart_after_exit() {/,/^}/p' "$REPO/megavibe" > "$T/fn"
 cat > "$MEGAVIBE_HOME/megavibe" <<'STUB'
 #!/bin/bash
 printf '%s\n' "$@" > "$FIXTURE/exec-args"
@@ -220,6 +220,32 @@ launch_restart() {
 }
 ARM_RESTART=1 launch_restart 0 >/dev/null
 check 're-exec resumes exact marker id and keeps no-normalize' '[ "$(cat "$T/exec-args")" = "$(printf "%s\n" --no-normalize --resume alpha)" ] && [ "$(jq -r .state "$MEGAVIBE_RESTART_MARKER")" = pending ]'
+# A switch (/megavibe-restart --model/--effort): compact with the old model, then resume on the new one.
+mkdir -p "$T/swbin" "$MEGAVIBE_HOME/sessions-state"
+printf '#!/bin/bash\nprintf "%%s\\n" "$@" > "$FIXTURE/claude-args"\nexit "${CLAUDE_STUB_RC:-0}"\n' > "$T/swbin/claude"; chmod +x "$T/swbin/claude"
+switch_run() { rm -f "$MEGAVIBE_RESTART_MARKER" "$T/exec-args" "$T/claude-args"; PATH="$T/swbin:$PATH" ARM_RESTART=1 launch_restart 1 >"$T/switch-err" 2>&1 || true; }
+printf '{"model":"claude-opus-5-5"}' > "$MEGAVIBE_HOME/sessions-state/alpha.json"
+MEGAVIBE_SWITCH_MODEL=sonnet MEGAVIBE_SWITCH_EFFORT=medium switch_run
+check 'switch: the marker carries the requested model and effort' '[ "$(jq -c .switch "$MEGAVIBE_RESTART_MARKER")" = "{\"model\":\"sonnet\",\"effort\":\"medium\"}" ]'
+check 'switch: compacts headless with the model the conversation ran on' '[ "$(head -n 5 "$T/claude-args" 2>/dev/null | tr "\n" " ")" = "-p --resume alpha --model claude-opus-5-5 " ] && sed -n 6p "$T/claude-args" | grep -q "^/compact "'
+check 'switch: resumes on the new model and effort and rehydrates' '[ "$(cat "$T/exec-args")" = "$(printf "%s\n" --effort medium --model sonnet --resume alpha /rehydrate)" ]'
+CLAUDE_STUB_RC=1 MEGAVIBE_SWITCH_MODEL=sonnet switch_run
+check 'switch: a failed compaction switches without it and says so' '[ "$(cat "$T/exec-args")" = "$(printf "%s\n" --model sonnet --resume alpha)" ] && grep -q "Compaction failed" "$T/switch-err"'
+MEGAVIBE_SWITCH_EFFORT=high switch_run
+check 'switch: effort alone resumes at that effort without compacting' '[ "$(cat "$T/exec-args")" = "$(printf "%s\n" --effort high --resume alpha)" ] && [ ! -e "$T/claude-args" ]'
+rm -f "$MEGAVIBE_HOME/sessions-state/alpha.json"
+MEGAVIBE_SWITCH_MODEL=sonnet switch_run
+check 'switch: an unknown old model switches without compacting' '[ "$(cat "$T/exec-args")" = "$(printf "%s\n" --model sonnet --resume alpha)" ] && [ ! -e "$T/claude-args" ]'
+printf '{"model":"sonnet"}' > "$MEGAVIBE_HOME/sessions-state/alpha.json"
+MEGAVIBE_SWITCH_MODEL=sonnet switch_run
+check 'switch: the same model needs no compaction' '[ "$(cat "$T/exec-args")" = "$(printf "%s\n" --model sonnet --resume alpha)" ] && [ ! -e "$T/claude-args" ]'
+switch_run
+check 'no switch: the resume is unchanged and nothing is compacted' '[ "$(cat "$T/exec-args")" = "$(printf "%s\n" --resume alpha)" ] && [ ! -e "$T/claude-args" ] && [ "$(jq -r ".switch // \"none\"" "$MEGAVIBE_RESTART_MARKER")" = none ]'
+rm -f "$MEGAVIBE_RESTART_MARKER" "$T/exec-args"
+MEGAVIBE_SWITCH_MODEL='sonnet; rm -rf x' switch_run
+check 'switch: a model that is not a model name is refused at request time' '[ ! -e "$T/exec-args" ] && grep -q "is not a model name" "$T/switch-err"'
+rm -f "$MEGAVIBE_RESTART_MARKER" "$MEGAVIBE_HOME/sessions-state/alpha.json"
+
 printf '{"sessionId":"owned"}' > "$CLAUDE_CONFIG_DIR/sessions/100.json"
 : > "$MEGAVIBE_HOME/.restart-session"
 rm -f "$MEGAVIBE_RESTART_MARKER" "$T/exec-args"

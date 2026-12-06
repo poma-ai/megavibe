@@ -2971,11 +2971,26 @@ if [ "${MEGAVIBE_RESTART_WRAPPER_PID:-}" != "$$" ] || [ -z "${MEGAVIBE_RESTART_P
   export MEGAVIBE_RESTART_MARKER="$MEGAVIBE_HOME/.restart-session.$MEGAVIBE_RESTART_OWNER"
   unset MEGAVIBE_RESTART_PICKUP
 fi
+# switch_compact SID OLD_MODEL: compact the stopped conversation headless with the model it ran on, so the new model
+# reads a summary instead of the whole transcript. Bounded at 10 minutes; failure only means no compaction.
+switch_compact() {
+  local log="$MEGAVIBE_HOME/logs/switch-compact.log"
+  mkdir -p "$MEGAVIBE_HOME/logs" 2>/dev/null || log=/dev/null
+  echo -e "  ${BOLD}Compacting with $2 before the switch...${RESET}"
+  perl -e 'alarm 600; exec @ARGV or exit 127' claude -p --resume "$1" --model "$2" \
+    "/compact Keep the current goal, open decisions, running background work with ids and output paths, uncommitted files, branch and pull request, and the exact next step." \
+    >> "$log" 2>&1 < /dev/null
+}
+
 restart_after_exit() {
-  local marker="$MEGAVIBE_RESTART_MARKER" restart_sid="" generation=""
+  local marker="$MEGAVIBE_RESTART_MARKER" restart_sid="" generation="" sw_model="" sw_effort="" old_model=""
   if [ -f "$marker" ]; then
     restart_sid=$(jq -er .sessionId "$marker" 2>/dev/null) || restart_sid=""
     generation=$(jq -er .generation "$marker" 2>/dev/null) || generation=""
+    sw_model=$(jq -r '.switch.model // empty' "$marker" 2>/dev/null) || sw_model=""
+    sw_effort=$(jq -r '.switch.effort // empty' "$marker" 2>/dev/null) || sw_effort=""
+    [[ "$sw_model" =~ ^[a-z0-9][a-z0-9.-]{0,63}(\[1m\])?$ ]] || sw_model=""
+    case "$sw_effort" in low|medium|high|xhigh|max) ;; *) sw_effort="" ;; esac
     case "$(jq -r .state "$marker" 2>/dev/null)" in shown|restarted) return 1 ;; esac
     if ! [[ "$restart_sid" =~ ^[A-Za-z0-9-]{1,64}$ ]]; then
       echo 'megavibe restart: skipped: session id unavailable; start by hand: megavibe --resume and select the conversation (capture retained).' >&2
@@ -2989,6 +3004,23 @@ restart_after_exit() {
     bash "$MEGAVIBE_HOME/scripts/restart.sh" complete "$restart_sid" "$CLAUDE_PID" "$generation" || return 1
     export MEGAVIBE_RESTART_PICKUP="$generation"
     RESTART_ARGS=(--resume "$restart_sid" ${COMPACT_CARRY_ARGS[@]+"${COMPACT_CARRY_ARGS[@]}"})
+    if [ -n "$sw_model" ] || [ -n "$sw_effort" ]; then
+      # The model it ran on, from the status line's state file; unknown means no compaction (the new model would
+      # otherwise compact, reading the whole transcript it was meant to skip).
+      old_model=$(jq -r '.model // empty' "$MEGAVIBE_HOME/sessions-state/$restart_sid.json" 2>/dev/null) || old_model=""
+      [[ "$old_model" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,63}(\[1m\])?$ ]] || old_model=""
+      if [ -n "$sw_model" ] && [ -n "$old_model" ] && [ "$old_model" != "$sw_model" ]; then
+        if switch_compact "$restart_sid" "$old_model"; then
+          RESTART_ARGS+=("/rehydrate")
+        else
+          echo -e "  ${YELLOW}Compaction failed (see $MEGAVIBE_HOME/logs/switch-compact.log); switching without it.${RESET}"
+        fi
+      elif [ -n "$sw_model" ] && [ -z "$old_model" ]; then
+        echo -e "  ${YELLOW}The model this conversation ran on is unknown; switching without compacting.${RESET}"
+      fi
+      [ -n "$sw_model" ] && RESTART_ARGS=(--model "$sw_model" "${RESTART_ARGS[@]}")
+      [ -n "$sw_effort" ] && RESTART_ARGS=(--effort "$sw_effort" "${RESTART_ARGS[@]}")
+    fi
     echo ""
     echo -e "  ${BOLD}Updating megavibe...${RESET}"
     do_update 2>&1 || echo -e "  ${YELLOW}Update failed — restarting with current version.${RESET}"

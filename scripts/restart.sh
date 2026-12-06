@@ -75,9 +75,18 @@ if [ "$mode" = request ]; then
      [ "$(ps -o ppid= -p "$pid" | tr -d ' ')" != "$wrapper" ]; then
     notice 'owning launcher or Claude process unavailable'; exit 1
   fi
+  # An optional switch (MEGAVIBE_SWITCH_MODEL, MEGAVIBE_SWITCH_EFFORT from /megavibe-restart --model/--effort): the
+  # launcher resumes with that model and effort, compacting first with the old model when the model changes.
+  sw_model=${MEGAVIBE_SWITCH_MODEL:-}; sw_effort=${MEGAVIBE_SWITCH_EFFORT:-}
+  if [ -n "$sw_model" ] && ! [[ "$sw_model" =~ ^[a-z0-9][a-z0-9.-]{0,63}(\[1m\])?$ ]]; then
+    notice "model '$sw_model' is not a model name (like sonnet or claude-sonnet-5-5)"; exit 1
+  fi
+  case "$sw_effort" in ''|low|medium|high|xhigh|max) ;; *) notice "effort '$sw_effort' is not low, medium, high, xhigh or max"; exit 1 ;; esac
   generation=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   record=$(jq -nc --arg g "$generation" --arg w "$owner" --arg wp "$wrapper" --arg p "$pid" --arg s "$sid" \
-    '{generation:$g, wrapper:$w, wrapperPid:$wp, claudePid:$p, sessionId:$s, state:"armed", replacementPid:null}')
+    --arg m "$sw_model" --arg e "$sw_effort" \
+    '{generation:$g, wrapper:$w, wrapperPid:$wp, claudePid:$p, sessionId:$s, state:"armed", replacementPid:null}
+     + (if $m == "" and $e == "" then {} else {switch: {model: (if $m == "" then null else $m end), effort: (if $e == "" then null else $e end)}} end)')
 else
   [ -n "$marker" ] && [ -f "$marker" ] || exit 1
   record=$(cat "$marker")
