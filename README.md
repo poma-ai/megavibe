@@ -143,7 +143,9 @@ for Claude's options. For example, `megavibe --model sonnet --help` forwards
 
 The launcher refuses to bootstrap the install directory itself (`$MEGAVIBE_HOME`,
 default `~/.megavibe`). Commands that do not bootstrap, including help, version,
-update and node, still work there.
+update and node, still work there. A git checkout is never run as the installation, on a
+terminal too: the launcher refuses and points at `setup.sh`, or, for an installed
+launcher symlinked into a checkout, says to remove the symlink first.
 
 ---
 

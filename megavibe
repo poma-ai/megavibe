@@ -932,9 +932,17 @@ require_installed_launcher() {
   fi
   if [ -n "$dir" ] && [ "$dir" -ef "$MEGAVIBE_HOME" ]; then
     printf 'megavibe: work copy; installed megavibe left untouched; move this checkout out of the installation path, preserve runtime data, then install from the separate checkout (see README).\n' >&2
-  else
+  elif [ -L "$MEGAVIBE_HOME/megavibe" ] && [ -n "$installed" ] &&
+       { [ -e "${installed%/*}/.git" ] || [ -L "${installed%/*}/.git" ]; }; then
+    # The installed launcher points into a checkout; setup.sh would rewrite the
+    # link's target in place, so it cannot help.
+    printf 'megavibe: work copy; installed megavibe left untouched; remove the symlink %q, then run setup.sh from the checkout (see README).\n' \
+      "$MEGAVIBE_HOME/megavibe" >&2
+  elif [ -f "${dir:-$SCRIPT_DIR}/setup.sh" ]; then
     printf 'megavibe: work copy; installed megavibe left untouched; install explicitly: bash %q\n' \
       "${dir:-$SCRIPT_DIR}/setup.sh" >&2
+  else
+    printf 'megavibe: work copy; installed megavibe left untouched; install from a complete checkout with setup.sh (see README).\n' >&2
   fi
   exit 1
 }
@@ -1904,7 +1912,7 @@ if [ ! -f "$MEGAVIBE_HOME/init.sh" ] || ! grep -q "megavibe-v3" "$HOME/.claude/C
     echo ""
   else
     echo "Megavibe is not installed."
-    echo "  Clone the repo and run: bash megavibe/megavibe"
+    echo "  Install with: curl -fsSL https://raw.githubusercontent.com/poma-ai/megavibe/main/install.sh | bash"
     exit 1
   fi
 fi
