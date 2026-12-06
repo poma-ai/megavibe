@@ -9,7 +9,7 @@ set -u
 [ -d ".agent" ] || exit 0
 command -v jq &>/dev/null || exit 0
 [ "${MEGAVIBE_SESSION_STATE:-1}" != 0 ] || exit 0
-IN=$(head -c 65536)
+IN=$(cat)   # whole: a long pasted prompt must not cut the JSON and skip the write
 case "$(printf '%s' "$IN" | jq -r '.hook_event_name // ""' 2>/dev/null)" in UserPromptSubmit) ST=busy ;; Stop) ST=idle ;; *) exit 0 ;; esac
 SID=$(printf '%s' "$IN" | jq -r '.session_id // ""' 2>/dev/null) || exit 0
 [[ "$SID" =~ ^[A-Za-z0-9-]{1,64}$ ]] || exit 0

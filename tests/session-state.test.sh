@@ -39,6 +39,10 @@ busy UserPromptSubmit
 check 'a prompt marks the session busy' '[ "$(cut -d" " -f1 "$B")" = busy ] && [ "$(cut -d" " -f2 "$B")" -gt 0 ]'
 busy Stop
 check 'the end of the turn marks it idle' '[ "$(cut -d" " -f1 "$B")" = idle ]'
+big=$(head -c 70000 /dev/zero | tr '\0' x)
+printf '{"hook_event_name":"UserPromptSubmit","session_id":"%s","prompt":"%s"}' "$SID" "$big" | bash "$REPO/template/.claude/hooks/session-busy.sh"
+check 'a prompt longer than 64 KiB still marks the session busy' '[ "$(cut -d" " -f1 "$B")" = busy ]'
+busy Stop
 busy PreToolUse
 check 'other events change nothing' '[ "$(cut -d" " -f1 "$B")" = idle ]'
 rm -f "$B"; (cd "$T" && printf '{"hook_event_name":"Stop","session_id":"%s"}' "$SID" | bash "$REPO/template/.claude/hooks/session-busy.sh")

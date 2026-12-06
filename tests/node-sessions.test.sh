@@ -211,28 +211,31 @@ SSID=11111111-2222-4333-8444-555555555555
 SD="$MEGAVIBE_HOME/sessions-state"; mkdir -p "$SD"
 cat > "$T/fake-claude.sh" <<'FAKE'
 #!/bin/bash
-# $1 input line to show, $2 test dir, $3 name, $4 session id, $5 current level, $6 "nopicker" to never draw the picker
+# $1 input line to show, $2 test dir, $3 name, $4 session id, $5 current level,
+# $6 "nopicker" (never draws the picker), "nostate" (its status line does not follow), "working" (shows the indicator)
 L=(low medium high xhigh max); C=(11 22 30 39 47); pos=1
 for k in 0 1 2 3 4; do [ "${L[$k]}" = "$5" ] && pos=$k; done
-printf '%s\n' "$1" '────────────────────────────────────────'
-IFS= read -r x; printf '%s' "$x" > "$2/typed.$3"
-[ "$x" = /effort ] && [ "${6:-}" != nopicker ] || { sleep 600; exit 0; }
 draw() { printf '  Effort\n%*s\xe2\x96\xb2\n          low      medium   high     xhigh    max\n  \xe2\x86\x90/\xe2\x86\x92 to adjust \xc2\xb7 s to use this session only \xc2\xb7 Enter to save \xc2\xb7 Esc to cancel\n' "${C[$pos]}" ''; }
-draw
-while IFS= read -rsn1 k; do
-  if [ "$k" = $'\e' ]; then
-    rest=""; IFS= read -rsn2 -t 1 rest || true
-    case "$rest" in '[C') [ $pos -lt 4 ] && pos=$((pos + 1)) ;; '[D') [ $pos -gt 0 ] && pos=$((pos - 1)) ;; *) echo esc > "$2/chose.$3"; break ;; esac
-    draw
-  elif [ "$k" = s ]; then
-    echo "${L[$pos]}" > "$2/chose.$3"; printf '  Set effort level to %s (this session only)\n' "${L[$pos]}"
-    printf '{"effort":"%s"}' "${L[$pos]}" > "$2/home/.megavibe/sessions-state/$4.json"; break
-  elif [ -z "$k" ]; then
-    # Enter saves the level as the model's default in the user's settings, as Claude Code does
-    echo "saved ${L[$pos]}" > "$2/chose.$3"; printf '{"modelSettings":{"m":{"effortLevel":"%s"}}}\n' "${L[$pos]}" > "$2/home/.claude/settings.json"; break
-  fi
+while :; do
+  printf '%s\n' "$1" '────────────────────────────────────────'
+  [ "${6:-}" != working ] || printf '  auto mode on \xc2\xb7 esc to interrupt\n'
+  IFS= read -r x; printf '%s' "$x" > "$2/typed.$3"
+  [ "$x" = /effort ] && [ "${6:-}" != nopicker ] || { sleep 600; exit 0; }
+  draw
+  while IFS= read -rsn1 k; do
+    if [ "$k" = $'\e' ]; then
+      rest=""; IFS= read -rsn2 -t 1 rest || true
+      case "$rest" in '[C') [ $pos -lt 4 ] && pos=$((pos + 1)) ;; '[D') [ $pos -gt 0 ] && pos=$((pos - 1)) ;; *) echo esc > "$2/chose.$3"; break ;; esac
+      draw
+    elif [ "$k" = s ]; then
+      echo "${L[$pos]}" > "$2/chose.$3"; printf '  Set effort level to %s (this session only)\n' "${L[$pos]}"
+      [ "${6:-}" = nostate ] || printf '{"effort":"%s"}' "${L[$pos]}" > "$2/home/.megavibe/sessions-state/$4.json"; break
+    elif [ -z "$k" ]; then
+      # Enter saves the level as the model's default in the user's settings, as Claude Code does
+      echo "saved ${L[$pos]}" > "$2/chose.$3"; printf '{"modelSettings":{"m":{"effortLevel":"%s"}}}\n' "${L[$pos]}" > "$2/home/.claude/settings.json"; break
+    fi
+  done
 done
-sleep 600
 FAKE
 chmod +x "$T/fake-claude.sh"
 steer_win() { local n=$1; shift; tmux new-window -d -t main: -n "$n" "$T/fake-claude.sh" "$1" "$T" "$n" "$SSID" "$2" "${3:-}"; sleep 0.5; ctl session add "$n" --window "main:$n" --task "$TASK" --sid "$SSID"; }
@@ -249,7 +252,9 @@ check "steer: only medium or high" '[ "$RC" = 1 ] && [ ! -e "$T/typed.st1" ]'
 ctl session steer nosuch --effort high
 check "steer: an unregistered name refuses" '[ "$RC" = 1 ]'
 ctl session steer st1 --effort medium
-check "steer: already at that effort, nothing typed" '[ "$RC" = 0 ] && [ ! -e "$T/typed.st1" ]'
+for i in 1 2 3 4 5 6; do [ -e "$T/chose.st1" ] && break; sleep 0.5; done
+check "steer: already at that effort (the picker says so): cancelled with Esc, nothing chosen" '[ "$RC" = 0 ] && [ "$(cat "$T/chose.st1" 2>/dev/null)" = esc ]'
+rm -f "$T/typed.st1" "$T/chose.st1"; sleep 1   # the fake (bash 3.2: whole-second read timeouts) needs a second to tell a lone Esc from an arrow key
 ctl session steer st1 --effort high
 check "steer: medium to high through the picker, this session only" '[ "$RC" = 0 ] && [ "$(cat "$T/typed.st1" 2>/dev/null)" = /effort ] && [ "$(cat "$T/chose.st1" 2>/dev/null)" = high ]'
 ctl session drop st1
@@ -279,6 +284,16 @@ steer_win st5 '❯ ' medium nopicker
 ctl session steer st5 --effort high
 check "steer: no picker on screen refuses without choosing" '[ "$RC" = 1 ] && [ ! -e "$T/chose.st5" ]'
 ctl session drop st5
+printf '{"effort":"medium"}' > "$SD/$SSID.json"
+steer_win st7 '❯ ' medium working
+ctl session steer st7 --effort high
+check "steer: a session whose screen shows it working refuses and types nothing" '[ "$RC" = 1 ] && [ ! -e "$T/typed.st7" ]'
+ctl session drop st7
+printf '{"effort":"medium"}' > "$SD/$SSID.json"
+steer_win st8 '❯ ' medium nostate
+ctl session steer st8 --effort high
+check "steer: Claude Code's answer is the proof; a lagging status line is only reported" '[ "$RC" = 0 ] && [ "$(cat "$T/chose.st8" 2>/dev/null)" = high ] && printf "%s" "$o" | grep -q "has not reported the new level yet"'
+ctl session drop st8
 
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

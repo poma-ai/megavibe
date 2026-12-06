@@ -23,8 +23,11 @@ If the user typed `--model MODEL` and/or `--effort LEVEL` after the command
 not given:
 
 ```bash
-MEGAVIBE_SWITCH_MODEL=MODEL MEGAVIBE_SWITCH_EFFORT=LEVEL bash "${MEGAVIBE_HOME:-$HOME/.megavibe}/scripts/restart.sh" request
+MEGAVIBE_SWITCH_MODEL='MODEL' MEGAVIBE_SWITCH_EFFORT='LEVEL' bash "${MEGAVIBE_HOME:-$HOME/.megavibe}/scripts/restart.sh" request
 ```
+
+Put each value in single quotes as shown; a value that is not a plain model
+name or effort level is refused by the helper.
 
 The conversation then resumes with that model and effort. When the model
 changes, the launcher first compacts the conversation headless with the

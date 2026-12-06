@@ -720,8 +720,10 @@ cmd_session_steer() {
   sd="$MH/sessions-state"
   read -r busy _ < "$sd/$sid.busy" 2>/dev/null || busy=""
   [ "$busy" = idle ] || die "session steer: $name is working on a turn or its state is unknown; nothing typed"
+  # A turn Claude starts by itself (a background task finished) has no prompt and leaves the marker idle: the screen's
+  # working indicator catches it
+  ! steer_screen "$pane" | grep -q 'esc to interrupt' || die "session steer: $name is working on a turn (its screen says so); nothing typed"
   cur=$(jq -r '.effort // empty' "$sd/$sid.json" 2>/dev/null) || cur=""
-  [ "$cur" != "$effort" ] || { say "$name already runs at effort $effort"; return 0; }
   steer_screen "$pane" | awk '/❯/ { l = $0; getline nx } END { exit !(l ~ /^[ \t]*❯[ \t]*$/ && nx ~ /^─/) }' \
     || die "session steer: $name has text in its input line or a dialog open; nothing typed"
   { tm send-keys -t "$pane" -l "/effort" && tm send-keys -t "$pane" Enter; } || die "session steer: could not type into $pane"
@@ -732,6 +734,8 @@ cmd_session_steer() {
     sleep 0.5
   done
   [ -n "$at" ] || { tm send-keys -t "$pane" Escape; die "session steer: the /effort picker did not show as expected in $name; pressed Esc, nothing saved"; }
+  # the picker opens at the session's level: that, not the state file (which may lag), says whether anything changes
+  [ "$at" != "$effort" ] || { tm send-keys -t "$pane" Escape; say "$name already runs at effort $effort"; return 0; }
   want=$(( $(steer_idx "$effort") - $(steer_idx "$at") ))
   key=Right; [ "$want" -lt 0 ] && { key=Left; want=$(( -want )); }
   for (( n = 0; n < want; n++ )); do tm send-keys -t "$pane" "$key"; done
@@ -751,11 +755,14 @@ cmd_session_steer() {
   done
   steer_screen "$pane" | grep -q "to $effort (this session only)" \
     || die "session steer: pressed s in $name's picker but saw no \"(this session only)\" confirmation: check the session and the model's saved effort in ~/.claude/settings.json"
-  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-    [ "$(jq -r '.effort // empty' "$sd/$sid.json" 2>/dev/null)" = "$effort" ] && { say "$name now runs at effort $effort (this session only)"; return 0; }
+  # Claude Code's answer is the proof; the status line's state file follows at its next refresh
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    [ "$(jq -r '.effort // empty' "$sd/$sid.json" 2>/dev/null)" = "$effort" ] && break
     sleep 1
   done
-  die "session steer: chose $effort in $name's picker, but its status line still reports '${cur:-unknown}': check the session"
+  [ "$(jq -r '.effort // empty' "$sd/$sid.json" 2>/dev/null)" = "$effort" ] \
+    || say "$name: its status line has not reported the new level yet (it still says '${cur:-unknown}'); it follows at its next refresh"
+  say "$name now runs at effort $effort (this session only)"
 }
 steer_idx() { local i=0 l; for l in $STEER_LEVELS; do [ "$l" = "$1" ] && { echo "$i"; return; }; i=$((i + 1)); done; echo 0; }
 
