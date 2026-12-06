@@ -34,12 +34,33 @@ if [ -n "$RL_OUT" ]; then
   # A session whose own weekly reading is new or changed also writes a row, even when another session wrote the same
   # values a moment ago: a redemption mark records each session's last reading before it (usage-route.sh redeemed),
   # and a session missing from the history would count its stale old value as new after a credit.
-  SD_NEW=0; SD_F=""; SD_CUR=""
-  SD_AT=$(printf '%s' "$RL_ROW" | jq -r '[.sid, .sd.p, .sd.r] | map(tostring) | join(" ")' 2>/dev/null) || SD_AT=""
-  read -r SD_SID SD_P SD_R <<<"$SD_AT"
-  if [[ "${SD_SID:-}" =~ ^[A-Za-z0-9-]{1,64}$ ]] && [[ "${SD_P:-}" =~ ^[0-9]{1,4}(\.[0-9]+)?$ ]] && [[ "${SD_R:-}" =~ ^[0-9]{1,13}$ ]]; then
-    SD_F="$RL_DIR/.sd-last.$SD_SID"; SD_CUR="$SD_R $SD_P"
-    [ -f "$SD_F" ] && [ "$(head -c 200 "$SD_F" 2>/dev/null | cut -d' ' -f1-2)" = "$SD_CUR" ] || SD_NEW=1
+  #
+  # The same file drives the automatic redemption mark. Inside one session and one weekly window the account-wide
+  # reading never falls, except when a reset credit is redeemed; the file keeps the reset time, the value, and whether
+  # the value was only carried over from the previous window at a reset. A fall of 5 points or more from a value this
+  # session read under the same reset time records the mark `megavibe usage redeemed` would, with this reading's time.
+  # Several sessions seeing one credit write several marks; the router counts marks within two hours as one. A fresh
+  # session has no earlier value and never writes one. MEGAVIBE_AUTO_REDEEM=0 turns the mark off.
+  SD_NEW=0; SD_F=""; SD_CUR=""; SD_FALL=""
+  SD_AT=$(printf '%s' "$RL_ROW" | jq -r '[.t, .sid, .sd.p, (.sd.r | if type == "number" and . > 100000000000 then (. / 1000 | floor) else . end)] | map(tostring) | join(" ")' 2>/dev/null) || SD_AT=""
+  read -r SD_T SD_SID SD_P SD_R <<<"$SD_AT"
+  if [[ "${SD_T:-}" =~ ^[0-9]{1,12}$ ]] && [[ "${SD_SID:-}" =~ ^[A-Za-z0-9-]{1,64}$ ]] && [[ "${SD_P:-}" =~ ^[0-9]{1,4}(\.[0-9]+)?$ ]] && [[ "${SD_R:-}" =~ ^[0-9]{1,12}$ ]]; then
+    SD_F="$RL_DIR/.sd-last.$SD_SID"; SD_OLD=""
+    [ -f "$SD_F" ] && SD_OLD=$(head -c 200 "$SD_F" 2>/dev/null || true)
+    read -r O_R O_P O_C <<<"$SD_OLD"
+    # A session's first reading, and its first under a new reset time, may be a cached old value (a resumed session, a
+    # window opening): it is not trusted as a level to fall from until the value changes under the same reset time.
+    SD_C=1
+    if [[ "${O_R:-}" =~ ^[0-9]{1,12}$ ]] && [[ "${O_P:-}" =~ ^[0-9]{1,4}(\.[0-9]+)?$ ]] \
+       && [ "$(( SD_R > O_R ? SD_R - O_R : O_R - SD_R ))" -le 180 ]; then   # the same weekly window
+      [ "${O_C:-1}" = 0 ] && awk -v a="$SD_P" -v o="$O_P" 'BEGIN { exit !(a <= o - 5) }' && SD_FALL=1
+      SD_C=0; awk -v a="$SD_P" -v o="$O_P" 'BEGIN { exit !(a == o) }' && SD_C="${O_C:-1}"   # an unchanged value keeps its flag
+      # any decline from an untrusted value keeps it untrusted: account use only rises except at a credit, so a lower
+      # reading from a session not yet trusted may still be an old level, and a fall from it records nothing
+      [ "${O_C:-1}" != 0 ] && awk -v a="$SD_P" -v o="$O_P" 'BEGIN { exit !(a < o) }' && SD_C=1
+    fi
+    SD_CUR="$SD_R $SD_P $SD_C"
+    [ "$(printf '%s' "$SD_OLD" | cut -d' ' -f1-2)" = "$SD_R $SD_P" ] || SD_NEW=1
   fi
   if [ "${RL_PREV%% *}" != "$RL_KEY" ] || [ "$((RL_NOW - RL_PTS))" -ge 300 ] || [ "$SD_NEW" = 1 ]; then
     mkdir -p "$RL_DIR" 2>/dev/null \
@@ -52,6 +73,28 @@ if [ -n "$RL_OUT" ]; then
       && mv -f "$RL_LAST.$$" "$RL_LAST" 2>/dev/null || true
     if [ "$SD_NEW" = 1 ] && [ -n "$SD_F" ]; then
       { printf '%s\n' "$SD_CUR" > "$SD_F.$$" && mv -f "$SD_F.$$" "$SD_F"; } 2>/dev/null || rm -f "$SD_F.$$" 2>/dev/null
+      if [ -n "$SD_FALL" ] && [ "${MEGAVIBE_AUTO_REDEEM:-1}" != 0 ]; then
+        SD_RT="${MEGAVIBE_HOME:-$HOME/.megavibe}/scripts/usage-route.sh"
+        # A fall that another session already settled at the new level shows is no news: this session was showing an old
+        # level and has caught up. Settled means its last two readings (the newer one from the last 15 minutes, both from
+        # the last two hours) are at most 2 points above the new value; a session that has only just fallen there, or has
+        # read once, proves nothing, so the first session to see a credit always records it.
+        # the history must be a readable regular file (a FIFO would block the status line) that tail could read
+        SD_HIST=""; SD_SKIP=""
+        [ -f "$RL_DIR/claude.jsonl" ] && [ -r "$RL_DIR/claude.jsonl" ] && SD_HIST=$(tail -n 2000 "$RL_DIR/claude.jsonl" 2>/dev/null) || SD_HIST=""
+        [ -n "$SD_HIST" ] && SD_SKIP=$(printf '%s\n' "$SD_HIST" | jq -rR --arg sid "$SD_SID" --argjson t "$SD_T" --argjson r "$SD_R" --argjson p "$SD_P" \
+          '[inputs | fromjson? // empty | select(type == "object" and (.sid | type) == "string" and .sid != $sid and (.t | type) == "number" and .t >= $t - 7200 and .t <= $t
+            and (.sd.p | type) == "number" and ((.sd.r // 0) | type) == "number" and (((.sd.r // 0) | if . > 100000000000 then . / 1000 else . end) - $r | fabs) <= 180)]
+           | group_by(.sid) | map(sort_by(.t) | .[-2:]) | map(select(length == 2 and all(.[]; .sd.p <= $p + 2) and (last | .t) >= $t - 900))
+           | if length > 0 then 1 else 0 end' -n 2>/dev/null | head -n 1)
+        # A scan that answered nothing (jq failed) is taken as "settled": a missed mark leaves the manual command, a false one
+        # would discount real use. Bounded: the status line never waits on the router; a mark that could not be written
+        # leaves the previous reading in place, so the next refresh sees the fall again and retries
+        if [ "$SD_SKIP" = 0 ] && [ -f "$SD_RT" ] \
+           && ! (MEGAVIBE_ROUTER_PROVIDER=claude MEGAVIBE_NOW="$SD_T" perl -e 'alarm 5; exec @ARGV or exit 127' bash "$SD_RT" redeemed "$SD_T") >/dev/null 2>&1; then
+          { printf '%s\n' "$SD_OLD" > "$SD_F.$$" && mv -f "$SD_F.$$" "$SD_F"; } 2>/dev/null || rm -f "$SD_F.$$" 2>/dev/null
+        fi
+      fi
       # the files of ended sessions: a few at a time, older than a week and a day
       find "$RL_DIR" -maxdepth 1 -type f -name '.sd-last.*' -mtime +8 2>/dev/null | head -n 5 | while IFS= read -r SD_X; do rm -f -- "$SD_X"; done
     fi
