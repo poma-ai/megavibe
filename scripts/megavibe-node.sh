@@ -891,6 +891,6 @@ case "$sub" in
     esac ;;
   takeover) cmd_takeover ;;
   handback) cmd_handback ;;
-  -h|--help|help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help) awk 'NR == 1 { next } !/^#/ { exit } { sub(/^# ?/, ""); print }' "$0" ;;
   *) die "unknown subcommand '$sub' (megavibe node help)" ;;
 esac
