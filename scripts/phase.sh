@@ -4,9 +4,10 @@
 # File: $MEGAVIBE_HOME/phase/<session id>, one line `<epoch>\t<phase>`, 600 in a 700 directory, replaced atomically.
 # The reader never expires it, so whoever ends a phase sets `chat`; SessionStart sets chat, SessionEnd removes the file
 # (template/.claude/hooks/phase-state.sh). `chat` = reported, not working; no file = never reported.
+# Opt-in: exits 0 and does nothing unless MEGAVIBE_PHASE=1 (env block of ~/.claude/settings.json or a project's settings.local.json).
 # Session id defaults to $CLAUDE_CODE_SESSION_ID. Exit 2 on a bad phase or id, 1 when the file cannot be written.
 set -euo pipefail
-[ "${MEGAVIBE_PHASE:-}" != 0 ] || exit 0
+[ "${MEGAVIBE_PHASE:-}" = 1 ] || exit 0
 PHASE="${1:-}"; SID="${2:-${CLAUDE_CODE_SESSION_ID:-}}"
 case "$PHASE" in chat|research|spec|build|review|done) ;; *) echo "megavibe phase: phase must be chat|research|spec|build|review|done" >&2; exit 2 ;; esac
 [[ $SID =~ ^[0-9A-Za-z-]{1,64}$ ]] || { echo "megavibe phase: session id missing or invalid (set CLAUDE_CODE_SESSION_ID or pass it)" >&2; exit 2; }

@@ -2,6 +2,7 @@
 # /bin/bash tests/phase.test.sh
 # scripts/phase.sh and template/.claude/hooks/phase-state.sh: the phase file megavibe-observer reads.
 set -u
+export MEGAVIBE_PHASE=1
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 S="$REPO/scripts/phase.sh"; H="$REPO/template/.claude/hooks/phase-state.sh"
 T=$(mktemp -d "${TMPDIR:-/tmp}/phase-test.XXXXXX") || exit 2
@@ -10,6 +11,7 @@ PASS=0; FAIL=0
 check() { if eval "$2"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); printf 'FAIL: %s\n' "$1"; fi; }
 ph() { env -u CLAUDE_CODE_SESSION_ID MEGAVIBE_HOME="$T" bash "$S" "$@" 2>/dev/null; }
 SID=11111111-2222-3333-4444-555555555555; F="$T/phase/$SID"
+instr() { [ "$(wc -l < "$1" | tr -d " ")" = 1 ] && grep -q "^Work phase (MEGAVIBE_PHASE=1" "$1" && grep -q "megavibe phase <phase>" "$1"; }
 mode() { stat -f %Lp "$1" 2>/dev/null || stat -c %a "$1"; }
 
 ph build "$SID"
@@ -34,9 +36,9 @@ command -v jq >/dev/null && {
   hook() { printf '%s' "$1" | env MEGAVIBE_HOME="$T" bash "$H" > "$T/hook.out" 2>&1; RC=$?; OUT=$([ -s "$T/hook.out" ] && echo output); }
   mkdir -p "$T/scripts" && cp "$S" "$T/scripts/phase.sh"
   ph done "$SID"; hook '{"hook_event_name":"SessionStart","source":"compact","session_id":"'$SID'"}'
-  check "SessionStart compact keeps the phase, exits 0, prints nothing" '[ "$(cut -f2 "$F")" = done ] && [ "$RC" = 0 ] && [ -z "$OUT" ]'
+  check "SessionStart compact keeps the phase, exits 0, prints only the instruction" '[ "$(cut -f2 "$F")" = done ] && [ "$RC" = 0 ] && instr "$T/hook.out"'
   hook '{"hook_event_name":"SessionStart","source":"startup","session_id":"'$SID'"}'
-  check "SessionStart startup resets to chat, exits 0, prints nothing" '[ "$(cut -f2 "$F")" = chat ] && [ "$RC" = 0 ] && [ -z "$OUT" ]'
+  check "SessionStart startup resets to chat, exits 0, prints only the instruction" '[ "$(cut -f2 "$F")" = chat ] && [ "$RC" = 0 ] && instr "$T/hook.out"'
   hook '{"hook_event_name":"SessionEnd","session_id":"'$SID'"}'
   check "SessionEnd removes the file, exits 0, prints nothing" '[ ! -e "$F" ] && [ "$RC" = 0 ] && [ -z "$OUT" ]'
   ph chat a; ph chat ab; hook '{"hook_event_name":"SessionEnd","session_id":"a\u001fb"}'
@@ -57,12 +59,13 @@ if command -v jq >/dev/null; then
   # FN = commands run, FRC = first non-zero exit status, FOUT = all output
   fire() { local c r; FN=0; FRC=0; FOUT=""; : > "$T/fire.out"; while IFS= read -r c; do [ -n "$c" ] || continue; FN=$((FN + 1)); printf '%s' "$2" | env MEGAVIBE_HOME="$T" bash -c "$c" >> "$T/fire.out" 2>&1; r=$?; [ "$r" = 0 ] || [ "$FRC" != 0 ] || FRC=$r; done <<< "$1"; [ -s "$T/fire.out" ] && FOUT=output; return 0; }
   QUIET='[ "$FN" -ge 1 ] && [ "$FRC" = 0 ] && [ -z "$FOUT" ]'
+  SSOK='[ "$FN" -ge 1 ] && [ "$FRC" = 0 ] && instr "$T/fire.out"'
   for src in startup resume clear; do
     ph build "$SID"; fire "$(cmds SessionStart $src)" '{"hook_event_name":"SessionStart","source":"'$src'","session_id":"'$SID'"}'
-    check "SessionStart $src: the installed command resets to chat, exits 0, prints nothing" '[ "$(cut -f2 "$F" 2>/dev/null)" = chat ] && eval "$QUIET"'
+    check "SessionStart $src: the installed command resets to chat, exits 0, prints only the instruction" '[ "$(cut -f2 "$F" 2>/dev/null)" = chat ] && eval "$SSOK"'
   done
   ph review "$SID"; fire "$(cmds SessionStart compact)" '{"hook_event_name":"SessionStart","source":"compact","session_id":"'$SID'"}'
-  check "SessionStart compact: the installed command keeps the phase, exits 0, prints nothing" '[ "$(cut -f2 "$F" 2>/dev/null)" = review ] && eval "$QUIET"'
+  check "SessionStart compact: the installed command keeps the phase, exits 0, prints only the instruction" '[ "$(cut -f2 "$F" 2>/dev/null)" = review ] && eval "$SSOK"'
   for why in clear logout prompt_input_exit other; do
     ph build "$SID"; fire "$(cmds SessionEnd $why)" '{"hook_event_name":"SessionEnd","reason":"'$why'","session_id":"'$SID'"}'
     check "SessionEnd $why: the installed command removes the phase file, exits 0, prints nothing" '[ ! -e "$F" ] && eval "$QUIET"'
@@ -71,18 +74,24 @@ fi
 command -v jq >/dev/null && {
   mkdir -p "$T/phase"; : > "$T/phase/old-sid"; : > "$T/phase/new-sid"; touch -t 202001010000 "$T/phase/old-sid"
   hook '{"hook_event_name":"SessionStart","source":"startup","session_id":"'$SID'"}'
-  check "SessionStart prunes phase files older than 7 days, keeps recent ones, silent" '[ ! -e "$T/phase/old-sid" ] && [ -e "$T/phase/new-sid" ] && [ "$RC" = 0 ] && [ -z "$OUT" ]'
+  check "SessionStart prunes phase files older than 7 days, keeps recent ones" '[ ! -e "$T/phase/old-sid" ] && [ -e "$T/phase/new-sid" ] && [ "$RC" = 0 ] && instr "$T/hook.out"'
 }
-rm -rf "$T/off"
-env -u CLAUDE_CODE_SESSION_ID MEGAVIBE_PHASE=0 MEGAVIBE_HOME="$T/off" bash "$S" build "$SID" >/dev/null 2>&1; rc=$?
-check "MEGAVIBE_PHASE=0: phase.sh exits 0 and writes nothing" '[ $rc = 0 ] && [ ! -e "$T/off" ]'
-command -v jq >/dev/null && {
-  mkdir -p "$T/off/scripts" "$T/off/phase"; cp "$S" "$T/off/scripts/phase.sh"; echo keep > "$T/off/phase/$SID"
-  printf '%s' '{"hook_event_name":"SessionEnd","session_id":"'$SID'"}' | env MEGAVIBE_PHASE=0 MEGAVIBE_HOME="$T/off" bash "$H" > "$T/hook.out" 2>&1; rc=$?
-  check "MEGAVIBE_PHASE=0: SessionEnd hook leaves the file, exit 0, silent" '[ $rc = 0 ] && [ -f "$T/off/phase/$SID" ] && [ ! -s "$T/hook.out" ]'
-  printf '%s' '{"hook_event_name":"SessionStart","source":"startup","session_id":"'$SID'"}' | env MEGAVIBE_PHASE=0 MEGAVIBE_HOME="$T/off" bash "$H" > "$T/hook.out" 2>&1
-  check "MEGAVIBE_PHASE=0: SessionStart does not write chat" '[ "$(cat "$T/off/phase/$SID")" = keep ] && [ ! -s "$T/hook.out" ]'
-}
+# opt-in: unset or 0 means off, in the script and both hook events, and the instruction is not printed
+for mode_ in unset 0; do
+  if [ $mode_ = unset ]; then OFFENV='env -u MEGAVIBE_PHASE'; OFFSET=; else OFFENV='env MEGAVIBE_PHASE=0'; OFFSET=MEGAVIBE_PHASE=0; fi
+  rm -rf "$T/off"
+  env -u CLAUDE_CODE_SESSION_ID -u MEGAVIBE_PHASE ${OFFSET:-} MEGAVIBE_HOME="$T/off" bash "$S" build "$SID" >/dev/null 2>&1; rc=$?
+  check "MEGAVIBE_PHASE $mode_: phase.sh exits 0 and writes nothing" '[ $rc = 0 ] && [ ! -e "$T/off" ]'
+  command -v jq >/dev/null && {
+    mkdir -p "$T/off/scripts" "$T/off/phase"; cp "$S" "$T/off/scripts/phase.sh"; echo keep > "$T/off/phase/$SID"
+    printf '%s' '{"hook_event_name":"SessionEnd","session_id":"'$SID'"}' | $OFFENV MEGAVIBE_HOME="$T/off" bash "$H" > "$T/hook.out" 2>&1; rc=$?
+    check "MEGAVIBE_PHASE $mode_: SessionEnd hook leaves the file, exit 0, silent" '[ $rc = 0 ] && [ -f "$T/off/phase/$SID" ] && [ ! -s "$T/hook.out" ]'
+    for src in startup compact; do
+      printf '%s' '{"hook_event_name":"SessionStart","source":"'$src'","session_id":"'$SID'"}' | $OFFENV MEGAVIBE_HOME="$T/off" bash "$H" > "$T/hook.out" 2>&1
+      check "MEGAVIBE_PHASE $mode_: SessionStart $src does not write chat and prints nothing" '[ "$(cat "$T/off/phase/$SID")" = keep ] && [ ! -s "$T/hook.out" ]'
+    done
+  }
+done
 # a symlinked phase directory must not redirect writes or deletions onto the link target
 mkdir -p "$T/lt" "$T/ln"; echo keep > "$T/lt/$SID"; chmod 755 "$T/lt"; ln -s "$T/lt" "$T/ln/phase"
 env -u CLAUDE_CODE_SESSION_ID MEGAVIBE_HOME="$T/ln" bash "$S" build "$SID" >/dev/null 2>&1; rc=$?
