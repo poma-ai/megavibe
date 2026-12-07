@@ -100,7 +100,7 @@ MV="${MEGAVIBE_HOME:-$HOME/.megavibe}"
 FILE="${MEGAVIBE_USAGE_FILE:-$MV/usage/claude.jsonl}"
 STATE="${MEGAVIBE_USAGE_STATE:-$MV/usage/route-state.json}"
 NOW="${MEGAVIBE_NOW:-$(date +%s 2>/dev/null)}"
-SETTINGS="${MEGAVIBE_USER_SETTINGS:-$HOME/.claude/settings.json}"
+SETTINGS="${MEGAVIBE_USER_SETTINGS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json}"
 UP="${MEGAVIBE_ROUTER_UP:-opus}"
 MODE="${1:-claude}"; PEEK=0; [ "${2:-}" = "--peek" ] && PEEK=1   # --peek: report, never advance the hysteresis state
 CREDIT_DISPLAY=0

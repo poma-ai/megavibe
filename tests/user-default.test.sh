@@ -168,10 +168,33 @@ printf '%s\n' '{"model":"sonnet"}' > "$F"
 for i in 1 2 3 4 5 6; do chk > "$T/c$i" & done; wait
 eq "six concurrent checks warn once" "$(cat "$T"/c[1-6] | grep -c 'model sonnet')" "1"
 
-# The launcher runs the check before routing, which reads the same file.
-a=$(grep -n 'user-default.py" check' "$REPO/megavibe" | head -1 | cut -d: -f1)
+# Auto-clear records what the file holds after it: a key removed meanwhile is unset in the baseline,
+# so setting it again warns.
+printf '%s\n' '{"model":"opus","effortLevel":"low"}' > "$F"; chk >/dev/null
+printf '%s\n' '{"effortLevel":"high"}' > "$F"
+run env MEGAVIBE_DEFAULT_AUTOCLEAR=1 python3 "$H/.megavibe/scripts/user-default.py" check >/dev/null
+eq "auto-clear removed effort" "$(val .)" '{}'
+printf '%s\n' '{"model":"opus"}' > "$F"
+case "$(chk)" in *"model opus (was unset)"*) ok ;; *) bad "re-set after auto-clear warns" ;; esac
+# A relative CLAUDE_CONFIG_DIR is keyed by its absolute path: two projects' profiles do not share a baseline.
+mkdir -p "$T/p1/prof" "$T/p2/prof"
+printf '%s\n' '{"model":"opus"}' > "$T/p1/prof/settings.json"; printf '%s\n' '{"model":"sonnet"}' > "$T/p2/prof/settings.json"
+rel() { (cd "$T/$1" && env -u MEGAVIBE_USER_SETTINGS -u MEGAVIBE_DEFAULT_AUTOCLEAR HOME="$H" MEGAVIBE_HOME="$H/.megavibe" CLAUDE_CONFIG_DIR=prof python3 "$H/.megavibe/scripts/user-default.py" check 2>&1); }
+rel p1 >/dev/null; rel p2 >/dev/null
+eq "relative profiles: no false warning" "$(rel p1)$(rel p2)" ""
+
+# The launcher runs the check before routing, on the fresh and the resumed path, and the router
+# reads the same settings file.
+a=$(grep -n '^user_default_check$' "$REPO/megavibe" | head -1 | cut -d: -f1)
 b=$(grep -n '^compute_router_args "\$@"' "$REPO/megavibe" | cut -d: -f1)
 [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] && ok || bad "launcher: check before compute_router_args ($a, $b)"
+eq "launcher: check on both launch paths" "$(grep -c '^ *user_default_check$' "$REPO/megavibe")" "2"
+r=$(grep -n '^ *user_default_check$' "$REPO/megavibe" | head -1 | cut -d: -f1)
+c=$(grep -n 'launch_claude --dangerously-skip-permissions --remote-control' "$REPO/megavibe" | head -1 | cut -d: -f1)
+[ -n "$r" ] && [ -n "$c" ] && [ "$r" -lt "$c" ] && ok || bad "launcher: resume path checks before launching ($r, $c)"
+usf=$(sed -n '/^user_settings_file()/p' "$REPO/megavibe")
+eq "launcher: user settings follow CLAUDE_CONFIG_DIR" "$(env -u MEGAVIBE_USER_SETTINGS CLAUDE_CONFIG_DIR=/x bash -c "$usf; user_settings_file")" "/x/settings.json"
+eq "usage-route: user settings follow CLAUDE_CONFIG_DIR" "$(grep -c 'SETTINGS="${MEGAVIBE_USER_SETTINGS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json}"' "$REPO/scripts/usage-route.sh")" "1"
 
 printf 'user-default: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

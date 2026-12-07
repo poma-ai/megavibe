@@ -22,15 +22,14 @@ import errno
 import fcntl
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 import time
 
 HOME = os.path.expanduser("~")
-SETTINGS = os.environ.get("MEGAVIBE_USER_SETTINGS") or os.path.join(
-    os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude"), "settings.json")
+SETTINGS = os.path.abspath(os.path.expanduser(os.environ.get("MEGAVIBE_USER_SETTINGS") or os.path.join(
+    os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude"), "settings.json")))
 MV_HOME = os.environ.get("MEGAVIBE_HOME") or os.path.join(HOME, ".megavibe")
 STATE_DIR = os.path.join(MV_HOME, "state")
 STATE = os.path.join(STATE_DIR, "user-default.json")
@@ -173,16 +172,14 @@ def strip(d, kinds):
     return removed
 
 
-def acknowledge(seen, removed):
-    """The baseline after megavibe removed keys: the last seen values with only those keys marked unset, so a
-    change to any other key that has not been reported yet stays pending for the next check."""
-    new = {"model": seen.get("model"), "effortLevel": seen.get("effortLevel"),
-           "modelEffort": dict(seen.get("modelEffort") or {})}
-    for kind, _, _ in removed:
-        if kind.startswith("modelEffort:"):
-            new["modelEffort"].pop(kind.split(":", 1)[1], None)
-        else:
-            new[kind] = None
+def acknowledge(seen, after):
+    """The baseline after megavibe removed keys: every key now absent from the file is unset (removals are never
+    reported), every other key keeps its last seen value, so a change that has not been reported yet stays
+    pending for the next check."""
+    new = {"model": seen.get("model") if after.get("model") is not None else None,
+           "effortLevel": seen.get("effortLevel") if after.get("effortLevel") is not None else None}
+    am, sm = after.get("modelEffort") or {}, seen.get("modelEffort") or {}
+    new["modelEffort"] = {m: sm[m] for m in sm if am.get(m) is not None}
     return new
 
 
@@ -195,10 +192,10 @@ def rewrite(select):
     for _ in range(5):
         raw, data = read_settings()
         if raw is None:
-            return [], None
+            return [], None, {}
         removed = strip(data, select(data))
         if not removed:
-            return [], None
+            return [], None, data
         text = json.dumps(data, indent=2, ensure_ascii=False)
         try:
             text.encode("utf-8")
@@ -222,7 +219,7 @@ def rewrite(select):
                 os.unlink(backup)
                 continue
         atomic_write(real, text, st.st_mode & 0o7777)
-        return removed, backup
+        return removed, backup, data
     raise Invalid(f"{SETTINGS} kept changing while being rewritten; nothing changed")
 
 
@@ -244,7 +241,7 @@ def cmd_check():
         ch = changes(seen, now)
         if ch and auto:
             try:
-                removed, backup = rewrite(lambda d: {c[0] for c in changes(seen, snapshot(d))})
+                removed, backup, written = rewrite(lambda d: {c[0] for c in changes(seen, snapshot(d))})
             except (Invalid, OSError) as e:
                 print(f"  megavibe: could not remove the changed default ({e}); remove it with: megavibe default clear")
                 save_state(now)
@@ -252,8 +249,8 @@ def cmd_check():
             if removed:
                 what = ", ".join(f"{safe(label)} {fmt(v)}" for _, label, v in removed)
                 print(f"  megavibe: removed the changed Claude default ({what}) from {safe(tilde(SETTINGS))} "
-                      f"(MEGAVIBE_DEFAULT_AUTOCLEAR=1); backup {safe(tilde(backup))}", flush=True)
-                save_state(acknowledge(seen, removed))
+                      f"(MEGAVIBE_DEFAULT_AUTOCLEAR=1); backup {safe(tilde(backup), 400)}", flush=True)
+                save_state(acknowledge(seen, snapshot(written)))
             return
         save_state(now)
         if ch:
@@ -352,7 +349,7 @@ def cmd_clear(args):
                 _, after = read_settings()
                 save_state(snapshot(after))  # no baseline yet: this is it
             elif result["r"][0]:
-                save_state(acknowledge(seen, result["r"][0]))
+                save_state(acknowledge(seen, snapshot(result["r"][2])))
         except (Invalid, OSError):
             pass  # the file is already changed; the next launch's check records it
 
@@ -366,12 +363,12 @@ def cmd_clear(args):
     if "err" in result:
         print(f"megavibe default: {result['err']}; nothing changed", file=sys.stderr)
         return 2
-    removed, backup = result["r"]
+    removed, backup, _ = result["r"]
     if not removed:
         print(f"Nothing to clear in {SETTINGS}.")
         return 0
     print(f"Removed from {safe(SETTINGS, 400)}: " + ", ".join(f"{safe(label)} {fmt(v)}" for _, label, v in removed))
-    print(f"Backup: {backup}")
+    print(f"Backup: {safe(backup, 400)}")
     return 0
 
 

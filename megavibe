@@ -1154,6 +1154,18 @@ bar_api_billing() {
   return 0
 }
 
+# The Claude user settings file, as Claude Code finds it (CLAUDE_CONFIG_DIR, else ~/.claude);
+# MEGAVIBE_USER_SETTINGS overrides it, as in scripts/usage-route.sh and scripts/user-default.py.
+user_settings_file() { printf '%s\n' "${MEGAVIBE_USER_SETTINGS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json}"; }
+
+# A user-level model/effort default that changed since the last launch (a /model or /effort side
+# effect, or a deliberate choice): one line, once per change; MEGAVIBE_DEFAULT_AUTOCLEAR=1 removes it.
+# Run on every launch, fresh or resumed, before the router, which reads the same file. Never blocks.
+user_default_check() {
+  [ -f "$MEGAVIBE_HOME/scripts/user-default.py" ] || return 0
+  python3 -I "$MEGAVIBE_HOME/scripts/user-default.py" check 2>/dev/null || true
+}
+
 # Subscription-first launch routing (scripts/usage-route.sh reads the usage history
 # template/statusline.sh keeps). Sets ROUTER_ARGS (--model/--effort to add) and
 # ROUTER_NOTE (why, or why not). A fresh launch only: a resumed conversation keeps its
@@ -1172,15 +1184,16 @@ compute_router_args() {
   # Each half is yours to pin separately: the model by ANTHROPIC_MODEL / ANTHROPIC_DEFAULT_MODEL
   # (environment, or an env block in project or user settings) or a project `model`; the effort
   # by CLAUDE_CODE_EFFORT_LEVEL or a project `effortLevel`.
-  local skip_model=0 skip_effort=0
+  local skip_model=0 skip_effort=0 us
+  us=$(user_settings_file)
   [ -n "${ANTHROPIC_MODEL:-}${ANTHROPIC_DEFAULT_MODEL:-}" ] && skip_model=1
   [ -n "${CLAUDE_CODE_EFFORT_LEVEL:-}" ] && skip_effort=1
-  if [ -f "$HOME/.claude/settings.json" ] \
-     && jq -e '.env.ANTHROPIC_MODEL // .env.ANTHROPIC_DEFAULT_MODEL // empty' "$HOME/.claude/settings.json" >/dev/null 2>&1; then
+  if [ -f "$us" ] \
+     && jq -e '.env.ANTHROPIC_MODEL // .env.ANTHROPIC_DEFAULT_MODEL // empty' "$us" >/dev/null 2>&1; then
     skip_model=1
   fi
-  if [ -f "$HOME/.claude/settings.json" ] \
-     && jq -e '.env.CLAUDE_CODE_EFFORT_LEVEL // empty' "$HOME/.claude/settings.json" >/dev/null 2>&1; then
+  if [ -f "$us" ] \
+     && jq -e '.env.CLAUDE_CODE_EFFORT_LEVEL // empty' "$us" >/dev/null 2>&1; then
     skip_effort=1
   fi
   # the project's own settings, found from its root and never the user's file (launched from
@@ -1188,7 +1201,7 @@ compute_router_args() {
   local root; root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
   for a in "$root/.claude/settings.json" "$root/.claude/settings.local.json" "$PWD/.claude/settings.json" "$PWD/.claude/settings.local.json"; do
     [ -f "$a" ] || continue
-    [ "$a" -ef "$HOME/.claude/settings.json" ] && continue
+    { [ "$a" -ef "$HOME/.claude/settings.json" ] || [ "$a" -ef "$us" ]; } && continue
     jq -e '.model // .env.ANTHROPIC_MODEL // .env.ANTHROPIC_DEFAULT_MODEL // empty' "$a" >/dev/null 2>&1 && skip_model=1
     jq -e '.effortLevel // .env.CLAUDE_CODE_EFFORT_LEVEL // empty' "$a" >/dev/null 2>&1 && skip_effort=1
   done
@@ -3264,6 +3277,7 @@ if $IS_RESUME; then
   # A resumed session gets the same window decision as a fresh one.
   compact_window_setup "$@"
   [ -n "$COMPACT_LINE" ] && echo -e "  $COMPACT_LINE"
+  user_default_check
   CLAUDE_EXTRA_ARGS=("$@")
   while true; do
     CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX="$(rc_name_prefix)" launch_claude --dangerously-skip-permissions --remote-control ${STYLE_ARGS[@]+"${STYLE_ARGS[@]}"} "${CLAUDE_EXTRA_ARGS[@]}" &
@@ -3495,10 +3509,7 @@ fi
 # Restart loop: if a /megavibe-restart skill writes the restart marker,
 # we update megavibe, sync hooks, and resume the exact conversation.
 CLAUDE_EXTRA_ARGS=("$@")
-# A user-level model/effort default that changed since the last launch (a /model or /effort side
-# effect, or a deliberate choice): one line, once per change; MEGAVIBE_DEFAULT_AUTOCLEAR=1 removes it.
-# Before the router, which reads the same file. Never blocks the launch.
-[ -f "$MEGAVIBE_HOME/scripts/user-default.py" ] && { python3 -I "$MEGAVIBE_HOME/scripts/user-default.py" check 2>/dev/null || true; }
+user_default_check
 compute_router_args "$@"
 [ -n "$ROUTER_NOTE" ] && [ "$ROUTER_NOTE" != "normal: no change" ] && echo -e "  ${DIM}router: ${ROUTER_NOTE}  (MEGAVIBE_ROUTER=0 to disable; --model/--effort to choose yourself)${RESET}"
 
