@@ -194,9 +194,9 @@ def rewrite(select):
     changed in between (Claude Code may write it at the same moment)."""
     real = os.path.realpath(SETTINGS)
     for _ in range(5):
-        raw, data = read_settings()
-        if raw is None:
-            return [], None, {}
+        raw, data = read_settings()  # Invalid (partial, not JSON, not an object) propagates: no write
+        if raw is None or not raw.strip():
+            return [], None, None  # missing or empty (possibly mid-write): never written from, never a baseline
         removed = strip(data, select(data))
         if not removed:
             return [], None, data
@@ -234,9 +234,11 @@ def cmd_check():
 
     def run():
         try:
-            _, data = read_settings()
+            raw, data = read_settings()
         except Invalid:
             return  # Claude Code reports a broken settings file itself; nothing to compare
+        if raw is not None and not raw.strip():
+            return  # empty: possibly caught mid-write; never let it become the baseline a later write acts on
         now = snapshot(data)
         seen = (load_state().get("files") or {}).get(SETTINGS)
         if seen is None:
@@ -254,7 +256,8 @@ def cmd_check():
                 what = ", ".join(f"{safe(label)} {fmt(v)}" for _, label, v in removed)
                 print(f"  megavibe: removed the changed Claude default ({what}) from {safe(tilde(SETTINGS))} "
                       f"(MEGAVIBE_DEFAULT_AUTOCLEAR=1); backup {safe(tilde(backup), 400)}", flush=True)
-            save_state(acknowledge(seen, snapshot(written)))  # also after a retry found nothing left to remove
+            if written is not None:  # also after a retry found nothing left to remove
+                save_state(acknowledge(seen, snapshot(written)))
             return
         if ch:  # printed before the state is saved: a failed save repeats the line, never loses it
             what = "; ".join(f"{safe(label)} {fmt(new)} (was {fmt(old)})" for _, label, old, new in ch)

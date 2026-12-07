@@ -159,6 +159,51 @@ print(ud.rewrite(select)[0], len(calls))' "$H/.megavibe/scripts/user-default.py"
 eq "concurrent write back: nothing removed, decided twice" "$out" "[] 2"
 eq "concurrent write back: file kept" "$(val .model)" '"opus"'
 
+# An empty read (a writer caught mid-write) changes nothing: not the file, not the baseline.
+printf '%s\n' '{"model":"opus","theme":"dark"}' > "$F"; chk >/dev/null
+: > "$F"
+eq "empty read: quiet" "$(run env MEGAVIBE_DEFAULT_AUTOCLEAR=1 python3 "$H/.megavibe/scripts/user-default.py" check)" ""
+eq "empty read: file not written" "$(wc -c < "$F" | tr -d ' ')" "0"
+printf '%s\n' '{"model":"opus","theme":"dark"}' > "$F"
+eq "content back after an empty read: no warning, no auto-clear" "$(run env MEGAVIBE_DEFAULT_AUTOCLEAR=1 python3 "$H/.megavibe/scripts/user-default.py" check)" ""
+eq "content back: unchanged value kept" "$(val .model)" '"opus"'
+printf '%s' '{"model":"sonnet","theme":"da' > "$F"
+mv_ clear >/dev/null; eq "partial read: clear refuses" "$?" "2"
+eq "partial read: file untouched" "$(cat "$F")" '{"model":"sonnet","theme":"da'
+# A concurrent writer that truncates and rewrites the file (as a plain write does) while clear and
+# auto-clear run: every write megavibe makes comes from a complete read, so the file is always the
+# writer's content or that content minus the removed key, never shorter, never empty, never partial.
+printf '%s\n' '{"model":"opus","theme":"dark"}' > "$F"; chk >/dev/null
+out=$(run env MEGAVIBE_DEFAULT_AUTOCLEAR=1 python3 -I -c '
+import importlib.util, json, os, sys, threading, time
+spec = importlib.util.spec_from_file_location("ud", sys.argv[1]); ud = importlib.util.module_from_spec(spec); spec.loader.exec_module(ud)
+full = json.dumps({"model": "sonnet", "theme": "dark", "pad": "x" * 4000}, indent=2) + "\n"
+ok = {full.encode(), (json.dumps({"theme": "dark", "pad": "x" * 4000}, indent=2) + "\n").encode()}
+stop = False
+def writer():
+    while not stop:
+        with open(ud.SETTINGS, "w") as f:      # truncate, then write in pieces
+            f.write(full[:10]); f.flush(); time.sleep(0.0005); f.write(full[10:])
+        time.sleep(0.0005)
+t = threading.Thread(target=writer); t.start()
+bad = 0
+for i in range(300):
+    try:
+        ud.rewrite(lambda d: {"model"})
+    except ud.Invalid:
+        pass
+    with open(ud.SETTINGS, "rb") as f:
+        b = f.read()
+    # a read here can itself catch the writer mid-write; only a complete file is judged
+    if b.endswith(b"}\n") and b not in ok:
+        bad += 1
+stop = True; t.join()
+with open(ud.SETTINGS, "rb") as f:
+    final = f.read()
+print(bad, final in ok)' "$H/.megavibe/scripts/user-default.py")
+eq "concurrent truncate-and-rewrite: only writer content or writer content minus the key" "$out" "0 True"
+find "$H/.claude" -name 'settings.json.megavibe-backup-*' -size 0 | grep -q . && bad "an empty backup was written" || ok
+
 # Off switch.
 printf '%s\n' '{"model":"haiku"}' > "$F"
 eq "MEGAVIBE_DEFAULT_WATCH=0: quiet" "$(run env MEGAVIBE_DEFAULT_WATCH=0 python3 "$H/.megavibe/scripts/user-default.py" check)" ""
