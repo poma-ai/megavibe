@@ -28,9 +28,12 @@ import tempfile
 import time
 
 HOME = os.path.expanduser("~")
-# No ~ expansion: the launcher's shell and Claude Code take these values literally too.
-SETTINGS = os.path.abspath(os.environ.get("MEGAVIBE_USER_SETTINGS") or os.path.join(
-    os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude"), "settings.json"))
+# Taken literally, as the launcher's shell and Claude Code take them: no ~ expansion, and no `..` collapsed
+# (which would differ from the kernel's walk through a symlink); a relative path is made absolute from here.
+SETTINGS = os.environ.get("MEGAVIBE_USER_SETTINGS") or os.path.join(
+    os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude"), "settings.json")
+if not os.path.isabs(SETTINGS):
+    SETTINGS = os.path.join(os.getcwd(), SETTINGS)
 MV_HOME = os.environ.get("MEGAVIBE_HOME") or os.path.join(HOME, ".megavibe")
 STATE_DIR = os.path.join(MV_HOME, "state")
 STATE = os.path.join(STATE_DIR, "user-default.json")
@@ -251,11 +254,11 @@ def cmd_check():
                 what = ", ".join(f"{safe(label)} {fmt(v)}" for _, label, v in removed)
                 print(f"  megavibe: removed the changed Claude default ({what}) from {safe(tilde(SETTINGS))} "
                       f"(MEGAVIBE_DEFAULT_AUTOCLEAR=1); backup {safe(tilde(backup), 400)}", flush=True)
-                save_state(acknowledge(seen, snapshot(written)))
+            save_state(acknowledge(seen, snapshot(written)))  # also after a retry found nothing left to remove
             return
         if ch:  # printed before the state is saved: a failed save repeats the line, never loses it
             what = "; ".join(f"{safe(label)} {fmt(new)} (was {fmt(old)})" for _, label, old, new in ch)
-            print(f"  megavibe: your Claude default changed in {safe(tilde(SETTINGS))}: {what}. New sessions start on it unless the environment or a project setting pins them; "
+            print(f"  megavibe: your Claude default changed in {safe(tilde(SETTINGS))}: {what}. New sessions start from this saved default unless something pins them or megavibe's usage router moves them; "
                   f"{HINT}. Remove it: megavibe default clear", flush=True)
         save_state(now)
 
@@ -283,7 +286,7 @@ def cmd_show():
         print(f"megavibe default: {e}", file=sys.stderr)
         return 2
     s = snapshot(data)
-    where = SETTINGS + (f" -> {os.path.realpath(SETTINGS)}" if os.path.islink(SETTINGS) else "")
+    where = safe(SETTINGS, 400) + (f" -> {safe(os.path.realpath(SETTINGS), 400)}" if os.path.islink(SETTINGS) else "")
     print(f"User settings: {where}{'' if os.path.exists(SETTINGS) else ' (missing)'}")
     print(f"  model:       {fmt(s['model'])}")
     print(f"  effortLevel: {fmt(s['effortLevel'])}")
@@ -366,7 +369,7 @@ def cmd_clear(args):
         return 2
     removed, backup, _ = result["r"]
     if not removed:
-        print(f"Nothing to clear in {SETTINGS}.")
+        print(f"Nothing to clear in {safe(SETTINGS, 400)}.")
         return 0
     print(f"Removed from {safe(SETTINGS, 400)}: " + ", ".join(f"{safe(label)} {fmt(v)}" for _, label, v in removed))
     print(f"Backup: {safe(backup, 400)}")

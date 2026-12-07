@@ -182,6 +182,26 @@ printf '%s\n' '{"model":"opus"}' > "$T/p1/prof/settings.json"; printf '%s\n' '{"
 rel() { (cd "$T/$1" && env -u MEGAVIBE_USER_SETTINGS -u MEGAVIBE_DEFAULT_AUTOCLEAR HOME="$H" MEGAVIBE_HOME="$H/.megavibe" CLAUDE_CONFIG_DIR=prof python3 "$H/.megavibe/scripts/user-default.py" check 2>&1); }
 rel p1 >/dev/null; rel p2 >/dev/null
 eq "relative profiles: no false warning" "$(rel p1)$(rel p2)" ""
+# A `..` after a symlink is walked as the kernel walks it, not collapsed.
+mkdir -p "$T/real/child" "$T/real/profile" "$T/profile"; ln -s "$T/real/child" "$T/link"
+printf '%s\n' '{"model":"opus"}' > "$T/real/profile/settings.json"; printf '%s\n' '{"model":"sonnet"}' > "$T/profile/settings.json"
+run env CLAUDE_CONFIG_DIR="$T/link/../profile" bash "$H/.megavibe/megavibe" default clear model >/dev/null
+eq "link/..: the file the kernel reaches is cleared" "$(jq -c . "$T/real/profile/settings.json")" '{}'
+eq "link/..: the collapsed path is untouched" "$(jq -c . "$T/profile/settings.json")" '{"model":"sonnet"}'
+# A retry that finds the changed key already removed records the removal: setting the old value again warns.
+printf '%s\n' '{"model":"opus"}' > "$F"; chk >/dev/null
+printf '%s\n' '{"model":"sonnet"}' > "$F"
+run env MEGAVIBE_DEFAULT_AUTOCLEAR=1 python3 -I -c '
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("ud", sys.argv[1]); ud = importlib.util.module_from_spec(spec); spec.loader.exec_module(ud)
+real = ud.rewrite
+def racing(select):
+    open(ud.SETTINGS, "w").write("{}\n")
+    return real(select)
+ud.rewrite = racing
+ud.cmd_check()' "$H/.megavibe/scripts/user-default.py" >/dev/null
+printf '%s\n' '{"model":"opus"}' > "$F"
+case "$(chk)" in *"model opus (was unset)"*) ok ;; *) bad "removal seen by an auto-clear retry is recorded" ;; esac
 
 # The launcher runs the check before routing, on the fresh and the resumed path, and the router
 # reads the same settings file.
