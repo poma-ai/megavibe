@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""Watch the user-level model and effort default in Claude Code's user settings.
+
+Typing /model or /effort in a running Claude Code session saves the choice in the
+user settings file (top-level `model`, `effortLevel`, or `modelSettings.<model>.effortLevel`)
+unless "this session only" is picked, so every later session starts on it. megavibe never
+writes these keys, so a difference from the last launch is the user's.
+
+  check   (the launcher, before each fresh launch) compare with the last seen values; print one
+          line when a key was set or changed, once per change; with MEGAVIBE_DEFAULT_AUTOCLEAR=1
+          remove the changed keys instead and say so. Quiet when nothing changed, on the first
+          run (it records a baseline), on a removed key, and on any error.
+  show    the current values and the settings that win over them.
+  clear [model|effort]   remove them (both by default): a backup copy beside the file, an
+          atomic write, refusal when the file is not valid JSON. Other keys stay untouched.
+
+Settings file: MEGAVIBE_USER_SETTINGS, else ~/.claude/settings.json (as scripts/usage-route.sh).
+State: $MEGAVIBE_HOME/state/user-default.json. MEGAVIBE_DEFAULT_WATCH=0 turns `check` off.
+"""
+import datetime
+import errno
+import fcntl
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+HOME = os.path.expanduser("~")
+SETTINGS = os.environ.get("MEGAVIBE_USER_SETTINGS") or os.path.join(HOME, ".claude", "settings.json")
+MV_HOME = os.environ.get("MEGAVIBE_HOME") or os.path.join(HOME, ".megavibe")
+STATE_DIR = os.path.join(MV_HOME, "state")
+STATE = os.path.join(STATE_DIR, "user-default.json")
+LOCK = os.path.join(STATE_DIR, "user-default.lock")
+HINT = ('/model and /effort save account-wide unless you pick "this session only" in the picker')
+
+
+def tilde(p):
+    return "~" + p[len(HOME):] if HOME not in ("", "/") and (p == HOME or p.startswith(HOME + "/")) else p
+
+
+class Invalid(Exception):
+    pass
+
+
+def read_settings():
+    """(raw bytes or None, parsed dict). None/{} when the file is missing; Invalid when it is not a JSON object."""
+    try:
+        with open(SETTINGS, "rb") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        return None, {}
+    try:
+        data = json.loads(raw.decode("utf-8")) if raw.strip() else {}
+    except (ValueError, UnicodeDecodeError) as e:
+        raise Invalid(f"{SETTINGS} is not valid JSON ({e})")
+    if not isinstance(data, dict):
+        raise Invalid(f"{SETTINGS} is not a JSON object")
+    return raw, data
+
+
+def snapshot(d):
+    ms = d.get("modelSettings")
+    per = {}
+    if isinstance(ms, dict):
+        per = {k: v["effortLevel"] for k, v in ms.items() if isinstance(v, dict) and "effortLevel" in v}
+    return {"model": d.get("model"), "effortLevel": d.get("effortLevel"), "modelEffort": per}
+
+
+def fmt(v):
+    return "unset" if v is None else (v if isinstance(v, str) else json.dumps(v))
+
+
+def changes(old, new):
+    """[(kind, label, old, new)] for every key that is set now and differs from before. A removal is not listed."""
+    out = []
+    for k, label in (("model", "model"), ("effortLevel", "effort")):
+        if new.get(k) is not None and new.get(k) != old.get(k):
+            out.append((k, label, old.get(k), new[k]))
+    om, nm = old.get("modelEffort") or {}, new.get("modelEffort") or {}
+    for m in sorted(nm):
+        if nm[m] is not None and nm[m] != om.get(m):
+            out.append(("modelEffort:" + m, f"effort for {m}", om.get(m), nm[m]))
+    return out
+
+
+def locked(fn):
+    """Run fn under the state lock; give up quietly after 3 s (a launch must never hang on it)."""
+    os.makedirs(STATE_DIR, exist_ok=True)
+    fd = os.open(LOCK, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        deadline = time.monotonic() + 3
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as e:
+                if e.errno not in (errno.EAGAIN, errno.EACCES) or time.monotonic() > deadline:
+                    return None
+                time.sleep(0.05)
+        return fn()
+    finally:
+        os.close(fd)
+
+
+def load_state():
+    try:
+        with open(STATE) as f:
+            s = json.load(f)
+        return s if isinstance(s, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def atomic_write(path, text, mode):
+    d = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def save_state(snap):
+    s = load_state()
+    s.setdefault("files", {})[SETTINGS] = snap
+    atomic_write(STATE, json.dumps(s, indent=2, sort_keys=True) + "\n", 0o600)
+
+
+def strip(d, kinds):
+    """Remove the given keys from d in place; kinds: 'model', 'effortLevel', 'modelEffort' or 'modelEffort:<m>'.
+    Inside modelSettings only effortLevel goes; an entry left empty goes, and so does an empty modelSettings."""
+    removed = []
+    for k in ("model", "effortLevel"):
+        if k in kinds and k in d:
+            removed.append((k, d.pop(k)))
+    ms = d.get("modelSettings")
+    if isinstance(ms, dict):
+        before = len(removed)
+        for m in list(ms):
+            v = ms[m]
+            if isinstance(v, dict) and "effortLevel" in v and ("modelEffort" in kinds or "modelEffort:" + m in kinds):
+                removed.append((f"effort for {m}", v.pop("effortLevel")))
+                if not v:
+                    del ms[m]
+        if not ms and len(removed) > before:
+            del d["modelSettings"]
+    return removed
+
+
+def rewrite(kinds):
+    """Remove kinds from the settings file. Returns (removed, backup path) or raises Invalid.
+    Writes through a symlink to its target. Re-reads before replacing and retries when the file
+    changed in between (Claude Code may write it at the same moment)."""
+    real = os.path.realpath(SETTINGS)
+    for _ in range(5):
+        raw, data = read_settings()
+        if raw is None:
+            return [], None
+        removed = strip(data, kinds)
+        if not removed:
+            return [], None
+        text = json.dumps(data, indent=2, ensure_ascii=False) + ("\n" if raw.endswith(b"\n") else "")
+        st = os.stat(real)
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        backup = f"{real}.megavibe-backup-{stamp}"
+        n = 0
+        while os.path.lexists(backup):
+            n += 1
+            backup = f"{real}.megavibe-backup-{stamp}-{n}"
+        bfd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, st.st_mode & 0o777)
+        with os.fdopen(bfd, "wb") as f:
+            f.write(raw)
+        with open(real, "rb") as f:
+            if f.read() != raw:
+                os.unlink(backup)
+                continue
+        atomic_write(real, text, st.st_mode & 0o7777)
+        return removed, backup
+    raise Invalid(f"{SETTINGS} kept changing while being rewritten; nothing changed")
+
+
+def cmd_check():
+    if os.environ.get("MEGAVIBE_DEFAULT_WATCH", "1") == "0":
+        return 0
+    auto = os.environ.get("MEGAVIBE_DEFAULT_AUTOCLEAR", "0") == "1"
+
+    def run():
+        try:
+            _, data = read_settings()
+        except Invalid:
+            return  # Claude Code reports a broken settings file itself; nothing to compare
+        now = snapshot(data)
+        seen = (load_state().get("files") or {}).get(SETTINGS)
+        if seen is None:
+            save_state(now)  # first run: the baseline, not a change
+            return
+        ch = changes(seen, now)
+        if ch and auto:
+            try:
+                removed, backup = rewrite({c[0] for c in ch})
+            except (Invalid, OSError) as e:
+                print(f"  megavibe: could not remove the changed default ({e}); remove it with: megavibe default clear")
+                save_state(now)
+                return
+            _, after = read_settings()
+            save_state(snapshot(after))
+            if removed:
+                what = ", ".join(f"{k} {fmt(v)}" for k, v in removed)
+                print(f"  megavibe: removed the changed Claude default ({what}) from {tilde(SETTINGS)} "
+                      f"(MEGAVIBE_DEFAULT_AUTOCLEAR=1); backup {tilde(backup)}")
+            return
+        save_state(now)
+        if ch:
+            what = "; ".join(f"{label} {fmt(new)} (was {fmt(old)})" for _, label, old, new in ch)
+            print(f"  megavibe: your Claude default changed in {tilde(SETTINGS)}: {what}. Every new session starts on it; "
+                  f"{HINT}. Remove it: megavibe default clear")
+
+    try:
+        locked(run)
+    except Exception:
+        pass  # never block a launch over this
+    return 0
+
+
+def project_root():
+    try:
+        r = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=5)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return os.getcwd()
+
+
+def cmd_show():
+    try:
+        _, data = read_settings()
+    except Invalid as e:
+        print(f"megavibe default: {e}", file=sys.stderr)
+        return 2
+    s = snapshot(data)
+    where = SETTINGS + (f" -> {os.path.realpath(SETTINGS)}" if os.path.islink(SETTINGS) else "")
+    print(f"User settings: {where}{'' if os.path.exists(SETTINGS) else ' (missing)'}")
+    print(f"  model:       {fmt(s['model'])}")
+    print(f"  effortLevel: {fmt(s['effortLevel'])}")
+    for m in sorted(s["modelEffort"]):
+        print(f"  effort for {m}: {fmt(s['modelEffort'][m])}  (modelSettings)")
+    print("These are where a new session starts. megavibe's usage router may move them on a launch in the")
+    print("over/under band; an environment variable or a project setting below is a pin it leaves alone.")
+    pins = []
+    for v in ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_MODEL", "CLAUDE_CODE_EFFORT_LEVEL"):
+        if os.environ.get(v):
+            pins.append(f"{v}={os.environ[v]} (environment)")
+    env = data.get("env") if isinstance(data.get("env"), dict) else {}
+    for v in ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_MODEL", "CLAUDE_CODE_EFFORT_LEVEL"):
+        if env.get(v):
+            pins.append(f"{v}={env[v]} (env block of the user settings)")
+    root, seen = project_root(), set()
+    for d in (root, os.getcwd()):
+        for name in ("settings.json", "settings.local.json"):
+            p = os.path.join(d, ".claude", name)
+            rp = os.path.realpath(p)
+            if rp in seen or not os.path.isfile(p) or os.path.exists(SETTINGS) and os.path.samefile(p, SETTINGS):
+                continue
+            seen.add(rp)
+            try:
+                with open(p) as f:
+                    pd = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(pd, dict):
+                continue
+            pe = pd.get("env") if isinstance(pd.get("env"), dict) else {}
+            for k, val in (("model", pd.get("model")), ("effortLevel", pd.get("effortLevel")),
+                           ("ANTHROPIC_MODEL", pe.get("ANTHROPIC_MODEL")),
+                           ("CLAUDE_CODE_EFFORT_LEVEL", pe.get("CLAUDE_CODE_EFFORT_LEVEL"))):
+                if val:
+                    pins.append(f"{k}={fmt(val)} ({p})")
+    print("Set elsewhere (wins over the user file): " + ("none" if not pins else ""))
+    for p in pins:
+        print(f"  {p}")
+    print(f"{HINT}.")
+    print("Remove: megavibe default clear [model|effort]")
+    return 0
+
+
+def cmd_clear(args):
+    what = args[0] if args else "all"
+    kinds = {"all": {"model", "effortLevel", "modelEffort"}, "model": {"model"},
+             "effort": {"effortLevel", "modelEffort"}}.get(what)
+    if kinds is None or len(args) > 1:
+        print("usage: megavibe default clear [model|effort]", file=sys.stderr)
+        return 2
+    result = {}
+
+    def run():
+        try:
+            result["r"] = rewrite(kinds)
+            _, after = read_settings()
+            save_state(snapshot(after))
+        except Invalid as e:
+            result["err"] = str(e)
+
+    try:
+        if locked(run) is None and not result:
+            print("megavibe default: another megavibe is updating this right now; try again", file=sys.stderr)
+            return 1
+    except OSError as e:
+        print(f"megavibe default: {e}; nothing changed", file=sys.stderr)
+        return 1
+    if "err" in result:
+        print(f"megavibe default: {result['err']}; nothing changed", file=sys.stderr)
+        return 2
+    removed, backup = result["r"]
+    if not removed:
+        print(f"Nothing to clear in {SETTINGS}.")
+        return 0
+    print(f"Removed from {SETTINGS}: " + ", ".join(f"{k} {fmt(v)}" for k, v in removed))
+    print(f"Backup: {backup}")
+    return 0
+
+
+def main(argv):
+    cmd = argv[0] if argv else "show"
+    if cmd == "check":
+        return cmd_check()
+    if cmd in ("show", "list"):
+        return cmd_show()
+    if cmd == "clear":
+        return cmd_clear(argv[1:])
+    print("usage: megavibe default [show | clear [model|effort]]", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

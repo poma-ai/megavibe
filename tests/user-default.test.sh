@@ -1,0 +1,113 @@
+#!/bin/bash
+# /bin/bash tests/user-default.test.sh
+# scripts/user-default.py: the watch on the user-level model/effort default and `megavibe default`.
+set -u
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+T=$(mktemp -d "${TMPDIR:-/tmp}/user-default.XXXXXX") || exit 2
+trap 'rm -rf "$T"' EXIT
+PASS=0; FAIL=0
+ok() { PASS=$((PASS + 1)); }
+bad() { FAIL=$((FAIL + 1)); printf 'FAIL: %s\n' "$1"; }
+eq() { if [ "$2" = "$3" ]; then ok; else bad "$1: got [$2] want [$3]"; fi; }
+H="$T/h"; mkdir -p "$H/.megavibe/scripts" "$H/.claude"
+cp "$REPO/scripts/user-default.py" "$H/.megavibe/scripts/"
+cp "$REPO/megavibe" "$H/.megavibe/megavibe"
+F="$H/.claude/settings.json"
+run() { (cd "$T" && env -u ANTHROPIC_MODEL -u ANTHROPIC_DEFAULT_MODEL -u CLAUDE_CODE_EFFORT_LEVEL -u MEGAVIBE_USER_SETTINGS \
+  -u MEGAVIBE_DEFAULT_AUTOCLEAR -u MEGAVIBE_DEFAULT_WATCH HOME="$H" MEGAVIBE_HOME="$H/.megavibe" "$@" 2>&1); }
+chk() { run python3 "$H/.megavibe/scripts/user-default.py" check; }
+mv_() { run bash "$H/.megavibe/megavibe" default "$@"; }
+val() { jq -c "$1" "$F"; }
+nbak() { find "$H/.claude" -name 'settings.json.megavibe-backup-*' | wc -l | tr -d ' '; }
+
+# No settings file and no key: quiet, every time.
+eq "no file: quiet" "$(chk)" ""
+eq "no file, again: quiet" "$(chk)" ""
+printf '%s\n' '{"permissions":{"allow":["Read"]}}' > "$F"
+eq "file without the keys: quiet" "$(chk)" ""
+
+# A key set since the last launch: one line, once.
+printf '%s\n' '{"permissions":{"allow":["Read"]},"model":"opus"}' > "$F"
+out=$(chk)
+case "$out" in *"model opus (was unset)"*"this session only"*"megavibe default clear"*) ok ;; *) bad "changed model warns: [$out]" ;; esac
+eq "warning is one line" "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "1"
+eq "warned once, not twice" "$(chk)" ""
+eq "the warning changed nothing" "$(val .model)" '"opus"'
+eq "unchanged key: quiet" "$(chk)" ""
+
+# A changed value and a per-model effort (what /effort writes today).
+printf '%s\n' '{"model":"fable","modelSettings":{"claude-opus-5-5":{"effortLevel":"high","autoCompactWindow":400000}}}' > "$F"
+out=$(chk)
+case "$out" in *"model fable (was opus)"*"effort for claude-opus-5-5 high (was unset)"*) ok ;; *) bad "change and per-model effort: [$out]" ;; esac
+# A removed key is not a warning.
+printf '%s\n' '{"modelSettings":{"claude-opus-5-5":{"effortLevel":"high","autoCompactWindow":400000}}}' > "$F"
+eq "removed key: quiet" "$(chk)" ""
+printf '%s\n' '{"model":"fable","modelSettings":{"claude-opus-5-5":{"effortLevel":"high","autoCompactWindow":400000}}}' > "$F"
+chk >/dev/null
+
+# megavibe default shows the values and where they come from.
+out=$(mv_)
+case "$out" in *"model:       fable"*"effort for claude-opus-5-5: high"*"none"*) ok ;; *) bad "show: [$out]" ;; esac
+out=$(run env ANTHROPIC_MODEL=sonnet bash "$H/.megavibe/megavibe" default)
+case "$out" in *"ANTHROPIC_MODEL=sonnet (environment)"*) ok ;; *) bad "show lists an env pin: [$out]" ;; esac
+
+# clear: backup beside the file, other keys kept, file mode kept, then the watch stays quiet.
+chmod 600 "$F"; before=$(cat "$F")
+out=$(mv_ clear model); eq "clear model exits 0" "$?" "0"
+eq "model removed" "$(val 'has("model")')" "false"
+eq "effort kept by clear model" "$(val '.modelSettings["claude-opus-5-5"].effortLevel')" '"high"'
+eq "one backup" "$(nbak)" "1"
+eq "backup holds the old file" "$(cat "$(find "$H/.claude" -name 'settings.json.megavibe-backup-*')")" "$before"
+eq "mode kept" "$(stat -f %Lp "$F" 2>/dev/null || stat -c %a "$F")" "600"
+mv_ clear effort >/dev/null
+eq "effort removed, other modelSettings keys kept" "$(val .modelSettings)" '{"claude-opus-5-5":{"autoCompactWindow":400000}}'
+eq "quiet after megavibe's own clear" "$(chk)" ""
+out=$(mv_ clear); eq "nothing to clear: exit 0" "$?" "0"
+case "$out" in *"Nothing to clear"*) ok ;; *) bad "nothing to clear: [$out]" ;; esac
+eq "no backup when nothing changed" "$(nbak)" "2"
+mv_ clear bogus >/dev/null; eq "unknown clear target is a usage error" "$?" "2"
+
+# Invalid JSON: clear refuses and changes nothing; the watch stays quiet and keeps its state.
+printf '%s' '{"model":"opus",' > "$F"
+mv_ clear >/dev/null; eq "invalid JSON refused" "$?" "2"
+eq "invalid file untouched" "$(cat "$F")" '{"model":"opus",'
+eq "invalid JSON: watch quiet" "$(chk)" ""
+printf '%s' '[1]' > "$F"
+mv_ clear >/dev/null; eq "non-object JSON refused" "$?" "2"
+
+# A symlinked settings file: written through to its target, the link stays a link.
+mkdir -p "$T/dot"; printf '%s\n' '{"model":"opus","theme":"dark"}' > "$T/dot/settings.json"
+rm -f "$F"; ln -s "$T/dot/settings.json" "$F"
+out=$(chk)
+case "$out" in *"model opus"*) ok ;; *) bad "symlink: change seen through the link: [$out]" ;; esac
+mv_ clear >/dev/null; eq "clear through a symlink exits 0" "$?" "0"
+[ -L "$F" ] && ok || bad "symlink replaced by a file"
+eq "target rewritten" "$(jq -c . "$T/dot/settings.json")" '{"theme":"dark"}'
+eq "backup beside the target" "$(find "$T/dot" -name 'settings.json.megavibe-backup-*' | wc -l | tr -d ' ')" "1"
+
+# Opt-in auto-clear: removes only what changed, says so in one line, keeps a backup.
+rm -f "$F"; printf '%s\n' '{"effortLevel":"low"}' > "$F"; chk >/dev/null
+printf '%s\n' '{"effortLevel":"low","model":"fable"}' > "$F"
+out=$(run env MEGAVIBE_DEFAULT_AUTOCLEAR=1 python3 "$H/.megavibe/scripts/user-default.py" check)
+case "$out" in *"removed the changed Claude default (model fable)"*"backup"*) ok ;; *) bad "auto-clear says so: [$out]" ;; esac
+eq "auto-clear removed the changed key only" "$(val .)" '{"effortLevel":"low"}'
+eq "auto-clear: next launch quiet" "$(run env MEGAVIBE_DEFAULT_AUTOCLEAR=1 python3 "$H/.megavibe/scripts/user-default.py" check)" ""
+printf '%s\n' '{"effortLevel":"low","model":"fable"}' > "$F"
+eq "default is off: warns, does not remove" "$(chk | grep -c 'model fable')$(val .model)" '1"fable"'
+
+# Off switch.
+printf '%s\n' '{"model":"haiku"}' > "$F"
+eq "MEGAVIBE_DEFAULT_WATCH=0: quiet" "$(run env MEGAVIBE_DEFAULT_WATCH=0 python3 "$H/.megavibe/scripts/user-default.py" check)" ""
+
+# Concurrent launches: one warning between them.
+printf '%s\n' '{"model":"opus"}' > "$F"
+for i in 1 2 3 4 5 6; do chk > "$T/c$i" & done; wait
+eq "six concurrent checks warn once" "$(cat "$T"/c[1-6] | grep -c 'model opus')" "1"
+
+# The launcher runs the check before routing, which reads the same file.
+a=$(grep -n 'user-default.py" check' "$REPO/megavibe" | head -1 | cut -d: -f1)
+b=$(grep -n '^compute_router_args "\$@"' "$REPO/megavibe" | cut -d: -f1)
+[ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] && ok || bad "launcher: check before compute_router_args ($a, $b)"
+
+printf 'user-default: %d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

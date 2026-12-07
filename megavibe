@@ -40,6 +40,7 @@ Subcommands:
   memory [list|set KEY VALUE|unset KEY]  Show or change shared-memory settings
   usage probe|forecast|sprint  Probe usage, forecast it or show sprint advice
   route                 Preview subscription-first model/effort routing
+  default [clear [model|effort]]  Show or remove the user-level model/effort default
   auth [HOURS]          Check how long the Claude login lasts
   tick ...              Run one unattended watch tick
   sessions ...          Show live Claude sessions and their parent tree
@@ -952,6 +953,7 @@ case "${1:-}" in
   reviewers) [ "${2:-}" != set ] || require_installed_launcher ;;
   memory) case "${2:-}" in set|unset) require_installed_launcher ;; esac ;;
   worktree) case "${2:-list}" in list|"") ;; *) require_installed_launcher ;; esac ;;
+  default) [ "${2:-}" != clear ] || require_installed_launcher ;;
   # Guard whole helper commands rather than duplicate their evolving argument parsers.
   node|tick|usage|route|assistant|personal|trash-greenlight) require_installed_launcher ;;
 esac
@@ -1242,6 +1244,15 @@ if [ "${1:-}" = "route" ]; then
     _bal=$(bash "$MEGAVIBE_HOME/scripts/usage-route.sh" balance --peek 2>/dev/null); case "${_bal%%|*}" in claude|codex) echo "  ${_bal#*|}" ;; esac
   fi
   exit 0
+fi
+
+# megavibe default [show | clear [model|effort]]: the user-level model/effort default in the Claude
+# user settings, which /model and /effort write unless "this session only" is picked (scripts/user-default.py).
+if [ "${1:-}" = "default" ]; then
+  shift
+  _s="$MEGAVIBE_HOME/scripts/user-default.py"
+  [ -f "$_s" ] || { echo "megavibe default: $_s not installed; run bash ~/.megavibe/setup.sh" >&2; exit 1; }
+  exec python3 "$_s" "$@"
 fi
 
 # megavibe tick [--name N] [org/repo ...]: one unattended watch tick (scripts/tick.sh);
@@ -3484,6 +3495,10 @@ fi
 # Restart loop: if a /megavibe-restart skill writes the restart marker,
 # we update megavibe, sync hooks, and resume the exact conversation.
 CLAUDE_EXTRA_ARGS=("$@")
+# A user-level model/effort default that changed since the last launch (a /model or /effort side
+# effect, or a deliberate choice): one line, once per change; MEGAVIBE_DEFAULT_AUTOCLEAR=1 removes it.
+# Before the router, which reads the same file. Never blocks the launch.
+[ -f "$MEGAVIBE_HOME/scripts/user-default.py" ] && { python3 "$MEGAVIBE_HOME/scripts/user-default.py" check 2>/dev/null || true; }
 compute_router_args "$@"
 [ -n "$ROUTER_NOTE" ] && [ "$ROUTER_NOTE" != "normal: no change" ] && echo -e "  ${DIM}router: ${ROUTER_NOTE}  (MEGAVIBE_ROUTER=0 to disable; --model/--effort to choose yourself)${RESET}"
 
