@@ -1197,7 +1197,8 @@ compute_router_args() {
     skip_effort=1
   fi
   # the project's own settings, found from its root and never the user's file (launched from
-  # $HOME, `.claude/settings.json` IS ~/.claude/settings.json, the file `under` upgrades from)
+  # $HOME, `.claude/settings.json` IS ~/.claude/settings.json; with CLAUDE_CONFIG_DIR or
+  # MEGAVIBE_USER_SETTINGS the user's file is "$us", the file `under` upgrades from)
   local root; root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
   for a in "$root/.claude/settings.json" "$root/.claude/settings.local.json" "$PWD/.claude/settings.json" "$PWD/.claude/settings.local.json"; do
     [ -f "$a" ] || continue
