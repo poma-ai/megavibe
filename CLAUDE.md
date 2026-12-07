@@ -114,7 +114,7 @@ Three gotchas:
    - `command -v jq &>/dev/null || exit 0` — graceful without jq
    - Never block Claude over infra issues (exit 0, not exit 2)
    - Exception: `block-dangerous-bash.sh`, `enforce-pr-format.sh`, `block-stray-working-context.sh`, `block-permission-hooks.sh` and `env-dump-guard.sh` exit 2 intentionally
-   - Exception: `block-dangerous-bash.sh`, `rm-to-trash.sh`, `block-permission-hooks.sh` and `env-dump-guard.sh` intentionally run in every project (safety is universal), and `cloud-token.sh` does too (a reauth wall is not project-specific; it is inert until its config exists), and so does `phase-state.sh` (the observer's phase file is wanted in every session), so they skip the `.agent` guard
+   - Exception: `block-dangerous-bash.sh`, `rm-to-trash.sh`, `block-permission-hooks.sh` and `env-dump-guard.sh` intentionally run in every project (safety is universal), and `cloud-token.sh` does too (a reauth wall is not project-specific; it is inert until its config exists), and so does `phase-state.sh` (the observer's phase file is wanted in every session when `MEGAVIBE_PHASE=1`; otherwise it exits at once), so they skip the `.agent` guard
 
 4. **Template/live parity.** `template/.claude/` and the repo's own `.claude/` should stay in sync. After editing a template hook, run `bash init.sh .` to sync the live copy.
 
