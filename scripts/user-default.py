@@ -28,8 +28,9 @@ import tempfile
 import time
 
 HOME = os.path.expanduser("~")
-SETTINGS = os.path.abspath(os.path.expanduser(os.environ.get("MEGAVIBE_USER_SETTINGS") or os.path.join(
-    os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude"), "settings.json")))
+# No ~ expansion: the launcher's shell and Claude Code take these values literally too.
+SETTINGS = os.path.abspath(os.environ.get("MEGAVIBE_USER_SETTINGS") or os.path.join(
+    os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude"), "settings.json"))
 MV_HOME = os.environ.get("MEGAVIBE_HOME") or os.path.join(HOME, ".megavibe")
 STATE_DIR = os.path.join(MV_HOME, "state")
 STATE = os.path.join(STATE_DIR, "user-default.json")
@@ -252,11 +253,11 @@ def cmd_check():
                       f"(MEGAVIBE_DEFAULT_AUTOCLEAR=1); backup {safe(tilde(backup), 400)}", flush=True)
                 save_state(acknowledge(seen, snapshot(written)))
             return
-        save_state(now)
-        if ch:
+        if ch:  # printed before the state is saved: a failed save repeats the line, never loses it
             what = "; ".join(f"{safe(label)} {fmt(new)} (was {fmt(old)})" for _, label, old, new in ch)
             print(f"  megavibe: your Claude default changed in {safe(tilde(SETTINGS))}: {what}. New sessions start on it unless the environment or a project setting pins them; "
-                  f"{HINT}. Remove it: megavibe default clear")
+                  f"{HINT}. Remove it: megavibe default clear", flush=True)
+        save_state(now)
 
     try:
         locked(run)
