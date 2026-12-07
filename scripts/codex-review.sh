@@ -123,7 +123,7 @@ TIMEOUT=$((10#$TIMEOUT))   # "0600" is decimal 600 here, not octal
 # review the user did not want.
 #
 # Only under --as-reviewer. This script is also megavibe's general codex path —
-# /rehydrate and /prune-context and every large-context task come through here —
+# /rehydrate and every large-context task come through here —
 # and MEGAVIBE_REVIEWERS is a statement about reviewing, not about the backend.
 # Gating unconditionally would have stripped context recovery of its backend for
 # anyone who switched one reviewer off.
@@ -140,6 +140,11 @@ if [ -n "$AS_REVIEWER" ] && [ -f "$_RVDIR/reviewers.sh" ]; then
 fi
 
 command -v codex &>/dev/null || { echo "error: codex is not on PATH" >&2; exit 1; }
+# The worker's environment is an allow-list (worker-env.sh), never the caller's: a command the model
+# runs could print it, and the output goes to the provider. Without the helper nothing is sent.
+[ -f "$_RVDIR/worker-env.sh" ] || { echo "error: worker-env.sh is missing next to this script; refusing to start codex with the caller's environment (run setup.sh)" >&2; exit 1; }
+# shellcheck source=worker-env.sh
+. "$_RVDIR/worker-env.sh"
 [ -n "$PROMPT" ] || [ -n "$PROMPT_FILE" ] || { echo "error: --prompt or --prompt-file is required" >&2; exit 2; }
 [ -n "$PROMPT_FILE" ] && PROMPT=$(cat -- "$PROMPT_FILE")
 [ -n "$(printf '%s' "$PROMPT" | tr -d '[:space:]')" ] || { echo "error: the prompt is empty" >&2; exit 2; }
@@ -211,8 +216,9 @@ if [ "$SCRATCH_MODE" = 1 ]; then
 fi
 {
   if [ -n "$SCRATCH" ]; then
-    printf 'SANDBOX NOTE FROM THE HARNESS: the project under review is at %s (your own working directory is NOT the project). It is READ-ONLY for you: read it by absolute path and never try to modify it. Your writable scratch directory is %s (it is your working directory; TMPDIR is %s/tmp): copy what you need there and write and run harnesses there. Run git commands against the project as git -C <project> (your working directory is not a repository). There is no network, and /tmp is not writable.\n\n' "$PWD" "$SCRATCH" "$SCRATCH"
+    printf 'SANDBOX NOTE FROM THE HARNESS: the project under review is at %s (your own working directory is NOT the project). It is READ-ONLY for you: read it by absolute path and never try to modify it. Your writable scratch directory is %s (it is your working directory; TMPDIR is %s/tmp): copy what you need there and write and run harnesses there. Run git commands against the project as git -C <project> (your working directory is not a repository). There is no network, and /tmp is not writable.\n' "$PWD" "$SCRATCH" "$SCRATCH"
   fi
+  printf 'ENVIRONMENT NOTE FROM THE HARNESS: %s\n\n' "$MV_WORKER_ENV_NOTE"
   printf '%s\n' "$PROMPT"
   for f in ${FILES[@]+"${FILES[@]}"}; do
     [ -f "$f" ] && [ -r "$f" ] || { echo "error: not a readable file: $f" >&2; exit 1; }
@@ -233,7 +239,7 @@ fi
 # dirs that are not repos. -o writes ONLY the final message, so the answer never
 # has to be scraped out of the run's progress chrome.
 # approval_policy is pinned too: a user's on-request / auto-review setting must not approve an escalation.
-ARGS=(exec -c 'model_provider="openai"' --sandbox "$SANDBOX" -c 'approval_policy="never"' --skip-git-repo-check --color never -o "$ANS")
+ARGS=(exec -c 'model_provider="openai"' --sandbox "$SANDBOX" -c 'approval_policy="never"' --skip-git-repo-check --color never -o "$ANS" "${MV_CODEX_POLICY[@]}")
 # A user's exec-policy rules ($CODEX_HOME/rules/*.rules, which codex itself writes when
 # someone answers "always allow" in the TUI) run an allowed command OUTSIDE the sandbox,
 # which re-opens the project, $HOME, /tmp and the network in BOTH modes. Never load them.
@@ -244,6 +250,7 @@ if [ -n "$SCRATCH" ]; then
   ARGS+=(-C "$SCRATCH" -c sandbox_workspace_write.network_access=false -c sandbox_workspace_write.exclude_slash_tmp=true -c sandbox_workspace_write.exclude_tmpdir_env_var=true -c 'sandbox_workspace_write.writable_roots=[]')
   export TMPDIR="$SCRATCH/tmp"
 fi
+mv_worker_env codex || exit 1   # after TMPDIR is set: the scratch TMPDIR is the one passed
 [ -n "$MODEL" ] && ARGS+=(--model "$MODEL")
 [ -n "$EFFORT" ] && ARGS+=(-c "model_reasoning_effort=$EFFORT")
 ARGS+=(-)
@@ -260,7 +267,9 @@ ARGS+=(-)
 # codex's own children die with it.
 set +e
 run_codex() {
-perl -e '
+# The worker environment starts perl, not the other way round: env execs perl,
+# so the variable assignments never sit in the supervisor's argv (`ps` shows argv).
+"${MV_WORKER_ENV[@]}" perl -e '
   my $t = shift;
   my $pid = fork();
   die "fork: $!" unless defined $pid;

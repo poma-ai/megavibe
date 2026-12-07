@@ -77,6 +77,15 @@
             "command": ".claude/hooks/trash-watch.sh"
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".claude/hooks/env-dump-guard.sh"
+          }
+        ]
       }
     ],
     "PostToolUseFailure": [
@@ -86,6 +95,10 @@
           {
             "type": "command",
             "command": ".claude/hooks/log-tool-event.sh"
+          },
+          {
+            "type": "command",
+            "command": ".claude/hooks/env-dump-guard.sh"
           }
         ]
       }
@@ -228,6 +241,10 @@
           },
           {
             "type": "command",
+            "command": ".claude/hooks/env-dump-guard.sh"
+          },
+          {
+            "type": "command",
             "command": ".claude/hooks/block-public-push.sh"
           },
           {
@@ -325,6 +342,15 @@
             "command": ".claude/hooks/usage-advisory.sh"
           }
         ]
+      },
+      {
+        "matcher": "Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".claude/hooks/block-dangerous-bash.sh"
+          }
+        ]
       }
     ],
     "Stop": [
@@ -347,6 +373,11 @@
             "type": "command",
             "command": ".claude/hooks/trash-watch.sh",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": ".claude/hooks/session-busy.sh",
+            "timeout": 5
           }
         ]
       }
@@ -359,6 +390,11 @@
             "type": "command",
             "command": ".claude/hooks/status-sync.sh",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": ".claude/hooks/session-busy.sh",
+            "timeout": 5
           }
         ]
       }

@@ -388,7 +388,7 @@ check "pa-start with pa.session: resumes that id under the fixed name, once, no 
 check "pa-start resume: the prompt says it was resumed and points at the session check" 'grep -q "resumed" "$T/megavibe.args" && grep -q "megavibe node session check" "$T/megavibe.args" && ! grep -q "/rehydrate" "$T/megavibe.args"'
 check "pa-start resume: pa.session unchanged" '[ "$(cat "$N/pa.session")" = "$SID1" ]'
 echo "PA_MODEL=opus" >> "$N/node.conf"; bash "$N/pa-start.sh"
-check "pa-start resume: PA_MODEL still passed" 'grep -qx opus "$T/megavibe.args" && grep -qx -- --resume "$T/megavibe.args"'
+check "pa-start resume: PA_MODEL is not passed" '! grep -qx -- --model "$T/megavibe.args" && grep -qx -- --resume "$T/megavibe.args"'
 : > "$T/megavibe.calls"; echo 0 > "$T/megavibe.sleep"
 bash "$N/pa-start.sh"
 SID2=$(cat "$N/pa.session" 2>/dev/null)
@@ -465,13 +465,13 @@ check "pa-start: inherited PATH entries stay reachable ($o)" '[[ "$o" == "$T/cus
 # ── the wrapper: megavibe assistant and megavibe node use the same launcher ──
 # init.sh (run by the wrapper on every PA start) leaves the memory repo's allow-list .gitignore alone.
 fresh 10; mkdir -p "$M/megavibe-deliverables"; cp "$REPO/template/node/memory.gitignore" "$M/.gitignore"; git -C "$M" init -q
-printf 'HOME=%s\nMEGAVIBE_HOME=%s\nCLAUDE_CONFIG_DIR=%s\n' "$HOME" "$MEGAVIBE_HOME" "$CLAUDE_CONFIG_DIR"; bash "$REPO/init.sh" "$M" > "$T/init.log" 2>&1
+bash "$REPO/init.sh" "$M" > "$T/init.log" 2>&1
 check "init.sh: memory allow-list ignores deliverables and private files" 'git -C "$M" check-ignore -q megavibe-deliverables/new.md && git -C "$M" check-ignore -q CLAUDE.local.md'
-printf 'HOME=%s\nMEGAVIBE_HOME=%s\nCLAUDE_CONFIG_DIR=%s\n' "$HOME" "$MEGAVIBE_HOME" "$CLAUDE_CONFIG_DIR"; bash "$REPO/init.sh" "$M" > "$T/init2.log" 2>&1
+bash "$REPO/init.sh" "$M" > "$T/init2.log" 2>&1
 check "init.sh: deliverables ignore is idempotent" 'git -C "$M" check-ignore -q megavibe-deliverables/new.md && [ "$(grep -cx megavibe-deliverables "$M/.gitignore")" = 0 ]'
 # An ordinary project with an allow-list but no deliverables negation keeps every protection.
 P="$T/plainproj"; mkdir -p "$P/src"; git -C "$P" init -q; printf '/*\n!/src/\n' > "$P/.gitignore"
-printf 'HOME=%s\nMEGAVIBE_HOME=%s\nCLAUDE_CONFIG_DIR=%s\n' "$HOME" "$MEGAVIBE_HOME" "$CLAUDE_CONFIG_DIR"; bash "$REPO/init.sh" "$P" > "$T/init3.log" 2>&1
+bash "$REPO/init.sh" "$P" > "$T/init3.log" 2>&1
 check "init.sh: ordinary /* project still ignores CLAUDE.local.md in an allowed dir" 'touch "$P/src/CLAUDE.local.md" && git -C "$P" check-ignore -q src/CLAUDE.local.md'
 check "wrapper: update path syncs megavibe-node.sh like setup.sh" 'grep -q "REPO_DIR/scripts/megavibe-node.sh" "$REPO/megavibe" && grep -q "SCRIPT_DIR/scripts/megavibe-node.sh" "$REPO/setup.sh"'
 check "wrapper: assistant starts pa-start.sh, not claude directly" 'sed -n "/Assistant subcommand/,/exec tmux attach/p" "$REPO/megavibe" | grep -q "bash \"\$PA_START\"" && ! sed -n "/Assistant subcommand/,/exec tmux attach/p" "$REPO/megavibe" | grep -q "claude --dangerously"'

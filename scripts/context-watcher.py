@@ -434,8 +434,18 @@ def _call_codex(prompt: str, timeout: int) -> str:
     # this model; an unknown model fails the call and the chain falls to gemini.
     model = os.environ.get("MEGAVIBE_CODEX_MODEL", "gpt-5.6-terra")
     effort = os.environ.get("MEGAVIBE_CODEX_EFFORT", "low")
-    cmd = ["codex", "exec", "--sandbox", "read-only",
-           "--skip-git-repo-check", "--color", "never"]
+    # The transcript slice is untrusted text and codex can run commands, so codex gets the allow-list
+    # environment every megavibe worker gets (worker-env.sh), never the watcher's, and the same
+    # sandbox policy (no login shell, KEY/SECRET/TOKEN names and the codex key out of commands).
+    helper = Path(__file__).resolve().parent / "worker-env.sh"
+    if not helper.exists():
+        raise RuntimeError("worker-env.sh not found next to the watcher; refusing to start codex with this environment")
+    base = ["bash", str(helper), "codex", "--", "codex", "exec", "--sandbox", "read-only",
+            "--skip-git-repo-check", "--color", "never",
+            "-c", "allow_login_shell=false",
+            "-c", "shell_environment_policy.ignore_default_excludes=false",
+            "-c", 'shell_environment_policy.exclude=["CODEX_API_KEY","OPENAI_API_KEY"]']
+    cmd = list(base)
     if model:
         cmd += ["-m", model]
     if effort:
@@ -449,8 +459,7 @@ def _call_codex(prompt: str, timeout: int) -> str:
         # session — a default-on feature going permanently silent because of a
         # model name. Before this pin existed, _call_codex passed no -m and so
         # always worked.
-        cmd = ["codex", "exec", "--sandbox", "read-only",
-               "--skip-git-repo-check", "--color", "never"]
+        cmd = list(base)
         r = subprocess.run(cmd + ["-"],
                            input=prompt, capture_output=True, text=True, timeout=timeout)
     if r.returncode != 0:

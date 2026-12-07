@@ -5,9 +5,8 @@
 #   ~/.megavibe/scripts/trash-empty.sh          delete the items marked "droppable" in the ledger
 #   ~/.megavibe/scripts/trash-empty.sh --all    delete everything in ~/.Trash
 #
-# This is the one place megavibe really deletes. Megavibe sessions run with
-# permissions bypassed, and every consent check an agent can run itself was shown
-# forgeable (environment overrides, transcript appends, pseudo-terminals). What an agent
+# Megavibe sessions default to bypassed permissions. Consent checks inside a tool
+# call are forgeable (environment overrides, transcript appends, pseudo-terminals). What a tool
 # cannot do from a Bash command is answer Claude Code's own permission prompt: an ASK
 # rule is honoured under bypassPermissions, and the prompt is forwarded to the phone
 # under Remote Control. setup.sh installs the rules; this script is what they gate:

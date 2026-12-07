@@ -810,7 +810,7 @@ fi
 # (always overwrite) so updates propagate without a per-project init step.
 if [ -d "$SCRIPT_DIR/scripts" ]; then
   mkdir -p "$MEGAVIBE_HOME/scripts"
-  for _py in "$SCRIPT_DIR/scripts/"*.py "$SCRIPT_DIR/scripts/gemini-review.sh" "$SCRIPT_DIR/scripts/codex-review.sh" "$SCRIPT_DIR/scripts/reviewers.sh" "$SCRIPT_DIR/scripts/disk-watch.sh" "$SCRIPT_DIR/scripts/usage-route.sh" "$SCRIPT_DIR/scripts/second-opinion.sh" "$SCRIPT_DIR/scripts/deliverables-index.sh" "$SCRIPT_DIR/scripts/trash.sh" "$SCRIPT_DIR/scripts/trash-empty.sh" "$SCRIPT_DIR/scripts/tick.sh" "$SCRIPT_DIR/scripts/claude-auth-check.sh" "$SCRIPT_DIR/scripts/amass.sh" "$SCRIPT_DIR/scripts/claude-review.sh" "$SCRIPT_DIR/scripts/worktrees-audit.sh" "$SCRIPT_DIR/scripts/amass-gate.sh" "$SCRIPT_DIR/scripts/codex-progress.sh" "$SCRIPT_DIR/scripts/megavibe-node.sh" "$SCRIPT_DIR/scripts/usage-probe.sh" "$SCRIPT_DIR/scripts/quota-resets.sh" "$SCRIPT_DIR/scripts/scratch-root.sh" "$SCRIPT_DIR/scripts/scratch-own.sh" "$SCRIPT_DIR/scripts/review-copy.sh" "$SCRIPT_DIR/scripts/sessions.sh" "$SCRIPT_DIR/scripts/restart.sh" "$SCRIPT_DIR/scripts/restart-all.sh" "$SCRIPT_DIR/scripts/repo-id.sh" "$SCRIPT_DIR/scripts/memory-config.sh" "$SCRIPT_DIR/scripts/guard-run.sh"; do
+  for _py in "$SCRIPT_DIR/scripts/"*.py "$SCRIPT_DIR/scripts/gemini-review.sh" "$SCRIPT_DIR/scripts/codex-review.sh" "$SCRIPT_DIR/scripts/worker-env.sh" "$SCRIPT_DIR/scripts/reviewers.sh" "$SCRIPT_DIR/scripts/disk-watch.sh" "$SCRIPT_DIR/scripts/usage-route.sh" "$SCRIPT_DIR/scripts/second-opinion.sh" "$SCRIPT_DIR/scripts/deliverables-index.sh" "$SCRIPT_DIR/scripts/trash.sh" "$SCRIPT_DIR/scripts/trash-empty.sh" "$SCRIPT_DIR/scripts/tick.sh" "$SCRIPT_DIR/scripts/claude-auth-check.sh" "$SCRIPT_DIR/scripts/amass.sh" "$SCRIPT_DIR/scripts/claude-review.sh" "$SCRIPT_DIR/scripts/worktrees-audit.sh" "$SCRIPT_DIR/scripts/amass-gate.sh" "$SCRIPT_DIR/scripts/codex-progress.sh" "$SCRIPT_DIR/scripts/megavibe-node.sh" "$SCRIPT_DIR/scripts/usage-probe.sh" "$SCRIPT_DIR/scripts/quota-resets.sh" "$SCRIPT_DIR/scripts/scratch-root.sh" "$SCRIPT_DIR/scripts/scratch-own.sh" "$SCRIPT_DIR/scripts/review-copy.sh" "$SCRIPT_DIR/scripts/sessions.sh" "$SCRIPT_DIR/scripts/restart.sh" "$SCRIPT_DIR/scripts/restart-all.sh" "$SCRIPT_DIR/scripts/repo-id.sh" "$SCRIPT_DIR/scripts/memory-config.sh" "$SCRIPT_DIR/scripts/guard-run.sh"; do
     [ -f "$_py" ] || continue
     if ! atomic_install "$_py" "$MEGAVIBE_HOME/scripts/$(basename "$_py")" 755; then
       warn "could not install scripts/$(basename "$_py")"
@@ -1083,6 +1083,15 @@ ok "~/.claude/statusline.sh"
 # Add statusLine + attribution config to user-level settings.json
 USER_SETTINGS="$HOME/.claude/settings.json"
 MEGAVIBE_SETTINGS='{"statusLine":{"type":"command","command":"~/.claude/statusline.sh","padding":2},"attribution":{"commit":"Co-authored-by: megavibe <megavibe@poma-ai.com>","pr":""}}'
+# statusLine merges recursively as before. Attribution is set per key only where the user has no
+# value (an empty string counts as theirs), and is left alone when it is not an object.
+# MV_SETTINGS_MERGE_BEGIN
+MEGAVIBE_MERGE='(. * ($mv | del(.attribution)))
+  | if (.attribution == null) then .attribution = $mv.attribution
+    elif (.attribution | type) == "object" then
+      .attribution |= ($mv.attribution + with_entries(select(.value != null or (.key != "commit" and .key != "pr"))))
+    else . end'
+# MV_SETTINGS_MERGE_END
 
 if [ -f "$USER_SETTINGS" ]; then
   if command -v jq &>/dev/null; then
@@ -1090,11 +1099,11 @@ if [ -f "$USER_SETTINGS" ]; then
     # attribution, permissions) that recursive merge could surprise.
     cp "$USER_SETTINGS" "${USER_SETTINGS}.megavibe-backup"
     # Merge megavibe defaults (statusLine + attribution) into existing settings
-    # jq * does recursive merge — user overrides are preserved if set after setup
+    # statusLine: jq * recursive merge; attribution: only keys the user has not set
     # The temp file is private (settings.json may hold secrets in its env block), and the result is
     # copied OVER the file rather than moved: mv would replace a symlinked settings.json with a regular
     # file and give it the temp file's mode instead of keeping the user's.
-    (umask 077; jq --argjson mv "$MEGAVIBE_SETTINGS" '. * $mv' "$USER_SETTINGS" > "${USER_SETTINGS}.tmp")
+    (umask 077; jq --argjson mv "$MEGAVIBE_SETTINGS" "$MEGAVIBE_MERGE" "$USER_SETTINGS" > "${USER_SETTINGS}.tmp")
     cp "${USER_SETTINGS}.tmp" "$USER_SETTINGS"
     rm -f "${USER_SETTINGS}.tmp"
     ok "settings.json updated (statusLine + attribution; backup at ${USER_SETTINGS}.megavibe-backup)"
@@ -1594,7 +1603,7 @@ register_gemini_mcp() {
   # (and a bare $GEMINI_API_KEY here aborted setup under set -u).
   if command -v jq &>/dev/null && [ -n "${GEMINI_API_KEY:-}" ] && [ -f "$GEMINI_SETTINGS" ] && jq -e . "$GEMINI_SETTINGS" &>/dev/null; then
     if [ "$(jq -r '.model.name // empty' "$GEMINI_SETTINGS")" = "" ]; then
-      _model=$(bash "$SCRIPT_DIR/scripts/pick-gemini-model.sh" "$GEMINI_API_KEY" 2>/dev/null || echo "")
+      _model=$(GEMINI_API_KEY="$GEMINI_API_KEY" bash "$SCRIPT_DIR/scripts/pick-gemini-model.sh" 2>/dev/null || echo "")
       if [ -n "$_model" ]; then
         jq --arg m "$_model" '.model.name = $m' "$GEMINI_SETTINGS" > "${GEMINI_SETTINGS}.tmp"
         if atomic_install "${GEMINI_SETTINGS}.tmp" "$GEMINI_SETTINGS"; then

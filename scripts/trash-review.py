@@ -22,7 +22,8 @@ the human decides those groups. Nothing here empties the Trash.
   trash-review.py backup-dir        where arrival copies and review backups go
 
 An item on another volume is in that volume's Trash, <mount>/.Trashes/<uid> (recorded as trash_root); every check
-goes through root_ok() and ident_matches() below, and an unmounted volume is simply not in the Trash.
+goes through root_ok() and ident_matches() below. An item on an unmounted volume cannot be checked: it counts at its
+recorded size as unverified (see locate()).
 
 Everything lives in $MEGAVIBE_TRASH_LEDGER_DIR (default ~/.megavibe/trash):
 ledger.jsonl (one line per trashed item, append-only), reviewed.jsonl (one line
@@ -36,12 +37,12 @@ to another volume COPIES (a symlink as a symlink) and leaves the original in the
 
 Nothing in this file deletes. "droppable" leaves the item in the Trash and counts it in
 `status`, so the user can empty the Trash knowing what is in it. Megavibe sessions
-run with permissions bypassed, and three review rounds found every agent-run
-consent check forgeable (env overrides, transcript appends, pseudo-terminals), so
+default to bypassed permissions. Consent checks inside a tool call are forgeable
+(environment overrides, transcript appends, pseudo-terminals), so
 no consent check lives here. The permanent delete is scripts/trash-empty.sh, a shell
 script that runs only behind a Claude Code permission prompt (an ask rule, honoured
-under bypass and forwarded to the phone); it reads the droppable list from here, and
-the user can still empty the Trash in Finder instead. The delete is deliberately not a
+under bypass and forwarded to the phone); it reads the ledger and the decisions itself and
+makes its own checks, and the user can still empty the Trash in Finder instead. The delete is deliberately not a
 subcommand of this file: `python3 trash-review.py ...` is allowed and easy to type.
 """
 import ctypes, datetime, errno, fcntl, hashlib, json, os, re, shutil, signal, stat, subprocess, sys, tempfile, time, uuid
@@ -921,62 +922,363 @@ def cmd_classify():
     return 0
 
 
+# ---- where a recorded item is now: identity, found by a complete scan when it moved ----------
+#
+# A record counts as in the Trash unless a COMPLETE scan of its Trash root finds no entry with its
+# identity. The scan is recursive, descriptor-relative, never follows a symlink and never leaves the
+# root's device. Anything that cannot be decided (an unreadable directory, a scan over budget, an
+# unusable or unmounted root, a record without device and inode) counts at its recorded size as
+# UNVERIFIED, and an unverified record is never acted on (restore, backup and droppable refuse it;
+# Keep only marks it reviewed). Only confirmed absence closes a record.
+#
+# Where actions may follow an item found under another name: only on the boot volume (where device and
+# inode name one object; another volume's inode alone could adopt an unrelated entry), only for a
+# unique match that is a direct child of the Trash (every action path, the claim and the approved
+# emptier work on direct children only), and only when its type still matches the record. Anything
+# else found elsewhere is counted where it was found but stays unverified.
+
+SCAN_SECS = env_int("MEGAVIBE_TRASH_SCAN_SECS", 5)
+SCAN_ENTRIES = env_int("MEGAVIBE_TRASH_SCAN_ENTRIES", 200000)
+SCAN_CACHE_SECS = env_int("MEGAVIBE_TRASH_SCAN_CACHE_SECS", 600)
+LOCATED = os.path.join(DIR, "located.json")
+CLOSING = ("restore", "backup", "gone", "emptied", "unemptiable")
+CHEAP = False                         # the per-call hook: reuse a recent scan verdict instead of rescanning
+_SCANS = {}                           # root -> (monotonic time, Scan): one scan per root per run
+_LAST_DROPPED = None                  # records closed by the last reconcile_missing() (None: it did not run)
+
+
+class _Budget(Exception):
+    pass
+
+
+class Scan:
+    """complete: every directory was read within budget AND none changed while the scan ran (stable)."""
+    def __init__(self, complete, why, found):
+        self.complete, self.why, self.found = complete, why, found
+
+
+def open_rel(rfd, rel, dev):
+    """A descriptor for directory `rel` under the pinned root (rel "" is a dup of the root), every
+    component opened with O_NOFOLLOW and on `dev`. Raises OSError otherwise."""
+    parts = [] if rel == "" else rel.split("/")
+    if any(p in ("", ".", "..") or "\0" in p for p in parts):
+        raise OSError(errno.EINVAL, "not a plain relative path", rel)
+    fd = os.dup(rfd)
+    try:
+        for p in parts:
+            new = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = new
+            if os.fstat(fd).st_dev != dev:
+                raise OSError(errno.EXDEV, "another device", rel)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def scan_root(root):
+    """Walk the whole Trash root once: {inode: [(path relative to root, mode, links)]} for every entry on
+    the root's device. Complete only when every directory was read within the time and entry budget and,
+    re-checked after the walk, no directory changed (time stamps or entry count) since it was listed:
+    an item renamed from an unvisited directory into a listed one must never look absent."""
+    end, budget, found, seen = time.monotonic() + SCAN_SECS, [SCAN_ENTRIES], {}, []
+    try:
+        rfd = open_directory(root)
+    except OSError as e:
+        return Scan(False, "the Trash cannot be read (%s)" % (e.strerror or e), found)
+    stack = []
+    try:
+        dev = os.fstat(rfd).st_dev
+
+        def listing(fd, rel):
+            before = os.fstat(fd)
+            with os.scandir(fd) as it:
+                names = [e.name for e in it]
+            seen.append((rel, before.st_ino, before.st_mtime_ns, before.st_ctime_ns, len(names)))
+            subdirs = []
+            for name in names:
+                budget[0] -= 1
+                if budget[0] < 0 or time.monotonic() > end:
+                    raise _Budget()
+                # A vanished entry may have been renamed into a part already walked: not complete.
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if st.st_dev != dev:
+                    continue                  # a mount inside the Trash: nothing recorded can be there
+                path = rel + "/" + name if rel else name
+                found.setdefault(st.st_ino, []).append((path, st.st_mode, st.st_nlink))
+                if stat.S_ISDIR(st.st_mode):
+                    subdirs.append((name, path, st.st_ino))
+            return subdirs
+
+        stack.append((rfd, listing(rfd, "")))
+        while stack:
+            fd, subdirs = stack[-1]
+            if not subdirs:
+                stack.pop()
+                if fd != rfd:
+                    os.close(fd)
+                continue
+            name, path, ino = subdirs.pop()
+            cfd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            try:
+                cst = os.fstat(cfd)
+                if (cst.st_dev, cst.st_ino) != (dev, ino):
+                    raise OSError(errno.ESTALE, "changed during the scan", path)
+                more = listing(cfd, path)
+            except BaseException:
+                os.close(cfd)
+                raise
+            stack.append((cfd, more))
+        for rel, ino, mtime, ctime, count in seen:
+            if time.monotonic() > end:
+                raise _Budget()
+            fd = open_rel(rfd, rel, dev)
+            try:
+                now = os.fstat(fd)
+                same = (now.st_ino, now.st_mtime_ns, now.st_ctime_ns) == (ino, mtime, ctime) and len(os.listdir(fd)) == count
+            finally:
+                os.close(fd)
+            if not same:
+                return Scan(False, "the Trash changed while it was being scanned", found)
+        return Scan(True, None, found)
+    except _Budget:
+        return Scan(False, "the Trash scan stopped at its budget (%d s, %d entries)" % (SCAN_SECS, SCAN_ENTRIES), found)
+    except (OSError, RecursionError) as e:
+        return Scan(False, "part of the Trash cannot be read (%s)" % (getattr(e, "strerror", None) or e), found)
+    finally:
+        for fd, _ in stack:
+            if fd != rfd:
+                os.close(fd)
+        os.close(rfd)
+
+
+def scan(root, fresh=False):
+    hit = _SCANS.get(root)
+    if not fresh and hit and time.monotonic() - hit[0] < 10:
+        return hit[1]
+    s = scan_root(root)
+    _SCANS[root] = (time.monotonic(), s)
+    return s
+
+
+def entry_at(rfd, rel, dev):
+    """lstat of `rel` under the pinned root, opening each directory on the way with O_NOFOLLOW, or None."""
+    parts = rel.split("/") if isinstance(rel, str) else []
+    if not parts or any(p in ("", ".", "..") or "\0" in p for p in parts):
+        return None
+    fd, opened = rfd, []
+    try:
+        for p in parts[:-1]:
+            fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            opened.append(fd)
+            if os.fstat(fd).st_dev != dev:
+                return None
+        st = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
+        return st if st.st_dev == dev else None
+    except OSError:
+        return None
+    finally:
+        for o in opened:
+            os.close(o)
+
+
+def is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def has_identity(r):
+    tr = r.get("trash_root")
+    if tr is not None and not isinstance(tr, str):
+        return False                      # a malformed root names no Trash, and nothing can be found in it
+    return is_int(r.get("ino")) and (bool(tr) or is_int(r.get("dev")))
+
+
+def ident_key(r):
+    return ("v", r.get("trash_root"), r["ino"]) if r.get("trash_root") else ("b", r["dev"], r["ino"])
+
+
+def load_located():
+    try:
+        with open(LOCATED, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_located(d):
+    try:
+        os.makedirs(DIR, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".located-", dir=DIR)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False)
+        os.replace(tmp, LOCATED)
+    except OSError:
+        pass                              # a hint cache only: the next run scans again
+
+
+def locate(rows, confirm=False, save=True):
+    """Annotate each row (ledger order, every open record): location here | moved | unverified | gone |
+    in_trash (in the Trash, or may be), verified (actions may use trash_path), note, found_path,
+    duplicate_of (another open record counts the same object; this one is not counted twice). A verified
+    item found under another direct-child name gets that trash_path in memory and relocated=True.
+    A remembered place (hint) shows presence only; only a complete, stable scan with exactly one match
+    verifies a relocated path."""
+    doc = load_located()
+    old_hints = doc.get("hints") if isinstance(doc.get("hints"), dict) else {}
+    old_scans = doc.get("scans") if isinstance(doc.get("scans"), dict) else {}
+    hints, scans, fds, need, hinted = {}, dict(old_scans), {}, {}, {}
+
+    def mark(r, loc, note=None, counted=True, verified=False):
+        r.update(location=loc, in_trash=counted, verified=verified, note=note)
+
+    def found(r, root, rel, mode, unique, why_unverified=None, links=0):
+        path = os.path.join(root, rel)
+        mark(r, "moved", None)
+        r["found_path"] = path
+        hints[r["id"]] = rel              # the next hook call finds it here without a scan
+        if why_unverified:
+            r["note"] = why_unverified
+        elif not unique:
+            r["note"] = "its identity is under more than one name in the Trash"
+        elif r.get("trash_root"):
+            r["note"] = "found under another name on a volume where the inode alone identifies it"
+        elif "/" in rel:
+            r["note"] = "moved into a folder inside the Trash; move it back to the top of the Trash to act on it"
+        elif stat.S_ISDIR(mode) != (r.get("kind") == "dir"):
+            r["note"] = "the entry with its identity is no longer a " + (r.get("kind") or "known kind")
+        elif same_entry(dict(r, trash_path=path)):
+            r.update(trash_path=path, relocated=True, verified=True)
+        else:
+            r["note"] = "changed while it was being checked"
+
+    try:
+        for r in rows:
+            r.pop("relocated", None)
+            r.pop("found_path", None)
+            root = root_of(r)
+            if not has_identity(r):
+                mark(r, "unverified", "no device and inode were recorded, so it cannot be found or acted on from here")
+                continue
+            if root not in fds:
+                fds[root] = "its volume is not mounted (or its Trash is not usable)"
+                if root_ok(root):
+                    try:
+                        fd = open_directory(root)
+                        fds[root] = (fd, os.fstat(fd).st_dev)
+                    except OSError as e:
+                        fds[root] = "the Trash cannot be read (%s)" % (e.strerror or e)
+            if isinstance(fds[root], str):
+                mark(r, "unverified", fds[root])
+                continue
+            fd, rdev = fds[root]
+            if not r.get("trash_root") and r["dev"] != rdev:
+                mark(r, "unverified", "recorded on another device than this Trash")
+                continue
+            tp = r.get("trash_path")
+            if isinstance(tp, str) and os.path.dirname(tp) == root:
+                st = entry_at(fd, os.path.basename(tp), rdev)
+                if st is not None and ident_matches(r, st):
+                    mark(r, "here", verified=True)
+                    r["own_path"] = True
+                    continue
+            h = old_hints.get(r.get("id"))
+            st = entry_at(fd, h, rdev) if isinstance(h, str) else None
+            if st is not None and st.st_ino == r["ino"]:
+                if CHEAP:                 # the hook only counts: presence is enough
+                    found(r, root, h, st.st_mode, True, "found where it was last seen; not verified again")
+                    continue
+                hinted[r["id"]] = (h, st.st_mode)
+            need.setdefault(root, []).append(r)
+        now = time.time()
+        for root, rs in need.items():
+            ids = [r["id"] for r in rs]
+            cached = old_scans.get(root) if CHEAP else None
+            if (isinstance(cached, dict) and isinstance(cached.get("ts"), (int, float)) and 0 <= now - cached["ts"] < SCAN_CACHE_SECS
+                    and set(ids) <= set(cached.get("missing") or [])):
+                for r in rs:              # a recent verdict, reused by the per-call hook only; never closes anything
+                    if cached.get("complete"):
+                        mark(r, "gone", counted=False)
+                    else:
+                        mark(r, "unverified", cached.get("why") or "the last Trash scan was incomplete")
+                continue
+            for attempt in (0, 1):
+                s = scan(root, fresh=attempt == 1)
+                for r in rs:
+                    if attempt and r.get("location") != "gone":
+                        continue
+                    matches = s.found.get(r["ino"], [])
+                    if matches:
+                        found(r, root, matches[0][0], matches[0][1], len(matches) == 1,
+                              None if s.complete else s.why, matches[0][2])
+                    elif r["id"] in hinted:   # seen at its remembered place: present, never verified by that
+                        found(r, root, hinted[r["id"]][0], hinted[r["id"]][1], True,
+                              "found where it was last seen; " + (s.why or "the scan did not see it"))
+                    elif not s.complete:
+                        mark(r, "unverified", s.why)
+                    elif os.path.lexists(os.path.join(claim_dir(root), r["id"])):
+                        mark(r, "unverified", "held by an unfinished review action")
+                    else:
+                        mark(r, "gone", counted=False)
+                # Confirmed absence closes a record, so it takes a second complete scan.
+                if not (confirm and any(r.get("location") == "gone" for r in rs)):
+                    break
+            scans[root] = {"ts": now, "complete": s.complete, "why": s.why,
+                           "missing": [r["id"] for r in rs if r.get("location") in ("gone", "unverified")]}
+    finally:
+        for v in fds.values():
+            if not isinstance(v, str):
+                os.close(v[0])
+    # One object, one count: an item restored and trashed again has a newer record for the same identity
+    # (boot volume: device and inode). The newest record counts it; an older one stays open, listed and
+    # reviewable, but is not added to the totals again. Nothing is closed for this: an older record that
+    # has no decision keeps the emptier from deleting the object under the newer one until it is decided.
+    # Off the boot volume an inode alone never merges records.
+    winner = {}
+    for r in rows:
+        r.pop("duplicate_of", None)
+        if r.get("in_trash") and has_identity(r) and not r.get("trash_root"):
+            winner[ident_key(r)] = r
+    for r in rows:
+        w = winner.get(ident_key(r)) if r.get("in_trash") and has_identity(r) and not r.get("trash_root") else None
+        if w is not None and w is not r:
+            r["duplicate_of"] = w.get("id")
+            r["note"] = ((r.get("note") + "; ") if r.get("note") else "") + \
+                "the same item as the newer record %s, counted there" % w.get("id")
+    scans = {k: v for k, v in scans.items() if isinstance(v, dict) and isinstance(v.get("ts"), (int, float))
+             and 0 <= time.time() - v["ts"] < SCAN_CACHE_SECS}
+    if save and (hints != old_hints or scans != old_scans):
+        save_located({"hints": hints, "scans": scans})
+    return rows
+
+
+def open_records(confirm=False):
+    """Every record no decision has closed, in ledger order, located (see locate)."""
+    closed = {r.get("id") for r in read(REVIEWED) if r.get("ok") and r.get("action") in CLOSING}
+    return locate([r for r in ledger() if r.get("id") not in closed], confirm)
+
+
 def reconcile_missing():
-    """Only accessible roots prove absence; never close a claimed or quarantined object."""
+    """Close what is confirmed gone (two complete, stable scans of an accessible root found no entry with
+    its identity) and record a verified rename. Never closes an unverified record, and never closes a record
+    because a newer one records the same object. Returns the number closed as gone."""
+    global _LAST_DROPPED
     if not os.path.isfile(LEDGER):
-        return
-    with open(LOCK, 'a') as lock:
+        return 0
+    with open(LOCK, "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return                     # PostToolUse/status must not wait for a large backup
-        closed = {r['id'] for r in read(REVIEWED) if r.get('ok') and r.get('action') in ('gone', 'restore', 'backup', 'emptied', 'unemptiable')}
-        roots, rows, relocations = {}, [], []
-        for r in ledger():
-            tp, root = r.get('trash_path'), root_of(r)
-            if r.get('id') in closed or not isinstance(tp, str) or os.path.dirname(tp) != root:
-                continue
-            if root not in roots:
-                roots[root] = None
-                if not root_ok(root):
-                    continue
-                try:
-                    fd = open_directory(root)
-                    try:
-                        names, identities, blocked = {}, {}, False
-                        with os.scandir(fd) as entries:
-                            for e in entries:
-                                info = e.stat(follow_symlinks=False)
-                                names[e.name] = info
-                                identities.setdefault(info.st_ino, []).append(e.name)
-                                if e.name.startswith('.megavibe-empty-'):
-                                    blocked = True
-                        roots[root] = None if blocked else (names, identities)
-                    finally:
-                        os.close(fd)
-                except OSError:
-                    pass
-            snap = roots[root]
-            if snap is None:
-                continue
-            named = snap[0].get(os.path.basename(tp))
-            if named is not None and (r.get('ino') is None or ident_matches(r, named)):
-                continue
-            # The boot claim directory is outside the Trash; a volume claim is inside it.
-            if os.path.lexists(os.path.join(claim_dir(root), r['id'])):
-                continue
-            matches = snap[1].get(r.get('ino'), [])
-            if matches:
-                # Follow a rename only on the boot volume, where (device, inode) is not reused;
-                # another volume's inode alone could adopt an unrelated entry.
-                if len(matches) == 1 and not r.get('trash_root'):
-                    new = dict(r, trash_path=os.path.join(root, matches[0]))
-                    if same_entry(new):
-                        relocations.append(dict(id=r['id'], trash_path=new['trash_path']))
-                continue
-            rows.append(decision(r, 'emptied', 'no longer in the Trash (emptied or put back by hand)', closed_manually=True))
+            return None                # PostToolUse/status must not wait for a large backup
+        rows = open_records(confirm=True)
+        gone = [decision(r, "emptied", "no longer in the Trash (emptied or put back by hand)", closed_manually=True)
+                for r in rows if r.get("location") == "gone"]
+        relocations = [dict(id=r["id"], trash_path=r["trash_path"]) for r in rows if r.get("relocated")]
         append(LEDGER, relocations)
-        append(REVIEWED, rows)
+        append(REVIEWED, gone)
+        _LAST_DROPPED = len(gone)
+        return len(gone)
 
 
 # ---- review -----------------------------------------------------------------
@@ -1014,12 +1316,14 @@ def close_roots(cache):
 
 
 def present(rows):
-    """[(row, in_trash)] for many rows, one pinned descriptor per Trash root."""
-    cache = {}
-    try:
-        return [(r, same_entry(r, cache)) for r in rows]
-    finally:
-        close_roots(cache)
+    """[(row, counted)] for many rows: counted while its record is open and the item is (or may be) in
+    the Trash. One pinned descriptor per Trash root, and one scan per root at most."""
+    state = {r["id"]: r for r in open_records()}
+    known = {r.get("id") for r in ledger()}
+    extra = [dict(r) for r in rows if r.get("id") not in known]
+    if extra:                             # rows the ledger does not hold: located on their own, not saved as hints
+        state.update((r.get("id"), r) for r in locate(extra, save=False))
+    return [(r, bool(state.get(r.get("id"), {}).get("in_trash"))) for r in rows]
 
 
 def ledger():
@@ -1035,36 +1339,43 @@ def ledger():
 
 
 def reviewable():
-    """Ledger items still in the Trash that no review moved out: Keep and droppable items
-    can still be restored or backed up later (Finder's Put Back does not know them)."""
-    gone = {r.get("id") for r in read(REVIEWED) if r.get("ok") and r.get("action") in ("restore", "backup", "gone", "emptied", "unemptiable")}
-    out = [r for r in ledger() if r.get("id") not in gone]
-    for r, here in present(out):
-        r["in_trash"] = here
-    return out
+    """Open ledger items (no review moved them out): Keep and droppable items can still be restored or
+    backed up later (Finder's Put Back does not know them). in_trash, verified and note say where each is."""
+    return open_records()
 
 
 def pending():
     done = {r.get("id") for r in read(REVIEWED) if r.get("ok")}
-    out = [r for r in ledger() if r.get("id") not in done
-           and r.get("classification", "unsure") in ("unsure", "restore-candidate")]
-    for r, here in present(out):
-        r["in_trash"] = here
-    return out
+    return [r for r in open_records() if r.get("id") not in done
+            and r.get("classification", "unsure") in ("unsure", "restore-candidate")]
 
 
 def droppable():
+    """Items marked droppable that are verified at their place in the Trash (unverified ones are never offered)."""
     latest = {}
     for r in read(REVIEWED):              # the LATEST successful decision per item counts
         if r.get("ok"):
             latest[r.get("id")] = r.get("action")
-    ids = {i for i, a in latest.items() if a == "droppable"}
-    return [r for r, here in present([r for r in ledger() if r.get("id") in ids]) if here]
+    return [r for r in open_records() if latest.get(r.get("id")) == "droppable" and r.get("in_trash") and r.get("verified")]
+
+
+def unverified_droppable():
+    latest = {}
+    for r in read(REVIEWED):
+        if r.get("ok"):
+            latest[r.get("id")] = r.get("action")
+    return [r for r in open_records() if latest.get(r.get("id")) == "droppable" and r.get("in_trash") and not r.get("verified")]
+
+
+def kb_of(r):
+    """The recorded size in KB (an unverified item counts at it too); unknown (-1) or missing is 0."""
+    v = r.get("kb")
+    return v if is_int(v) and v > 0 else 0
 
 
 def totals(items):
-    live = [r for r in items if r["in_trash"]]
-    return len(live), sum(max(r.get("kb", 0), 0) for r in live) // 1024
+    live = [r for r in items if r["in_trash"] and not r.get("duplicate_of")]
+    return len(live), sum(kb_of(r) for r in live) // 1024
 
 
 def cmd_status():
@@ -1072,10 +1383,21 @@ def cmd_status():
         reconcile_missing()
     except OSError as e:                  # a read-only ledger: report, do not crash
         print(f"could not close entries emptied by hand: {e.strerror}", file=sys.stderr)
-    n, mb = totals(pending())
+    p = pending()
+    n, mb = totals(p)
     threshold = ("30 items or 2048 MB (legacy mode)" if LEGACY_DUE else
                  f"{MB_MAX} MB or {AGE_MB} MB with an item older than {AGE_DAYS} days")
     print(f"{n} unreviewed item(s) in the Trash, {mb} MB (review at {threshold})")
+    if _LAST_DROPPED:
+        print(f"{_LAST_DROPPED} record(s) closed now: a complete scan of their Trash found no entry with their identity")
+    unv = [r for r in p if r["in_trash"] and not r.get("verified")]
+    if unv:
+        why = sorted({r.get("note") or "unknown" for r in unv})
+        print(f"{len(unv)} of them unverified, counted at their recorded size, {human(sum(kb_of(r) for r in unv))} "
+              f"(never restored, backed up or marked droppable; Keep is allowed): " + "; ".join(why[:4]))
+    moved = [r for r in p if r["in_trash"] and r.get("found_path")]
+    if moved:
+        print(f"{len(moved)} of them found under another name or in a folder inside the Trash")
     vanished = {r.get("id") for r in read(REVIEWED) if r.get("ok") and r.get("closed_manually")}
     print(f"{len(vanished)} item(s) closed after manual emptying or putting back (total)")
     queued = [r for r, here in present([r for r in ledger() if r.get("classification_pending")]) if here]
@@ -1091,18 +1413,23 @@ def cmd_status():
     if stuck:
         print(f"{len(stuck)} item(s) stranded in {len({d for d, _ in stuck})} claim director(ies) by an interrupted review: the next apply puts them back")
     closed = {r.get("id") for r in read(REVIEWED) if r.get("ok")}
-    left = {r.get("id") for r in read(REVIEWED) if r.get("ok") and r.get("action") in ("restore", "backup", "emptied", "gone", "unemptiable")}
+    left = {r.get("id") for r in read(REVIEWED) if r.get("ok") and r.get("action") in CLOSING}
     lost = [r for r in ledger() if not r.get("trash_path") and r.get("id") not in closed]
     if lost:
         print(f"{len(lost)} older record(s) have no Trash location (an item on another volume, recorded before that was tracked): "
-              f"they cannot be reviewed from here; look in <volume>/.Trashes/<uid> or Finder")
+              f"they are counted unverified and cannot be acted on from here (Keep closes them); look in <volume>/.Trashes/<uid> or Finder")
     for root in sorted({root_of(r) for r in ledger() if r.get("trash_path") and r.get("id") not in left} - {TRASH}):
         if not root_ok(root):
             n = sum(1 for r in ledger() if root_of(r) == root and r.get("id") not in left)
-            print(f"{n} item(s) in {json.dumps(root, ensure_ascii=True)} not counted: that volume is not mounted (or its Trash is not usable)")
+            print(f"{n} item(s) in {json.dumps(root, ensure_ascii=True)} counted unverified at their recorded size: "
+                  f"that volume is not mounted (or its Trash is not usable)")
+    ud = unverified_droppable()
+    if ud:
+        print(f"{len(ud)} item(s) marked droppable are unverified (not at a verified place in the Trash): not offered "
+              f"for emptying; empty them in Finder, or move them back to the top of the Trash")
     d = droppable()
     if d:
-        kb = sum(max(r.get("kb", 0), 0) for r in d)
+        kb = sum(kb_of(r) for r in d)
         print(f"{len(d)} item(s), {human(kb)}, marked droppable: ~/.megavibe/scripts/trash-empty.sh frees them "
               f"(a permission prompt asks first, also on the phone), or empty the Trash in Finder")
 
@@ -1114,17 +1441,22 @@ def cmd_droppable(as_json):
         if as_json:
             print(json.dumps({k: r.get(k) for k in ("id", "trash_path", "trash_root", "dev", "ino", "kb", "path")}, ensure_ascii=False))
         else:
-            print(f'{r["id"]}  {max(r.get("kb", 0), 0):>9} KB  {r["path"]}')
+            print(f'{r["id"]}  {kb_of(r):>9} KB  {r["path"]}')
 
 
 def cmd_pending(as_json, everything=False):
     items = [r for r in (reviewable() if everything else pending()) if r["in_trash"]]
     if as_json:
         for r in items:
-            print(json.dumps({k: r.get(k) for k in ("id", "ts", "path", "kind", "kb", "cwd", "session", "classification", "reason", "backup_path")}, ensure_ascii=False))
+            print(json.dumps({k: r.get(k) for k in ("id", "ts", "path", "kind", "kb", "cwd", "session", "classification", "reason",
+                                                    "backup_path", "location", "verified", "found_path", "note")}, ensure_ascii=False))
         return
     for r in items:
-        print(f'{r["id"]}  {r["ts"]}  {r.get("kb", 0):>9} KB  {r["kind"]:<4}  {r["path"]}')
+        where = "" if r.get("verified") and not r.get("found_path") else (
+            "  [" + ("verified" if r.get("verified") else "unverified")
+            + (": found at " + r["found_path"] if r.get("found_path") else "")
+            + (": " + r["note"] if r.get("note") else "") + "]")
+        print(f'{r["id"]}  {r.get("ts", "?")}  {kb_of(r):>9} KB  {str(r.get("kind", "?")):<4}  {r["path"]}{where}')
 
 
 def recorded_time(row):
@@ -1253,12 +1585,19 @@ def recover_claims():
 
 def apply_one(r, action):
     orig = r["path"]
+    if action not in ("keep", "droppable", "restore", "backup"):
+        return False, f"unknown action {action!r}"
+    if not r.get("in_trash"):
+        return False, "refused: the recorded Trash entry is gone or was replaced"
+    if not r.get("verified"):
+        # Counted, but not at a verified place: nothing may act on a path that was not verified.
+        if action == "keep":
+            return True, "kept in the Trash (unverified: %s; nothing was touched)" % (r.get("note") or "not verified")
+        return False, "refused: unverified (%s); only Keep applies until it is at a verified place in the Trash" % (r.get("note") or "not verified")
     if action in ("keep", "droppable"):
         if not same_entry(r):
             return False, "refused: the recorded Trash entry is gone or was replaced"
         return True, "kept in the Trash" + (", marked droppable" if action == "droppable" else "")
-    if action not in ("restore", "backup"):
-        return False, f"unknown action {action!r}"
     if not same_entry(r):              # before anything is created: an unmounted volume's mount point stays untouched
         return False, "refused: the recorded Trash entry is gone or was replaced"
     # Everything that can fail before the move happens before the claim.
@@ -1314,10 +1653,12 @@ def cmd_group(path):
         seen.update(ids)
         paths = [by_id[i]["path"] for i in ids]
         code = "G" + uuid.uuid4().hex[:5]
-        kb = sum(max(by_id[i].get("kb", 0), 0) for i in ids)
+        kb = sum(kb_of(by_id[i]) for i in ids)
         prefix = os.path.commonpath(paths) if len(paths) > 1 else os.path.dirname(paths[0])
         sample = ", ".join(os.path.relpath(p, prefix) for p in paths[:4]) + (", ..." if len(paths) > 4 else "")
-        summary = f"[{code}] {len(ids)} item(s), {human(kb)}, under {prefix}: {sample}"
+        unv = sum(1 for i in ids if not by_id[i].get("verified"))
+        summary = f"[{code}] {len(ids)} item(s), {human(kb)}, under {prefix}: {sample}" + (
+            f" ({unv} unverified: only Keep applies to them)" if unv else "")
         rows.append({"code": code, "ids": ids, "label": str(g.get("label", ""))[:200], "summary": summary,
                      "ts": time.time(), "session": os.environ.get("CLAUDE_CODE_SESSION_ID", "")})
         print(f'{summary}  ({g.get("label", "")})')
@@ -1353,6 +1694,7 @@ def cmd_apply(path):
                     return 1
                 seen[i] = g["code"]
         by_id = {r["id"]: r for r in reviewable()}
+        append(LEDGER, [dict(id=i, trash_path=by_id[i]["trash_path"]) for i in seen if by_id.get(i, {}).get("relocated")])
         rows, rc = [], 0
         try:
             for d in decisions:
@@ -1382,12 +1724,16 @@ def main(a):
     if c == "classify":
         return cmd_classify()
     if c in ("pending", "nudge"):
-        # The hook (nudge) never scans the whole Trash: missing entries already drop out of
-        # the review counts through same_entry; closing them is left to pending, status
-        # and the worker.
+        # The hook (nudge) never closes anything: it scans a Trash root only when an item is not at
+        # its recorded or last found place, and reuses a recent scan verdict for those (CHEAP);
+        # closing what is confirmed gone is left to pending, status and the worker.
+        global CHEAP
+        CHEAP = c == "nudge"
         if c == "pending":
             try:
                 reconcile_missing()
+                if _LAST_DROPPED:
+                    print(f"{_LAST_DROPPED} record(s) closed: a complete scan of their Trash found no entry with their identity", file=sys.stderr)
             except OSError:
                 pass
         if any(here for _, here in present([r for r in ledger() if r.get("classification_pending")])):

@@ -146,7 +146,8 @@ module['main'](sys.argv[1:])
         assert launch(alias, CLAUDE_CODE_TMPDIR="/chosen/missing") == "/chosen/missing"
         assert launch(alias, CLAUDE_CODE_TMPDIR="") == ""
         assert launch(alias, MEGAVIBE_SCRATCH_FOLLOWS_PROJECT="0") == "unset"
-        assert launcher.count('launch_claude --dangerously-skip-permissions') == 2
+        assert launcher.count('launch_claude --dangerously-skip-permissions') == 1
+        assert launcher.count('launch_claude ${PERMISSION_ARGS[@]+"${PERMISSION_ARGS[@]}"}') == 1
         (scripts / "scratch-volume.py").write_text(f"print({str(temp / 'missing')!r})")
         missing = subprocess.run([*command, alias], env=env, text=True, capture_output=True, check=True)
         assert missing.stdout == "unset\n" and missing.stderr.count("\n") == 1

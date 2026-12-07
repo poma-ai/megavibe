@@ -2,7 +2,8 @@
 name: megavibe-restart
 disable-model-invocation: true
 user-invocable: true
-description: Save background work, update megavibe and resume this exact conversation
+description: Save background work, update megavibe and resume this exact conversation, optionally on another model or effort
+argument-hint: "[--model MODEL] [--effort LEVEL]"
 ---
 
 # Megavibe Restart
@@ -16,6 +17,25 @@ Update megavibe and resume this conversation with new hooks, rules, and skills.
 ```bash
 bash "${MEGAVIBE_HOME:-$HOME/.megavibe}/scripts/restart.sh" request
 ```
+
+If the user typed `--model MODEL` and/or `--effort LEVEL` after the command
+(arguments: $ARGUMENTS), pass them as a switch instead, leaving out what was
+not given:
+
+```bash
+MEGAVIBE_SWITCH_MODEL='MODEL' MEGAVIBE_SWITCH_EFFORT='LEVEL' bash "${MEGAVIBE_HOME:-$HOME/.megavibe}/scripts/restart.sh" request
+```
+
+Put each value in single quotes as shown; a value that is not a plain model
+name or effort level is refused by the helper.
+
+The conversation then resumes with that model and effort. When the model
+changes, the launcher first compacts the conversation headless with the
+model it ran on (so the new model reads a summary, not the whole
+transcript) and starts the resumed session with `/rehydrate`; if that
+model is unknown or the compaction fails, it says so and switches without
+compacting. Use model names the `claude --model` flag takes (`sonnet`,
+`opus`, `claude-sonnet-5-5`). Any other argument: tell the user and stop.
 
 The helper prints the handover path under `.agent/sessions/<session id>/`.
 Read it. It records task IDs, start times, safe local output paths and
@@ -34,7 +54,8 @@ Do not blindly relaunch a job that may survive.
 3. Tell the user:
 
 > Handover saved. Type `/exit` to complete the restart. The wrapper updates,
-> syncs hooks/rules/skills, and resumes this conversation by session ID.
+> syncs hooks/rules/skills, and resumes this conversation by session ID
+> (on MODEL / at LEVEL, when a switch was given).
 
 Do not exit Claude programmatically from this skill. The user types `/exit`.
 If the helper cannot establish the exact ID or the launcher is too old,
