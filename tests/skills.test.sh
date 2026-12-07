@@ -41,7 +41,6 @@ validate_skill() {
       tools["megavibe-restart"]=""
       tools["process-discipline"]=""
       tools["prod-access-discipline"]=""
-      tools["prune-context"]="Read, Write, Edit, Glob"
       tools["rehydrate"]=""
       tools["spinouts"]=""
       tools["watch"]="Read, CronCreate, CronDelete, CronList"
