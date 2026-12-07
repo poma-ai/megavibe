@@ -53,7 +53,8 @@ def read_settings():
     except FileNotFoundError:
         return None, {}
     try:
-        data = json.loads(raw.decode("utf-8")) if raw.strip() else {}
+        text = raw.decode("utf-8-sig")
+        data = json.loads(text) if text.strip() else {}
     except (ValueError, UnicodeDecodeError) as e:
         raise Invalid(f"{SETTINGS} is not valid JSON ({e})")
     if not isinstance(data, dict):
@@ -69,8 +70,14 @@ def snapshot(d):
     return {"model": d.get("model"), "effortLevel": d.get("effortLevel"), "modelEffort": per}
 
 
+def safe(t, cap=120):
+    """Printable form of text from the settings file or the environment: control characters escaped, long values cut."""
+    t = "".join(c if c.isprintable() else c.encode("unicode_escape", "backslashreplace").decode("ascii") for c in t)
+    return t if len(t) <= cap else t[:cap] + "..."
+
+
 def fmt(v):
-    return "unset" if v is None else (v if isinstance(v, str) else json.dumps(v))
+    return "unset" if v is None else safe(v if isinstance(v, str) else json.dumps(v))
 
 
 def changes(old, new):
@@ -171,7 +178,12 @@ def rewrite(kinds):
         removed = strip(data, kinds)
         if not removed:
             return [], None
-        text = json.dumps(data, indent=2, ensure_ascii=False) + ("\n" if raw.endswith(b"\n") else "")
+        text = json.dumps(data, indent=2, ensure_ascii=False)
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError:  # a lone surrogate escape: keep it escaped
+            text = json.dumps(data, indent=2)
+        text += "\n" if raw.endswith(b"\n") else ""
         st = os.stat(real)
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         backup = f"{real}.megavibe-backup-{stamp}"
@@ -182,6 +194,8 @@ def rewrite(kinds):
         bfd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, st.st_mode & 0o777)
         with os.fdopen(bfd, "wb") as f:
             f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
         with open(real, "rb") as f:
             if f.read() != raw:
                 os.unlink(backup)
@@ -214,17 +228,17 @@ def cmd_check():
                 print(f"  megavibe: could not remove the changed default ({e}); remove it with: megavibe default clear")
                 save_state(now)
                 return
+            if removed:
+                what = ", ".join(f"{safe(k)} {fmt(v)}" for k, v in removed)
+                print(f"  megavibe: removed the changed Claude default ({what}) from {safe(tilde(SETTINGS))} "
+                      f"(MEGAVIBE_DEFAULT_AUTOCLEAR=1); backup {safe(tilde(backup))}", flush=True)
             _, after = read_settings()
             save_state(snapshot(after))
-            if removed:
-                what = ", ".join(f"{k} {fmt(v)}" for k, v in removed)
-                print(f"  megavibe: removed the changed Claude default ({what}) from {tilde(SETTINGS)} "
-                      f"(MEGAVIBE_DEFAULT_AUTOCLEAR=1); backup {tilde(backup)}")
             return
         save_state(now)
         if ch:
-            what = "; ".join(f"{label} {fmt(new)} (was {fmt(old)})" for _, label, old, new in ch)
-            print(f"  megavibe: your Claude default changed in {tilde(SETTINGS)}: {what}. Every new session starts on it; "
+            what = "; ".join(f"{safe(label)} {fmt(new)} (was {fmt(old)})" for _, label, old, new in ch)
+            print(f"  megavibe: your Claude default changed in {safe(tilde(SETTINGS))}: {what}. Every new session starts on it; "
                   f"{HINT}. Remove it: megavibe default clear")
 
     try:
@@ -256,17 +270,17 @@ def cmd_show():
     print(f"  model:       {fmt(s['model'])}")
     print(f"  effortLevel: {fmt(s['effortLevel'])}")
     for m in sorted(s["modelEffort"]):
-        print(f"  effort for {m}: {fmt(s['modelEffort'][m])}  (modelSettings)")
+        print(f"  effort for {safe(m)}: {fmt(s['modelEffort'][m])}  (modelSettings)")
     print("These are where a new session starts. megavibe's usage router may move them on a launch in the")
     print("over/under band; an environment variable or a project setting below is a pin it leaves alone.")
     pins = []
     for v in ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_MODEL", "CLAUDE_CODE_EFFORT_LEVEL"):
         if os.environ.get(v):
-            pins.append(f"{v}={os.environ[v]} (environment)")
+            pins.append(f"{v}={safe(os.environ[v])} (environment)")
     env = data.get("env") if isinstance(data.get("env"), dict) else {}
     for v in ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_MODEL", "CLAUDE_CODE_EFFORT_LEVEL"):
         if env.get(v):
-            pins.append(f"{v}={env[v]} (env block of the user settings)")
+            pins.append(f"{v}={fmt(env[v])} (env block of the user settings)")
     root, seen = project_root(), set()
     for d in (root, os.getcwd()):
         for name in ("settings.json", "settings.local.json"):
@@ -287,8 +301,8 @@ def cmd_show():
                            ("ANTHROPIC_MODEL", pe.get("ANTHROPIC_MODEL")),
                            ("CLAUDE_CODE_EFFORT_LEVEL", pe.get("CLAUDE_CODE_EFFORT_LEVEL"))):
                 if val:
-                    pins.append(f"{k}={fmt(val)} ({p})")
-    print("Set elsewhere (wins over the user file): " + ("none" if not pins else ""))
+                    pins.append(f"{k}={fmt(val)} ({safe(p, 400)})")
+    print("Set elsewhere (wins over the user file):" + (" none" if not pins else ""))
     for p in pins:
         print(f"  {p}")
     print(f"{HINT}.")
@@ -327,7 +341,7 @@ def cmd_clear(args):
     if not removed:
         print(f"Nothing to clear in {SETTINGS}.")
         return 0
-    print(f"Removed from {SETTINGS}: " + ", ".join(f"{k} {fmt(v)}" for k, v in removed))
+    print(f"Removed from {safe(SETTINGS, 400)}: " + ", ".join(f"{safe(k)} {fmt(v)}" for k, v in removed))
     print(f"Backup: {backup}")
     return 0
 

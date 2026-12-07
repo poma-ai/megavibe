@@ -1252,7 +1252,7 @@ if [ "${1:-}" = "default" ]; then
   shift
   _s="$MEGAVIBE_HOME/scripts/user-default.py"
   [ -f "$_s" ] || { echo "megavibe default: $_s not installed; run bash ~/.megavibe/setup.sh" >&2; exit 1; }
-  exec python3 "$_s" "$@"
+  exec python3 -I "$_s" "$@"
 fi
 
 # megavibe tick [--name N] [org/repo ...]: one unattended watch tick (scripts/tick.sh);
@@ -3498,7 +3498,7 @@ CLAUDE_EXTRA_ARGS=("$@")
 # A user-level model/effort default that changed since the last launch (a /model or /effort side
 # effect, or a deliberate choice): one line, once per change; MEGAVIBE_DEFAULT_AUTOCLEAR=1 removes it.
 # Before the router, which reads the same file. Never blocks the launch.
-[ -f "$MEGAVIBE_HOME/scripts/user-default.py" ] && { python3 "$MEGAVIBE_HOME/scripts/user-default.py" check 2>/dev/null || true; }
+[ -f "$MEGAVIBE_HOME/scripts/user-default.py" ] && { python3 -I "$MEGAVIBE_HOME/scripts/user-default.py" check 2>/dev/null || true; }
 compute_router_args "$@"
 [ -n "$ROUTER_NOTE" ] && [ "$ROUTER_NOTE" != "normal: no change" ] && echo -e "  ${DIM}router: ${ROUTER_NOTE}  (MEGAVIBE_ROUTER=0 to disable; --model/--effort to choose yourself)${RESET}"
 

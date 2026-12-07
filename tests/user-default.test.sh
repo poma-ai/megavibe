@@ -58,7 +58,7 @@ eq "model removed" "$(val 'has("model")')" "false"
 eq "effort kept by clear model" "$(val '.modelSettings["claude-opus-5-5"].effortLevel')" '"high"'
 eq "one backup" "$(nbak)" "1"
 eq "backup holds the old file" "$(cat "$(find "$H/.claude" -name 'settings.json.megavibe-backup-*')")" "$before"
-eq "mode kept" "$(stat -f %Lp "$F" 2>/dev/null || stat -c %a "$F")" "600"
+eq "mode kept" "$(stat -c %a "$F" 2>/dev/null || stat -f %Lp "$F")" "600"
 mv_ clear effort >/dev/null
 eq "effort removed, other modelSettings keys kept" "$(val .modelSettings)" '{"claude-opus-5-5":{"autoCompactWindow":400000}}'
 eq "quiet after megavibe's own clear" "$(chk)" ""
@@ -94,6 +94,18 @@ eq "auto-clear removed the changed key only" "$(val .)" '{"effortLevel":"low"}'
 eq "auto-clear: next launch quiet" "$(run env MEGAVIBE_DEFAULT_AUTOCLEAR=1 python3 "$H/.megavibe/scripts/user-default.py" check)" ""
 printf '%s\n' '{"effortLevel":"low","model":"fable"}' > "$F"
 eq "default is off: warns, does not remove" "$(chk | grep -c 'model fable')$(val .model)" '1"fable"'
+
+# Hostile or odd content: control characters are not printed raw, a BOM is read, a lone surrogate does not crash clear.
+printf '{"model":"x\\u001b[2Jy%s"}\n' "$(printf 'a%.0s' $(seq 1 300))" > "$F"
+out=$(chk)
+case "$out" in *$'\033'*) bad "escape printed raw" ;; *'\x1b'*) ok ;; *) bad "control char shown escaped: [$out]" ;; esac
+[ "${#out}" -lt 900 ] && ok || bad "long value capped (${#out} chars)"
+printf '\xef\xbb\xbf{"model":"opus","theme":"dark"}\n' > "$F"
+mv_ clear >/dev/null; eq "BOM file cleared" "$?" "0"
+eq "BOM file: theme kept" "$(val .)" '{"theme":"dark"}'
+printf '%s\n' '{"model":"opus","note":"\ud800"}' > "$F"
+out=$(mv_ clear); eq "lone surrogate: clear exits 0" "$?" "0"
+eq "lone surrogate: model removed, note kept" "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("model" in d, d.get("note") == "\ud800")' "$F")" "False True"
 
 # Off switch.
 printf '%s\n' '{"model":"haiku"}' > "$F"
