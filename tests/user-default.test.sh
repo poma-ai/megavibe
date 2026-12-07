@@ -14,7 +14,7 @@ cp "$REPO/scripts/user-default.py" "$H/.megavibe/scripts/"
 cp "$REPO/megavibe" "$H/.megavibe/megavibe"
 F="$H/.claude/settings.json"
 run() { (cd "$T" && env -u ANTHROPIC_MODEL -u ANTHROPIC_DEFAULT_MODEL -u CLAUDE_CODE_EFFORT_LEVEL -u MEGAVIBE_USER_SETTINGS \
-  -u MEGAVIBE_DEFAULT_AUTOCLEAR -u MEGAVIBE_DEFAULT_WATCH HOME="$H" MEGAVIBE_HOME="$H/.megavibe" "$@" 2>&1); }
+  -u MEGAVIBE_DEFAULT_AUTOCLEAR -u MEGAVIBE_DEFAULT_WATCH -u CLAUDE_CONFIG_DIR HOME="$H" MEGAVIBE_HOME="$H/.megavibe" "$@" 2>&1); }
 chk() { run python3 "$H/.megavibe/scripts/user-default.py" check; }
 mv_() { run bash "$H/.megavibe/megavibe" default "$@"; }
 val() { jq -c "$1" "$F"; }
@@ -124,6 +124,40 @@ eq "unchanged: state file not rewritten" "$(ls -i "$H/.megavibe/state/user-defau
 mkdir -p "$T/.claude"; printf '\xef\xbb\xbf{"model":"haiku"}\n' > "$T/.claude/settings.json"
 case "$(mv_)" in *"model=haiku ("*"/.claude/settings.json)"*) ok ;; *) bad "BOM project pin listed" ;; esac
 rm -f "$T/.claude/settings.json"
+
+# A selective clear leaves another unreported change pending.
+printf '%s\n' '{"model":"sonnet","effortLevel":"low"}' > "$F"; chk >/dev/null
+printf '%s\n' '{"model":"sonnet","effortLevel":"high"}' > "$F"
+mv_ clear model >/dev/null
+case "$(chk)" in *"effort high (was low)"*) ok ;; *) bad "clear model kept the effort change pending" ;; esac
+# Clearing the last effort keeps the containers.
+printf '%s\n' '{"modelSettings":{"m1":{"effortLevel":"high"}},"theme":"dark"}' > "$F"
+mv_ clear effort >/dev/null
+eq "containers kept" "$(val .)" '{"modelSettings":{"m1":{}},"theme":"dark"}'
+# CLAUDE_CONFIG_DIR names the settings file Claude Code reads.
+mkdir -p "$T/prof"; printf '%s\n' '{"model":"opus"}' > "$T/prof/settings.json"; printf '%s\n' '{"model":"haiku"}' > "$F"
+run env CLAUDE_CONFIG_DIR="$T/prof" bash "$H/.megavibe/megavibe" default clear model >/dev/null
+eq "CLAUDE_CONFIG_DIR: its file cleared" "$(jq -c . "$T/prof/settings.json")" '{}'
+eq "CLAUDE_CONFIG_DIR: ~/.claude untouched" "$(val .model)" '"haiku"'
+# A project env pin the router honours is listed.
+mkdir -p "$T/.claude"; printf '%s\n' '{"env":{"ANTHROPIC_DEFAULT_MODEL":"sonnet"}}' > "$T/.claude/settings.json"
+case "$(mv_)" in *"ANTHROPIC_DEFAULT_MODEL=sonnet"*) ok ;; *) bad "project ANTHROPIC_DEFAULT_MODEL pin listed" ;; esac
+printf '%s\n' '{}' > "$T/.claude/settings.json"
+# Auto-clear decides again on every attempt: a concurrent write back to the seen value is not removed.
+printf '%s\n' '{"model":"sonnet"}' > "$F"
+out=$(run python3 -I -c '
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("ud", sys.argv[1]); ud = importlib.util.module_from_spec(spec); spec.loader.exec_module(ud)
+seen = {"model": "opus", "effortLevel": None, "modelEffort": {}}
+calls = []
+def select(d):
+    if not calls:
+        open(ud.SETTINGS, "w").write(json.dumps({"model": "opus"}) + "\n")
+    calls.append(1)
+    return {c[0] for c in ud.changes(seen, ud.snapshot(d))}
+print(ud.rewrite(select)[0], len(calls))' "$H/.megavibe/scripts/user-default.py")
+eq "concurrent write back: nothing removed, decided twice" "$out" "[] 2"
+eq "concurrent write back: file kept" "$(val .model)" '"opus"'
 
 # Off switch.
 printf '%s\n' '{"model":"haiku"}' > "$F"

@@ -14,7 +14,7 @@ writes these keys, so a difference from the last launch is the user's.
   clear [model|effort]   remove them (both by default): a backup copy beside the file, an
           atomic write, refusal when the file is not valid JSON. Other keys stay untouched.
 
-Settings file: MEGAVIBE_USER_SETTINGS, else ~/.claude/settings.json (as scripts/usage-route.sh).
+Settings file: MEGAVIBE_USER_SETTINGS, else $CLAUDE_CONFIG_DIR/settings.json, else ~/.claude/settings.json.
 State: $MEGAVIBE_HOME/state/user-default.json. MEGAVIBE_DEFAULT_WATCH=0 turns `check` off.
 """
 import datetime
@@ -29,7 +29,8 @@ import tempfile
 import time
 
 HOME = os.path.expanduser("~")
-SETTINGS = os.environ.get("MEGAVIBE_USER_SETTINGS") or os.path.join(HOME, ".claude", "settings.json")
+SETTINGS = os.environ.get("MEGAVIBE_USER_SETTINGS") or os.path.join(
+    os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude"), "settings.json")
 MV_HOME = os.environ.get("MEGAVIBE_HOME") or os.path.join(HOME, ".megavibe")
 STATE_DIR = os.path.join(MV_HOME, "state")
 STATE = os.path.join(STATE_DIR, "user-default.json")
@@ -158,27 +159,36 @@ def save_state(snap):
 
 def strip(d, kinds):
     """Remove the given keys from d in place; kinds: 'model', 'effortLevel', 'modelEffort' or 'modelEffort:<m>'.
-    Inside modelSettings only effortLevel goes; an entry left empty goes, and so does an empty modelSettings."""
+    Inside modelSettings only effortLevel goes; the entry and modelSettings itself stay, even when left empty.
+    Returns [(kind, label, value)] with kind as in changes()."""
     removed = []
-    for k in ("model", "effortLevel"):
+    for k, label in (("model", "model"), ("effortLevel", "effortLevel")):
         if k in kinds and k in d:
-            removed.append((k, d.pop(k)))
+            removed.append((k, label, d.pop(k)))
     ms = d.get("modelSettings")
     if isinstance(ms, dict):
-        before = len(removed)
-        for m in list(ms):
-            v = ms[m]
+        for m, v in ms.items():
             if isinstance(v, dict) and "effortLevel" in v and ("modelEffort" in kinds or "modelEffort:" + m in kinds):
-                removed.append((f"effort for {m}", v.pop("effortLevel")))
-                if not v:
-                    del ms[m]
-        if not ms and len(removed) > before:
-            del d["modelSettings"]
+                removed.append(("modelEffort:" + m, f"effort for {m}", v.pop("effortLevel")))
     return removed
 
 
-def rewrite(kinds):
-    """Remove kinds from the settings file. Returns (removed, backup path) or raises Invalid.
+def acknowledge(seen, removed):
+    """The baseline after megavibe removed keys: the last seen values with only those keys marked unset, so a
+    change to any other key that has not been reported yet stays pending for the next check."""
+    new = {"model": seen.get("model"), "effortLevel": seen.get("effortLevel"),
+           "modelEffort": dict(seen.get("modelEffort") or {})}
+    for kind, _, _ in removed:
+        if kind.startswith("modelEffort:"):
+            new["modelEffort"].pop(kind.split(":", 1)[1], None)
+        else:
+            new[kind] = None
+    return new
+
+
+def rewrite(select):
+    """Remove select(data) (a set of kinds, decided again on every attempt from the data that will be
+    written) from the settings file. Returns (removed, backup path) or raises Invalid.
     Writes through a symlink to its target. Re-reads before replacing and retries when the file
     changed in between (Claude Code may write it at the same moment)."""
     real = os.path.realpath(SETTINGS)
@@ -186,7 +196,7 @@ def rewrite(kinds):
         raw, data = read_settings()
         if raw is None:
             return [], None
-        removed = strip(data, kinds)
+        removed = strip(data, select(data))
         if not removed:
             return [], None
         text = json.dumps(data, indent=2, ensure_ascii=False)
@@ -234,22 +244,21 @@ def cmd_check():
         ch = changes(seen, now)
         if ch and auto:
             try:
-                removed, backup = rewrite({c[0] for c in ch})
+                removed, backup = rewrite(lambda d: {c[0] for c in changes(seen, snapshot(d))})
             except (Invalid, OSError) as e:
                 print(f"  megavibe: could not remove the changed default ({e}); remove it with: megavibe default clear")
                 save_state(now)
                 return
             if removed:
-                what = ", ".join(f"{safe(k)} {fmt(v)}" for k, v in removed)
+                what = ", ".join(f"{safe(label)} {fmt(v)}" for _, label, v in removed)
                 print(f"  megavibe: removed the changed Claude default ({what}) from {safe(tilde(SETTINGS))} "
                       f"(MEGAVIBE_DEFAULT_AUTOCLEAR=1); backup {safe(tilde(backup))}", flush=True)
-            _, after = read_settings()
-            save_state(snapshot(after))
+                save_state(acknowledge(seen, removed))
             return
         save_state(now)
         if ch:
             what = "; ".join(f"{safe(label)} {fmt(new)} (was {fmt(old)})" for _, label, old, new in ch)
-            print(f"  megavibe: your Claude default changed in {safe(tilde(SETTINGS))}: {what}. Every new session starts on it; "
+            print(f"  megavibe: your Claude default changed in {safe(tilde(SETTINGS))}: {what}. New sessions start on it unless the environment or a project setting pins them; "
                   f"{HINT}. Remove it: megavibe default clear")
 
     try:
@@ -310,6 +319,7 @@ def cmd_show():
             pe = pd.get("env") if isinstance(pd.get("env"), dict) else {}
             for k, val in (("model", pd.get("model")), ("effortLevel", pd.get("effortLevel")),
                            ("ANTHROPIC_MODEL", pe.get("ANTHROPIC_MODEL")),
+                           ("ANTHROPIC_DEFAULT_MODEL", pe.get("ANTHROPIC_DEFAULT_MODEL")),
                            ("CLAUDE_CODE_EFFORT_LEVEL", pe.get("CLAUDE_CODE_EFFORT_LEVEL"))):
                 if val:
                     pins.append(f"{k}={fmt(val)} ({safe(p, 400)})")
@@ -332,13 +342,17 @@ def cmd_clear(args):
 
     def run():
         try:
-            result["r"] = rewrite(kinds)
+            result["r"] = rewrite(lambda d: kinds)
         except Invalid as e:
             result["err"] = str(e)
             return
         try:
-            _, after = read_settings()
-            save_state(snapshot(after))
+            seen = (load_state().get("files") or {}).get(SETTINGS)
+            if seen is None:
+                _, after = read_settings()
+                save_state(snapshot(after))  # no baseline yet: this is it
+            elif result["r"][0]:
+                save_state(acknowledge(seen, result["r"][0]))
         except (Invalid, OSError):
             pass  # the file is already changed; the next launch's check records it
 
@@ -356,7 +370,7 @@ def cmd_clear(args):
     if not removed:
         print(f"Nothing to clear in {SETTINGS}.")
         return 0
-    print(f"Removed from {safe(SETTINGS, 400)}: " + ", ".join(f"{safe(k)} {fmt(v)}" for k, v in removed))
+    print(f"Removed from {safe(SETTINGS, 400)}: " + ", ".join(f"{safe(label)} {fmt(v)}" for _, label, v in removed))
     print(f"Backup: {backup}")
     return 0
 
