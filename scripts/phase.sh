@@ -2,7 +2,7 @@
 # megavibe phase <chat|research|spec|build|review|done> [session id]
 # Records what kind of work this session is doing, for megavibe-observer's phase pill.
 # File: $MEGAVIBE_HOME/phase/<session id>, one line `<epoch>\t<phase>`, 600 in a 700 directory, replaced atomically.
-# The reader never expires it, so whoever ends a phase sets `chat`; SessionStart sets chat, SessionEnd removes the file
+# The reader never expires it, so whoever ends a phase sets `chat` (`done` is terminal: finish-feature leaves it until the next phase or session end); SessionStart sets chat, SessionEnd removes the file
 # (template/.claude/hooks/phase-state.sh). `chat` = reported, not working; no file = never reported.
 # Opt-in: exits 0 and does nothing unless MEGAVIBE_PHASE=1 (env block of ~/.claude/settings.json or a project's settings.local.json).
 # Session id defaults to $CLAUDE_CODE_SESSION_ID. Exit 2 on a bad phase or id, 1 when the file cannot be written.
