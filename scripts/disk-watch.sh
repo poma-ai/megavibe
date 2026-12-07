@@ -240,11 +240,122 @@ scratch_other() {
 # when HOME or the destination is on another volume. Unknown disk readings refuse.
 unmeasured_trash() {
   if [ "${MEGAVIBE_ALLOW_UNMEASURED_TRASH:-0}" = 1 ]; then
-    echo "disk admission: Trash size incomplete; proceeding under the user's MEGAVIBE_ALLOW_UNMEASURED_TRASH=1 override. Disk critical limits and readable Trash caps still apply." >&2
+    echo "disk admission: Trash at $1 cannot be read; proceeding under the user's MEGAVIBE_ALLOW_UNMEASURED_TRASH=1 override. Disk critical limits and known Trash caps still apply." >&2
     return 0
   fi
-  echo "disk admission refused: Trash size incomplete. Restore Trash access (on macOS, Full Disk Access for the terminal/app), or the user may set MEGAVIBE_ALLOW_UNMEASURED_TRASH=1 in their settings to allow work while its size is unknown. Agents must not enable this override." >&2
+  echo "disk admission refused: Trash at $1 cannot be read (Trash size incomplete). Restore Trash access (on macOS, Full Disk Access for the terminal/app), or the user may set MEGAVIBE_ALLOW_UNMEASURED_TRASH=1 in their settings to allow work while its size is unknown. Agents must not enable this override." >&2
   return 2
+}
+
+# Trash size for admission. Only measured facts refuse: a Trash that cannot be read at
+# all (a fast, fixable configuration fault), or a known size over the cap. A `du` that
+# does not finish in 3 seconds (a Trash of many small files) is not a fact: admission
+# then uses what is known: the last complete background measurement (cache) or a partial
+# result from this admission, whichever is larger. It starts a background measurement
+# when the cache is missing or older than MEGAVIBE_TRASH_SIZE_FRESH_MIN (15) and prints
+# one warning line. A Trash known to be slow is not timed again while its cache is fresh.
+# What arrived since the last complete measurement is not counted until the next one.
+TRASH_STATE="${MEGAVIBE_TRASH_LEDGER_DIR:-$HOME/.megavibe/trash}"
+TRASH_FRESH=$(( $(_int "${MEGAVIBE_TRASH_SIZE_FRESH_MIN:-}" 15) * 60 ))
+TRASH_MEASURE_MAX=$(_int "${MEGAVIBE_TRASH_MEASURE_SECS:-}" 1800); [ "$TRASH_MEASURE_MAX" -ge 10 ] || TRASH_MEASURE_MAX=1800
+trash_cache() { printf '%s/size-%s' "$TRASH_STATE" "$(printf '%s' "$1" | cksum | awk '{ print $1 }')"; }
+# The cache holds one line: "<kB> <epoch measurement began> <seconds it took> <path>".
+# Only the background worker writes it, one run at a time under its lock: a single
+# writer, so no two measurements ever race for it. A fast measurement in an admission
+# decides that admission only.
+read_trash_cache() {
+  local c line kb ts secs
+  c=$(trash_cache "$1"); [ -f "$c" ] || return 1
+  IFS= read -r line < "$c" 2>/dev/null || return 1
+  read -r kb ts secs _ <<< "$line"
+  case "$kb$ts$secs" in ''|*[!0-9]*) return 1 ;; esac
+  [ "${#kb}" -le 12 ] && [ "${#ts}" -le 12 ] && [ "${#secs}" -le 12 ] || return 1
+  [ "${line#* * * }" = "$1" ] || return 1
+  printf '%s %s %s\n' "$kb" "$ts" "$secs"
+}
+# One measurement per Trash at a time (mkdir lock; a lock older than the bound is stale).
+trash_measure() {
+  local path=$1 c lock start began row kb tmp
+  c=$(trash_cache "$path"); lock="$c.lock"
+  mkdir -p "$TRASH_STATE" 2>/dev/null || return 0
+  if ! mkdir "$lock" 2>/dev/null; then
+    [ -n "$(find "$lock" -maxdepth 0 -mmin +$(( TRASH_MEASURE_MAX / 60 + 2 )) 2>/dev/null)" ] || return 0
+    rmdir "$lock" 2>/dev/null; mkdir "$lock" 2>/dev/null || return 0
+  fi
+  # The path is expanded now: a local variable is gone when the EXIT trap runs.
+  trap "rmdir $(printf '%q' "$lock") 2>/dev/null" EXIT
+  start=$SECONDS; began=$(date +%s)
+  # Only a complete measurement is kept: a partial one (some entries unreadable) did not
+  # see everything, so it cannot stand for the Trash. It counts as known for a day.
+  row=$(bounded "$TRASH_MEASURE_MAX" du -sk "$path" 2>/dev/null) || return 0
+  kb=${row%%"$TAB"*}
+  case "$kb" in ''|*[!0-9]*) return 0 ;; esac
+  tmp="$c.tmp.$$"
+  printf '%s %s %s %s\n' "$kb" "$began" "$((SECONDS - start))" "$path" > "$tmp" && mv -f "$tmp" "$c"
+}
+# Bounded measurement worker: it ends by itself within TRASH_MEASURE_MAX and holds a lock,
+# so admission never waits for it and never starts a second one.
+start_trash_measure() {
+  # Its own session, so a caller whose process group is killed on a timeout does not
+  # take the measurement with it.
+  if command -v perl >/dev/null 2>&1; then
+    ( perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' bash "$0" trash-measure "$1" </dev/null >/dev/null 2>&1 & ) 2>/dev/null
+  else
+    ( bash "$0" trash-measure "$1" </dev/null >/dev/null 2>&1 & ) 2>/dev/null
+  fi
+}
+admit_trash() { # path cap_kb -> 0 admit, 2 refuse
+  local path=$1 capkb=$2 now cached ckb=0 cts=0 csecs=0 age=-1 row rc kb="" known basis why="" unreadable=0 cknown=0
+  now=$(date +%s)
+  if cached=$(read_trash_cache "$path"); then
+    read -r ckb cts csecs <<< "$cached"; age=$((now - cts))
+    # A measurement counts as known for a day; older history alone never refuses.
+    [ "$age" -lt 0 ] || [ "$age" -gt 86400 ] || cknown=$ckb
+  fi
+  # Unreadable is a listing the system refused; a timeout (124) or a missing or
+  # unrunnable tool (126, 127) says nothing about the Trash.
+  bounded 3 ls -f "$path" >/dev/null 2>&1; rc=$?
+  if [ "$rc" != 0 ] && [ "$rc" != 124 ] && [ "$rc" != 126 ] && [ "$rc" != 127 ]; then
+    unmeasured_trash "$path" || return 2
+    unreadable=1; why="the Trash cannot be read"   # the override admits an unknown size, never a known one over the cap
+  elif [ "$age" -ge 0 ] && [ "$age" -lt "$TRASH_FRESH" ] && [ "$csecs" -ge 3 ]; then
+    why="known to take longer than 3 seconds to measure"
+  else
+    row=$(bounded 3 du -sk "$path" 2>/dev/null); rc=$?
+    kb=${row%%"$TAB"*}; case "$kb" in ''|*[!0-9]*) kb="" ;; esac
+    if [ "$rc" = 0 ] && [ -n "$kb" ]; then
+      if [ "$kb" -ge "$capkb" ]; then
+        echo "disk admission refused: Trash exceeds $((capkb / KB_PER_GB)) GiB. Review with trash-review.py status; only the user may decide whether to empty it. Review marks alone do not reclaim space." >&2
+        return 2
+      fi
+      return 0
+    fi
+    if [ "$rc" = 124 ]; then why="measuring did not finish in 3 seconds"; else why="measuring was incomplete (some entries unreadable)"; fi
+  fi
+  # A partial result in this admission is a lower bound for it only.
+  known=$cknown; basis="last measurement"
+  [ -n "$kb" ] && [ "$kb" -gt "$known" ] && { known=$kb; basis="partial measurement"; }
+  [ "$unreadable" = 1 ] || { [ "$age" -ge 0 ] && [ "$age" -lt "$TRASH_FRESH" ]; } || start_trash_measure "$path"
+  if [ "$known" -ge "$capkb" ]; then
+    # A refusal from the cached measurement always starts a new one (one at a time, under
+    # its lock), so a Trash emptied meanwhile is admitted as soon as that lands; the
+    # message says how old the measurement it refuses on is.
+    local when=""
+    if [ "$basis" = "last measurement" ] && [ "$unreadable" = 1 ]; then
+      when=", measured $((age / 60)) min ago; the Trash cannot be read now, so it is not measured again until access is restored"
+    elif [ "$basis" = "last measurement" ]; then
+      start_trash_measure "$path"
+      when=", measured $((age / 60)) min ago; a new measurement has been started and work proceeds once it shows the Trash under the cap"
+    fi
+    echo "disk admission refused: Trash exceeds $((capkb / KB_PER_GB)) GiB (at least $(gb "$known") GiB by the $basis$when). Review with trash-review.py status; only the user may decide whether to empty it. Review marks alone do not reclaim space." >&2
+    return 2
+  fi
+  [ "$unreadable" = 0 ] || return 0                # the override already printed its line
+  local last="no measurement yet"
+  [ "$age" -ge 0 ] && last="last measurement $(gb "$ckb") GiB, $((age / 60)) min ago"
+  [ "$age" -lt 0 ] && [ "$cts" -gt 0 ] && last="the last measurement is dated in the future (clock change) and is ignored"
+  echo "disk admission: Trash at $path not fully measured ($why); known at least $(gb "$known") GiB ($last); a background measurement keeps it current. Admitted: only a known size over the cap refuses." >&2
+  return 0
 }
 admit() {
   local dest=${1:-$PWD} path row free cap trashkb
@@ -265,16 +376,7 @@ admit() {
   cap=$(_int "${MEGAVIBE_TRASH_CAP_GB:-}" 20); [ "$cap" -gt 0 ] || cap=20
   for path in "$HOME/.Trash" "$HOME/.local/share/Trash"; do
     [ -d "$path" ] || continue
-    if ! trashkb=$(bounded 3 du -sk "$path" 2>/dev/null); then
-      unmeasured_trash || return 2
-      continue
-    fi
-    trashkb=${trashkb%%"$TAB"*}
-    case "$trashkb" in ''|*[!0-9]*) unmeasured_trash || return 2; continue ;; esac
-    if [ "$trashkb" -ge $((cap * KB_PER_GB)) ]; then
-      echo "disk admission refused: Trash exceeds $cap GiB. Review with trash-review.py status; only the user may decide whether to empty it. Review marks alone do not reclaim space." >&2
-      return 2
-    fi
+    admit_trash "$path" $((cap * KB_PER_GB)) || return 2
   done
 }
 
@@ -324,6 +426,7 @@ hygiene_worker() {
 
 case "${1:-check}" in
   admit) admit "${2:-$PWD}"; exit $? ;;
+  trash-measure) [ -n "${2:-}" ] && [ -d "$2" ] && trash_measure "$2"; exit 0 ;;
   hygiene) hygiene ;;
   hygiene-worker) hygiene_worker ;;
   check)

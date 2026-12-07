@@ -113,6 +113,20 @@ class InitSettings(unittest.TestCase):
             self.assertEqual(sum(len(g["hooks"]) for g in updated["hooks"][event]),
                              sum(len(g["hooks"]) for g in template["hooks"][event]))
 
+    def test_own_hooks_under_shared_events_survive_repeated_init(self):
+        project = self.root / "project"
+        (project / ".claude").mkdir(parents=True)
+        own = {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "./my-check.sh"}]},
+                              {"matcher": "Unrelated", "hooks": [{"type": "command", "command": "./other.sh"}]}],
+               "SessionStart": [{"matcher": "custom-source", "hooks": [{"type": "command", "command": "./start.sh"}]}]}
+        (project / ".claude/settings.json").write_text(json.dumps({"hooks": own, "permissions": {"allow": ["Read"]}}))
+        self.init(project)
+        updated = self.init(project)
+        self.assertEqual(updated["permissions"], {"allow": ["Read"]})
+        for event, groups in own.items():
+            for group in groups:
+                self.assertEqual(updated["hooks"][event].count(group), 1)
+
     def test_retired_hooks_are_removed_without_removing_custom_commands(self):
         project = self.root / "project"
         (project / ".claude").mkdir(parents=True)

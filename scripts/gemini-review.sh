@@ -272,7 +272,7 @@ settle() {  # $1 = response body
 # review the user did not want.
 #
 # Only under --as-reviewer. This script is also megavibe's general gemini path —
-# /rehydrate and /prune-context and every large-context task come through here —
+# /rehydrate and every large-context task come through here —
 # and MEGAVIBE_REVIEWERS is a statement about reviewing, not about the backend.
 # Gating unconditionally would have stripped context recovery of its backend for
 # anyone who switched one reviewer off.
@@ -347,7 +347,10 @@ fi
 # through argv. jq -Rs escapes the text exactly.
 REQ=$(mktemp -t gemini-req)
 if [ -n "$OUT" ]; then RAW="$OUT.raw.json"; KEEP_RAW=1; else RAW=$(mktemp -t gemini-raw); KEEP_RAW=""; fi
-trap '_unlock; [ -n "$KEEP_RAW" ] || rm -f "$RAW"; rm -f "$REQ" "$REQ.txt"' EXIT
+trap '_unlock; [ -n "$KEEP_RAW" ] || rm -f "$RAW"; rm -f "$REQ" "$REQ.txt" "$REQ.hdr"' EXIT
+# The key goes to curl in a header file (owner-only), not on its command line, where any local
+# process could read it with ps.
+( umask 077; printf 'x-goog-api-key: %s\n' "$KEY" > "$REQ.hdr" )
 AUTO_SUFFIX=''
 if [ -n "$AUTO" ]; then
   AUTO_SUFFIX=$(cat <<'SUF'
@@ -392,7 +395,7 @@ build_req "$LEVEL"
 
 call(){ curl -s --max-time 280 -X POST \
   "https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent" \
-  -H "x-goog-api-key: $KEY" -H 'Content-Type: application/json' --data-binary @"$REQ"; }
+  -H @"$REQ.hdr" -H 'Content-Type: application/json' --data-binary @"$REQ"; }
 
 [ "$KIND" != digest ] || reserve 1
 BODY=$(call || true)

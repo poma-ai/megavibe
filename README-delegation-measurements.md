@@ -71,7 +71,7 @@ What this table is *not*: a result of finding one mega-pattern in aggregate erro
 
 -  *(Use `--pro` on every reviewer-role Gemini call, whatever the review tier.)*
 
-- it moves events older than 30 days into the snapshot (`--before YYYY-MM-DD` to choose the cutoff), no content is lost, and `FULL_CONTEXT.md` renders the same apart from one `registers-fold-cutoff` comment line; it refuses while events are uncovered, so review the registers and run `compact-readiness.sh --mark` first. Re-hydration reads a bounded slice of it (`/rehydrate`), so the size of the rendered file is not a problem in itself. The old procedure (send the file to a backend, delete the lines it names, append a compaction note) is retired for exactly that reason; `/prune-context` is kept only for old projects that still hand-append to `FULL_CONTEXT.md`.
+- it moves events older than 30 days into the snapshot (`--before YYYY-MM-DD` to choose the cutoff), no content is lost, and `FULL_CONTEXT.md` renders the same apart from one `registers-fold-cutoff` comment line; it refuses while events are uncovered, so review the registers and run `compact-readiness.sh --mark` first. Re-hydration reads a bounded slice of it (`/rehydrate`), so the size of the rendered file is not a problem in itself. The old procedure (send the file to a backend, delete the lines it names, append a compaction note) is retired for exactly that reason; the `/prune-context` skill that did it has been removed.
 
 ## Second extraction, 2026-11-23
 
@@ -205,7 +205,7 @@ What this table is *not*: a result of an aggregate error-rate pattern (there was
 - `/catchup` — orient yourself in a project at session start (reads .agent/ + git state)
 - `/init-feature <description|issue link>` — scope a feature before building, from prose or a GitHub ticket: a summary and estimate you confirm or send back, then a fork (write a spec, or vibe it)
 - `/finish-feature [base]` — measure what the finished feature actually cost (turns, tool calls, tokens, diff size), score it against that estimate, comment it on the PR and offer to merge
-- `/prune-context` — **superseded.** Compaction is now `.claude/hooks/agent-log.sh fold`, which moves old entries into `.agent/snapshot.md` instead of asking an AI which lines to delete from a log nobody can reconstruct. **Not the same as `/compact`** — see the decision table below.
+- `/prune-context` — **removed.** Compaction is now `.claude/hooks/agent-log.sh fold`, which moves old entries into `.agent/snapshot.md` instead of asking an AI which lines to delete from a log nobody can reconstruct. **Not the same as `/compact`** — see the decision table below.
 - `/megavibe-restart` — update megavibe and restart this session with new hooks/rules/skills applied
 - `/watch [interval] [org/repo ...]` — unattended ticks: every 30 min (default) a deterministic `tick.sh` report of review requests, comments and pushes from others on the watched repos, Linear comments, the login lifetime and both subscriptions' usage; act on it, one line when quiet. Before any unattended window run `~/.megavibe/scripts/claude-auth-check.sh` (`megavibe auth`): a refresh token that lapses kills the session and `/login` does not work over Remote Control. `/watch off` stops it.
 

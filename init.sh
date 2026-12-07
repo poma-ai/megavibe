@@ -292,7 +292,7 @@ copy_if_missing() {
 HOOKS_MISSING=0
 # block-disk-growth.sh is a no-op for cached registrations in running sessions.
 # Keep syncing this retired hook so an older command parser cannot keep running.
-for hook in log-tool-event.sh block-disk-growth.sh block-dangerous-bash.sh block-public-push.sh rm-to-trash.sh block-stray-working-context.sh block-permission-hooks.sh nudge-native-tools.sh nudge-quiet-bash.sh enforce-pr-format.sh after-edit.sh reindex-agent.sh on-compact.sh on-pre-compact.sh on-session-start.sh on-session-end.sh scratch-end.sh scratch-tmpdir.sh scratch-orphans.sh start-context-watcher.sh start-poma-serve.sh revive-watcher.sh augment-search.sh resize-image.sh read-delta.sh read-coverage.sh truncate-verbose-bash.sh nudge-restart.sh announce-update.sh watch-background.sh redact-secrets.sh compaction-autopilot.sh compact-readiness.sh agent-log.sh cloud-token.sh disk-check.sh disk-midsession.sh usage-advisory.sh status-sync.sh rules-dedupe.sh trash-watch.sh phase-state.sh; do
+for hook in log-tool-event.sh block-disk-growth.sh block-dangerous-bash.sh env-dump-guard.sh block-public-push.sh rm-to-trash.sh block-stray-working-context.sh block-permission-hooks.sh nudge-native-tools.sh nudge-quiet-bash.sh enforce-pr-format.sh after-edit.sh reindex-agent.sh on-compact.sh on-pre-compact.sh on-session-start.sh on-session-end.sh scratch-end.sh scratch-tmpdir.sh scratch-orphans.sh start-context-watcher.sh start-poma-serve.sh revive-watcher.sh augment-search.sh resize-image.sh read-delta.sh read-coverage.sh truncate-verbose-bash.sh nudge-restart.sh announce-update.sh watch-background.sh redact-secrets.sh compaction-autopilot.sh compact-readiness.sh compact-window.sh agent-log.sh cloud-token.sh disk-check.sh disk-midsession.sh usage-advisory.sh status-sync.sh session-busy.sh rules-dedupe.sh trash-watch.sh phase-state.sh; do
   if [ -f "$TEMPLATE_DIR/.claude/hooks/$hook" ]; then
     atomic_install "$TEMPLATE_DIR/.claude/hooks/$hook" "$PROJECT/.claude/hooks/$hook" 755
     echo "  synced: .claude/hooks/$hook"
@@ -449,6 +449,46 @@ if [ -d "$TEMPLATE_DIR/.claude/skills" ]; then
   done
 fi
 
+# --- Retired skills (a note only; megavibe never touches the folder) ---
+# A skill megavibe renamed or dropped stays in projects that synced it earlier.
+# When .claude/skills/<name>/SKILL.md is byte-identical to a version megavibe
+# shipped (sha256 below), say so once per run and leave it for the user to
+# remove. Anything else, including a hash that cannot be computed, is silent.
+# Lines are name:successor:sha256[,sha256...]; add one when a skill is retired.
+# The note stays silent for a skill the template still ships; "fold" = agent-log.sh fold.
+RETIRED_SKILLS='
+copy:clip:1dcee63c970fae444da9fa9db47dbcb2a802aad6b5e1e63984ca84976a6f4467
+compact-context:fold:df074a540c95f3390243d81c88b39afcece39ffad7335d7a702531d661c322aa,efb7212e5ab2e8a0bf6e5d51835d6edd4601fa149da54800638f848f0d9574ac
+prune-context:fold:22044701ff89b1a117e6a3f57b124bbd38d0ff75163813bf2167556f3c6ef9b0,3bf1283e656d155450a667880d4d7dd0767d91a72d3c0d88332bb77deea3acd9,50c773fc5c2a9056f9d80b9d0cd70eee17d73dd428e9e77c3fa1660e7c69462c,56ca6d5d255af725c84dec7464552eaf21bafa7602230499994f7b40c884366c,8077301d0137b4b9a3bddc5231dc0b1fb8566605cca619d4e577694eee525ed0,d2f08b59017890ee01159f49e754f9980e5632764140734d818c00efc8915f7a,e425acf9557617c8164bed8427770bb76a449fd790b0dadbca9817576ef3e86a,e878565fc7d5b764b3f59d01c423baf56bebce94a541306798a2983296889276
+'
+_sha256_of() {
+  if command -v shasum >/dev/null 2>&1; then shasum -a 256 < "$1" 2>/dev/null | cut -d' ' -f1
+  elif command -v sha256sum >/dev/null 2>&1; then sha256sum < "$1" 2>/dev/null | cut -d' ' -f1
+  else return 1; fi
+}
+while IFS= read -r _entry; do
+  [ -n "$_entry" ] || continue
+  _rname="${_entry%%:*}"; _rest="${_entry#*:}"; _rnew="${_rest%%:*}"; _rhashes="${_rest#*:}"
+  [ -f "$TEMPLATE_DIR/.claude/skills/$_rname/SKILL.md" ] && continue   # still shipped: not retired
+  _rfile="$PROJECT/.claude/skills/$_rname/SKILL.md"
+  [ -f "$_rfile" ] || continue
+  _have="$(_sha256_of "$_rfile")" || _have=""
+  [ "${#_have}" -eq 64 ] || continue
+  case "$_have" in *[!0-9a-f]*) continue ;; esac
+  case ",$_rhashes," in
+    *",$_have,"*)
+      if [ "$_rnew" = "fold" ]; then _rwhy="use .claude/hooks/agent-log.sh fold instead"; else _rwhy="it is now /$_rnew"; fi
+      _rlink=""
+      if [ -L "$PROJECT/.claude" ] || [ -L "$PROJECT/.claude/skills" ] || [ -L "$PROJECT/.claude/skills/$_rname" ]; then
+        _rlink=" (linked: $(cd "$PROJECT/.claude/skills/$_rname" 2>/dev/null && pwd -P || echo unresolved))"
+      fi
+      printf '  megavibe retired the /%s skill (%s): .claude/skills/%s/SKILL.md is megavibe'"'"'s old copy; check the folder for files of your own before removing it%s\n' \
+        "$_rname" "$_rwhy" "$_rname" "$_rlink" ;;
+  esac
+done <<EOF
+$RETIRED_SKILLS
+EOF
+
 # --- Agents (infrastructure — always overwrite) ---
 if [ -d "$TEMPLATE_DIR/.claude/agents" ]; then
   mkdir -p "$PROJECT/.claude/agents"
@@ -497,9 +537,22 @@ if [ -d "$PROJECT" ]; then
       echo "  added $entry to .gitignore"
     fi
   done
+  # A repository that tracks the folder on purpose (tracked files AND an explicit `!megavibe-deliverables` negation
+  # in .gitignore, as an allow-list .gitignore has) is left alone: no rule appended, no warning. An appended rule
+  # after the negation would silently keep every new deliverable out of git.
+  _mvd_keep=0
+  if [ -e "$PROJECT/.git" ] && grep -qxE '!/?megavibe-deliverables(/|/\*|/\*\*|/\*\*/)?[[:space:]]*' "$PROJECT/.gitignore" &&
+     [ -n "$(git -C "$PROJECT" ls-files -- megavibe-deliverables 2>/dev/null | head -n 1)" ]; then
+    _mvd_keep=1
+  fi
   # The deliverables folder needs an EXACT rule (a comment or a negation that merely mentions the name is not one).
   # No trailing slash: "name/" matches directories only, and in a worktree the folder is a symlink.
-  if ! grep -qxE '/?megavibe-deliverables/?' "$PROJECT/.gitignore"; then
+  if [ "$_mvd_keep" = 1 ]; then
+    # new files there must not be ignored by a later rule (an earlier megavibe appended one after the negation)
+    _mvd_src=$(git -C "$PROJECT" check-ignore -v --no-index megavibe-deliverables/new-file.md 2>/dev/null | cut -f1) || _mvd_src=""
+    case "${_mvd_src#*:*:}" in '!'*) _mvd_src="" ;; esac   # the last match is a negation: new files are kept
+    [ -z "$_mvd_src" ] || echo "  warning: megavibe-deliverables/ is tracked on purpose, but new files there are still ignored by $_mvd_src; remove that line (an earlier megavibe may have appended it)" >&2
+  elif ! grep -qxE '/?megavibe-deliverables/?' "$PROJECT/.gitignore"; then
     echo "megavibe-deliverables" >> "$PROJECT/.gitignore"
     echo "  added megavibe-deliverables to .gitignore"
   fi
@@ -507,7 +560,7 @@ if [ -d "$PROJECT" ]; then
   # does not ignore the folder, append the rule again so the last match wins.
   # Only an exit status of exactly 1 means "not ignored": git answers 128 for a path behind a symlink (the folder
   # IS a symlink in a `megavibe worktree`), and that must not read as "not ignored" on every launch.
-  if [ -e "$PROJECT/.git" ]; then
+  if [ -e "$PROJECT/.git" ] && [ "$_mvd_keep" = 0 ]; then
     _probe="megavibe-deliverables"
     _rc=0; git -C "$PROJECT" check-ignore -q --no-index -- "$_probe" 2>/dev/null || _rc=$?   # (set -e: capture, never abort)
     if [ "$_rc" -eq 1 ]; then
@@ -515,7 +568,7 @@ if [ -d "$PROJECT" ]; then
       echo "  added megavibe-deliverables to .gitignore again (a later rule had overridden it)"
     fi
   fi
-  if [ -n "$(git -C "$PROJECT" ls-files -- megavibe-deliverables 2>/dev/null | head -n 1)" ]; then
+  if [ "$_mvd_keep" = 0 ] && [ -n "$(git -C "$PROJECT" ls-files -- megavibe-deliverables 2>/dev/null | head -n 1)" ]; then
     echo "  warning: megavibe-deliverables/ is already tracked by git: .gitignore does not untrack it (git rm -r --cached megavibe-deliverables)" >&2
   fi
 fi
