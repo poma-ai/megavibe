@@ -9,7 +9,7 @@ writes these keys, so a difference from the last launch is the user's.
   check   (the launcher, before each fresh launch) compare with the last seen values; print one
           line when a key was set or changed, once per change; with MEGAVIBE_DEFAULT_AUTOCLEAR=1
           remove the changed keys instead and say so. Quiet when nothing changed, on the first
-          run (it records a baseline), on a removed key, and on any error.
+          run (it records a baseline), on a removed key, and on any error except a failed auto-clear, which says so.
   show    the current values and the settings that win over them.
   clear [model|effort]   remove them (both by default): a backup copy beside the file, an
           atomic write, refusal when the file is not valid JSON. Other keys stay untouched.
@@ -45,6 +45,14 @@ class Invalid(Exception):
     pass
 
 
+def parse(raw):
+    """Strict JSON as Claude Code reads it: NaN and Infinity are refused, a UTF-8 BOM is skipped."""
+    def no_constant(c):
+        raise ValueError(f"{c} is not JSON")
+    text = raw.decode("utf-8-sig")
+    return json.loads(text, parse_constant=no_constant) if text.strip() else {}
+
+
 def read_settings():
     """(raw bytes or None, parsed dict). None/{} when the file is missing; Invalid when it is not a JSON object."""
     try:
@@ -52,11 +60,12 @@ def read_settings():
             raw = f.read()
     except FileNotFoundError:
         return None, {}
+    except OSError as e:
+        raise Invalid(f"{SETTINGS} cannot be read ({e.strerror})")
     try:
-        text = raw.decode("utf-8-sig")
-        data = json.loads(text) if text.strip() else {}
-    except (ValueError, UnicodeDecodeError) as e:
-        raise Invalid(f"{SETTINGS} is not valid JSON ({e})")
+        data = parse(raw)
+    except (ValueError, UnicodeDecodeError, RecursionError) as e:
+        raise Invalid(f"{SETTINGS} is not valid JSON ({safe(str(e))})")
     if not isinstance(data, dict):
         raise Invalid(f"{SETTINGS} is not a JSON object")
     return raw, data
@@ -141,6 +150,8 @@ def atomic_write(path, text, mode):
 
 def save_state(snap):
     s = load_state()
+    if (s.get("files") or {}).get(SETTINGS) == snap:
+        return
     s.setdefault("files", {})[SETTINGS] = snap
     atomic_write(STATE, json.dumps(s, indent=2, sort_keys=True) + "\n", 0o600)
 
@@ -290,9 +301,9 @@ def cmd_show():
                 continue
             seen.add(rp)
             try:
-                with open(p) as f:
-                    pd = json.load(f)
-            except (OSError, ValueError):
+                with open(p, "rb") as f:
+                    pd = parse(f.read())
+            except (OSError, ValueError, UnicodeDecodeError, RecursionError):
                 continue
             if not isinstance(pd, dict):
                 continue
@@ -322,10 +333,14 @@ def cmd_clear(args):
     def run():
         try:
             result["r"] = rewrite(kinds)
-            _, after = read_settings()
-            save_state(snapshot(after))
         except Invalid as e:
             result["err"] = str(e)
+            return
+        try:
+            _, after = read_settings()
+            save_state(snapshot(after))
+        except (Invalid, OSError):
+            pass  # the file is already changed; the next launch's check records it
 
     try:
         if locked(run) is None and not result:

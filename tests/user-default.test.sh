@@ -107,14 +107,32 @@ printf '%s\n' '{"model":"opus","note":"\ud800"}' > "$F"
 out=$(mv_ clear); eq "lone surrogate: clear exits 0" "$?" "0"
 eq "lone surrogate: model removed, note kept" "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("model" in d, d.get("note") == "\ud800")' "$F")" "False True"
 
+printf '%s\n' '{"model":"opus","x":NaN}' > "$F"
+mv_ clear >/dev/null; eq "NaN (not JSON) refused" "$?" "2"
+eq "NaN file untouched" "$(cat "$F")" '{"model":"opus","x":NaN}'
+python3 -c 'print("["*100000 + "]"*100000)' > "$F"
+out=$(mv_ 2>&1); eq "deep nesting: show refuses, exit 2" "$?" "2"
+case "$out" in *Traceback*) bad "deep nesting: traceback" ;; *) ok ;; esac
+rm -f "$F"; ln -s "$F" "$F"
+out=$(mv_ 2>&1); eq "symlink loop: show refuses, exit 2" "$?" "2"
+case "$out" in *Traceback*) bad "symlink loop: traceback" ;; *) ok ;; esac
+rm -f "$F"; printf '%s\n' '{"model":"opus"}' > "$F"; chk >/dev/null
+ino=$(ls -i "$H/.megavibe/state/user-default.json" | awk '{print $1}')
+chk >/dev/null
+eq "unchanged: state file not rewritten" "$(ls -i "$H/.megavibe/state/user-default.json" | awk '{print $1}')" "$ino"
+# A project pin written with a BOM is listed.
+mkdir -p "$T/.claude"; printf '\xef\xbb\xbf{"model":"haiku"}\n' > "$T/.claude/settings.json"
+case "$(mv_)" in *"model=haiku ("*"/.claude/settings.json)"*) ok ;; *) bad "BOM project pin listed" ;; esac
+rm -f "$T/.claude/settings.json"
+
 # Off switch.
 printf '%s\n' '{"model":"haiku"}' > "$F"
 eq "MEGAVIBE_DEFAULT_WATCH=0: quiet" "$(run env MEGAVIBE_DEFAULT_WATCH=0 python3 "$H/.megavibe/scripts/user-default.py" check)" ""
 
 # Concurrent launches: one warning between them.
-printf '%s\n' '{"model":"opus"}' > "$F"
+printf '%s\n' '{"model":"sonnet"}' > "$F"
 for i in 1 2 3 4 5 6; do chk > "$T/c$i" & done; wait
-eq "six concurrent checks warn once" "$(cat "$T"/c[1-6] | grep -c 'model opus')" "1"
+eq "six concurrent checks warn once" "$(cat "$T"/c[1-6] | grep -c 'model sonnet')" "1"
 
 # The launcher runs the check before routing, which reads the same file.
 a=$(grep -n 'user-default.py" check' "$REPO/megavibe" | head -1 | cut -d: -f1)
