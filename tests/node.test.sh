@@ -495,29 +495,61 @@ bash "$REPO/init.sh" "$P" > "$T/init3.log" 2>&1
 check "init.sh: ordinary /* project still ignores CLAUDE.local.md in an allowed dir" 'touch "$P/src/CLAUDE.local.md" && git -C "$P" check-ignore -q src/CLAUDE.local.md'
 check "wrapper: update path syncs megavibe-node.sh like setup.sh" 'grep -q "REPO_DIR/scripts/megavibe-node.sh" "$REPO/megavibe" && grep -q "SCRIPT_DIR/scripts/megavibe-node.sh" "$REPO/setup.sh"'
 
-# A Git-backed update sees the new node template before the next launch syncs it.
+# A Git-backed update checks the template selected for the next launch.
 fresh update
 ctl install
-UPDATE_ORIGIN="$T/update-origin"; UPDATE_CHECKOUT="$T/update-checkout"
+UPDATE_ORIGIN="$T/update-origin"; UPDATE_CHECKOUT="$T/update-checkout"; SAVED_CHECKOUT="$T/saved-checkout"
 mkdir -p "$UPDATE_ORIGIN/scripts" "$UPDATE_ORIGIN/template"
 cp "$REPO/megavibe" "$REPO/setup.sh" "$UPDATE_ORIGIN/"
 cp "$REPO/scripts/megavibe-node.sh" "$UPDATE_ORIGIN/scripts/"
 cp -R "$REPO/template/node" "$UPDATE_ORIGIN/template/"
+cp "$REPO/template/CLAUDE.md" "$UPDATE_ORIGIN/template/"
 git -C "$UPDATE_ORIGIN" init -q -b main
 git -C "$UPDATE_ORIGIN" add .
 git -C "$UPDATE_ORIGIN" -c user.name=test -c user.email=test@example.invalid commit -qm initial
 git clone -q "$UPDATE_ORIGIN" "$UPDATE_CHECKOUT"
+git clone -q "$UPDATE_ORIGIN" "$SAVED_CHECKOUT"
+printf '%s\n' "$SAVED_CHECKOUT" > "$MEGAVIBE_HOME/source-repo"
 mkdir -p "$MEGAVIBE_HOME/template"
 cp -R "$UPDATE_ORIGIN/template/node" "$MEGAVIBE_HOME/template/"
 printf '\n# changed template\n' >> "$UPDATE_ORIGIN/template/node/node.sh"
 git -C "$UPDATE_ORIGIN" -c user.name=test -c user.email=test@example.invalid commit -qam 'Update node template'
-o=$(MEGAVIBE_UPDATE_SUMMARY=0 bash "$UPDATE_CHECKOUT/megavibe" update 2>&1); RC=$?
-check "wrapper: fast-forward notices a stale node before template sync" '
-  [[ "$RC" = 0 ]] &&
-  [[ "$(printf "%s\n" "$o" | grep -c "installed node is stale")" = 1 ]] &&
-  [[ "$o" == *"Run: megavibe node install"* ]] &&
-  cmp -s "$MEGAVIBE_HOME/template/node/node.sh" "$N/node.sh" &&
+update_from_checkout() {
+  o=$(MEGAVIBE_UPDATE_SUMMARY=0 bash "$UPDATE_CHECKOUT/megavibe" update 2>&1); RC=$?
+}
+update_from_checkout
+check "wrapper: fast-forward is silent when the recorded checkout matches the node" '
+  [[ "$RC" = 0 && "$o" != *"installed node is stale"* ]] &&
+  cmp -s "$SAVED_CHECKOUT/template/node/node.sh" "$N/node.sh" &&
   ! cmp -s "$UPDATE_CHECKOUT/template/node/node.sh" "$N/node.sh"'
+
+# Invert the mismatch: only the recorded checkout is newer than the node.
+cp "$UPDATE_CHECKOUT/template/node/node.sh" "$SAVED_CHECKOUT/template/node/node.sh"
+cp "$N/node.sh" "$UPDATE_CHECKOUT/template/node/node.sh"
+cp "$N/node.sh" "$T/node-before-update"
+cp "$T/launchctl.calls" "$T/launchctl-before-update"
+update_from_checkout
+check "wrapper: reports one stale notice when only the recorded checkout differs" '
+  [[ "$RC" = 0 ]] &&
+  [[ "$(printf "%s\n" "$o" | grep "installed node is stale")" = "megavibe: installed node is stale. Launch megavibe once to sync the template. Run: megavibe node install" ]] &&
+  cmp -s "$UPDATE_CHECKOUT/template/node/node.sh" "$N/node.sh" &&
+  cmp -s "$MEGAVIBE_HOME/template/node/node.sh" "$N/node.sh" &&
+  cmp -s "$T/node-before-update" "$N/node.sh" &&
+  cmp -s "$T/launchctl-before-update" "$T/launchctl.calls" &&
+  [[ "$(cat "$MEGAVIBE_HOME/source-repo")" = "$SAVED_CHECKOUT" ]]'
+
+printf '%s\n' "$T/missing-checkout" > "$MEGAVIBE_HOME/source-repo"
+update_from_checkout
+check "wrapper: missing recorded checkout falls back to the current installed template" '
+  [[ "$RC" = 0 && "$o" != *"installed node is stale"* ]]'
+cp "$SAVED_CHECKOUT/template/node/node.sh" "$MEGAVIBE_HOME/template/node/node.sh"
+update_from_checkout
+check "wrapper: installed template mismatch needs no launch advice" '
+  [[ "$RC" = 0 ]] &&
+  [[ "$(printf "%s\n" "$o" | grep "installed node is stale")" = "megavibe: installed node is stale. Run: megavibe node install" ]]'
+mv "$N/node.sh" "$T/node-withheld"
+update_from_checkout
+check "wrapper: no installed node is silent" '[[ "$RC" = 0 && "$o" != *"installed node is stale"* ]]'
 
 check "wrapper: assistant starts pa-start.sh, not claude directly" 'sed -n "/Assistant subcommand/,/exec tmux attach/p" "$REPO/megavibe" | grep -q "bash \"\$PA_START\"" && ! sed -n "/Assistant subcommand/,/exec tmux attach/p" "$REPO/megavibe" | grep -q "claude --dangerously"'
 o=$(bash "$REPO/scripts/megavibe-node.sh" help 2>&1)

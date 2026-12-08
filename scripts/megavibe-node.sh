@@ -207,6 +207,7 @@ node_stale_files() {
 
 # Internal update check. Reading the files is safe while the LaunchAgent runs.
 cmd_notice_stale() {
+  local TPL="${2:-$TPL}"
   [[ -f "$N/node.sh" ]] || return 0
   [[ -n "$(node_stale_files)" ]] || return 0
   printf 'megavibe: installed node is stale. %sRun: megavibe node install\n' "${1:-}" >&2
