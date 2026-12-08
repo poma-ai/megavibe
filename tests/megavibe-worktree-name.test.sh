@@ -63,4 +63,19 @@ if [[ "$rc" != 1 || "$out" != *"holds files git does not track"* ]]; then
   printf 'expected a deliverables refusal (exit 1), got exit %s and output: %s\n' "$rc" "$out" >&2
   exit 1
 fi
+
+if [[ "$EUID" == 0 ]]; then
+  echo 'skip unreadable deliverables test (root can read the directory)'
+else
+  report="$deliverables/report-0-$padding"
+  chmod 0300 "$deliverables"
+  rc=0
+  out=$(cd "$TEST_CHECKOUT" && bash "$MEGAVIBE_HOME/megavibe" worktree remove review 2>&1) || rc=$?
+  chmod 0700 "$deliverables"
+  if [[ "$rc" != 1 || "$out" != *"$deliverables could not be read." || "$out" == *$'\n'* ]]; then
+    printf 'expected a one-line unreadable deliverables refusal (exit 1), got exit %s and output: %s\n' "$rc" "$out" >&2
+    exit 1
+  fi
+  [[ -f "$report" ]]
+fi
 echo 'ok'
