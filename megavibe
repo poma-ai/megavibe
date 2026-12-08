@@ -1162,7 +1162,23 @@ user_settings_file() { printf '%s\n' "${MEGAVIBE_USER_SETTINGS:-${CLAUDE_CONFIG_
 # effect, or a deliberate choice): one line, once per change; MEGAVIBE_DEFAULT_AUTOCLEAR=1 removes it.
 # Run on every launch, fresh or resumed, before the router, which reads the same file. Never blocks.
 user_default_check() {
+  [ "${MEGAVIBE_DEFAULT_WATCH:-1}" = 0 ] && return 0
   [ -f "$MEGAVIBE_HOME/scripts/user-default.py" ] || return 0
+  # Fast path, no python: the settings file is missing (no information, as in the script), or one jq
+  # call finds the watched values equal to the recorded ones. Anything else (a change, no record yet,
+  # a blank or unparsable read, a damaged record, no jq) goes to the script, which owns every rule.
+  local f st; f=$(user_settings_file); st="$MEGAVIBE_HOME/state/user-default.json"
+  case "$f" in /*) ;; *) f="$PWD/$f" ;; esac
+  [ -e "$f" ] || [ -L "$f" ] || return 0
+  if [ -f "$st" ] && command -v jq >/dev/null 2>&1 && jq -e --arg f "$f" --slurpfile st "$st" '
+      ($st[0].files[$f]) as $seen
+      | if type != "object" or $seen == null then false else
+          {model: .model, effortLevel: .effortLevel,
+           modelEffort: (.modelSettings | if type == "object" then with_entries(select((.value | type) == "object"
+             and (.value | has("effortLevel"))) | .value = .value.effortLevel) else {} end)} == $seen
+        end' "$f" >/dev/null 2>&1; then
+    return 0
+  fi
   python3 -I "$MEGAVIBE_HOME/scripts/user-default.py" check 2>/dev/null || true
 }
 

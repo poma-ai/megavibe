@@ -270,6 +270,43 @@ ud.cmd_check()' "$H/.megavibe/scripts/user-default.py" >/dev/null
 printf '%s\n' '{"model":"opus"}' > "$F"
 case "$(chk)" in *"model opus (was unset)"*) ok ;; *) bad "removal seen by an auto-clear retry is recorded" ;; esac
 
+# The launcher's fast path: one jq call decides "unchanged" without python; everything else goes to
+# the script, so the blank-read rule is the script's own. A python3 stub logs every start.
+H3="$T/h3"; mkdir -p "$H3/.claude" "$H3/.megavibe/scripts" "$T/stub"
+cp "$REPO/scripts/user-default.py" "$H3/.megavibe/scripts/"
+REALPY=$(python3 -c "import sys; print(sys.executable)")  # the interpreter itself: a shim on PATH would call the stub again
+printf '#!/bin/sh\necho x >> "%s"\nexec "%s" "$@"\n' "$T/pylog" "$REALPY" > "$T/stub/python3"; chmod +x "$T/stub/python3"
+fns=$(sed -n '/^user_settings_file()/p; /^user_default_check() {/,/^}/p' "$REPO/megavibe")
+F3="$H3/.claude/settings.json"
+lc() {  # one launch's check; prints its output, then the number of python starts
+  : > "$T/pylog"
+  local out; out=$(cd "$T" && env -u CLAUDE_CONFIG_DIR -u MEGAVIBE_USER_SETTINGS -u MEGAVIBE_DEFAULT_AUTOCLEAR -u MEGAVIBE_DEFAULT_WATCH \
+    HOME="$H3" MEGAVIBE_HOME="$H3/.megavibe" PATH="$T/stub:$PATH" "$@" bash -c "$fns"$'\nuser_default_check' 2>&1)
+  printf '%s|%s' "$out" "$(wc -l < "$T/pylog" | tr -d ' ')"
+}
+eq "fast: no settings file, no python" "$(lc)" "|0"
+printf '%s\n' '{"model":"opus","modelSettings":{"m1":{"effortLevel":"high","autoCompactWindow":1},"m2":{"x":1},"m3":"s"},"theme":"dark"}' > "$F3"
+eq "fast: first launch runs python, quiet" "$(lc)" "|1"
+eq "fast: unchanged (per-model effort, odd entries) skips python" "$(lc)" "|0"
+printf '%s\n' '{"theme":"light","model":"opus","modelSettings":{"m1":{"effortLevel":"high","autoCompactWindow":1},"m2":{"x":1},"m3":"s"}}' > "$F3"
+eq "fast: other keys changed only, skips python" "$(lc)" "|0"
+printf '%s\n' '{"model":"sonnet","modelSettings":{"m1":{"effortLevel":"high"}}}' > "$F3"
+case "$(lc)" in *"model sonnet (was opus)"*"|1") ok ;; *) bad "fast: a change runs python and warns" ;; esac
+eq "fast: after the warning, unchanged again skips python" "$(lc)" "|0"
+for blankcase in empty ws bom partial array; do
+  case $blankcase in
+    empty) : > "$F3" ;; ws) printf '  \n' > "$F3" ;; bom) printf '\xef\xbb\xbf' > "$F3" ;;
+    partial) printf '%s' '{"model":"haiku","modelSe' > "$F3" ;; array) printf '%s\n' '["model"]' > "$F3" ;;
+  esac
+  eq "fast: $blankcase read goes to the script, which stays quiet" "$(lc env MEGAVIBE_DEFAULT_AUTOCLEAR=1)" "|1"
+  printf '%s\n' '{"model":"sonnet","modelSettings":{"m1":{"effortLevel":"high"}}}' > "$F3"
+  eq "fast: content back after a $blankcase read: no change, no python, nothing removed" "$(lc env MEGAVIBE_DEFAULT_AUTOCLEAR=1)$(jq -c .model "$F3")" '|0"sonnet"'
+done
+printf '%s' '{"files":' > "$H3/.megavibe/state/user-default.json"
+eq "fast: a damaged record goes to the script" "$(lc)" "|1"
+eq "fast: the script re-recorded it, next launch skips python" "$(lc)" "|0"
+eq "fast: MEGAVIBE_DEFAULT_WATCH=0 skips everything" "$(lc env MEGAVIBE_DEFAULT_WATCH=0)" "|0"
+
 # The launcher runs the check before routing, on the fresh and the resumed path, and the router
 # reads the same settings file.
 a=$(grep -n '^user_default_check$' "$REPO/megavibe" | head -1 | cut -d: -f1)
