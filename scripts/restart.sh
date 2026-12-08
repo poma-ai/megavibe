@@ -42,64 +42,52 @@ if [ "$mode" = tasks ] && ! command -v jq >/dev/null 2>&1; then
   echo 'Registry unavailable; running tasks unknown (jq unavailable).'
   exit 0
 fi
-report_tasks() {
-  local state=".agent/LOGS/.restart-tasks.$sid.json"
-  local times=".agent/LOGS/.bg-tasks.$sid.jsonl" tasks rendered count report
-  printf 'Harness background tasks (last observed; expected to end with the session):\n'
-  if [ "${1:-}" = --stop-input ] && tasks=$(jq -ce --arg sid "$sid" '
-    select(.session_id == $sid and (.background_tasks | type == "array")) |
-    [.background_tasks[] | select(type == "object" and .status == "running")]' 2>/dev/null); then
-    : # The current Stop payload is newer than the snapshots on disk.
-  elif [ -f "$state" ]; then
-    tasks=$(cat "$state" 2>/dev/null) || tasks=''
-  elif [ -s "$times" ]; then
-    tasks=$(jq -s . "$times" 2>/dev/null) || tasks=''
-  else
-    echo 'Registry unavailable; absence is not proof that no work was running.'
+# Both preview forms use the same output limit. The snapshot stays on disk.
+preview_tasks() {
+  local snapshot=".agent/LOGS/.restart-tasks.$sid.json" source=stop rendered
+  if [ ! -e "$snapshot" ] && [ ! -L "$snapshot" ]; then
+    snapshot=".agent/LOGS/.bg-tasks.$sid.jsonl"
+    source=tool
+  fi
+  if [ ! -f "$snapshot" ] || [ -L "$snapshot" ] ||
+     { [ "$source" = tool ] && [ ! -s "$snapshot" ]; }; then
+    echo 'Registry unavailable; running tasks unknown.'
     return
   fi
-  if rendered=$(printf '%s' "$tasks" | jq -er --arg mode "${1:-}" '
-    if type != "array" then error("invalid task registry")
-    elif length == 0 then "No running tasks observed."
-    else .[] |
-      (.id | tostring | gsub("[^A-Za-z0-9_-]"; "?") | .[:128]) as $id |
-      ((.started // .startTime) | if type == "number" then . else "unknown" end) as $start |
-      if $mode == "--stop-input" then "- \($id), start: \($start)"
-      else
-        ((.path // .outputFile // "unknown") |
-          if type == "string" and startswith("/") and (test("(?i)key|token|secret|password|auth|bearer|://|[[:cntrl:]]") | not)
-          then .[:256] else "[omitted]" end) as $path |
-        "- \($id): [command and environment omitted]\n  start: \($start); output: \($path)"
-      end
-    end' 2>/dev/null); then
-    if [ "${1:-}" = --stop-input ] && [ "$rendered" != "No running tasks observed." ]; then
-      count=$(printf '%s\n' "$rendered" | wc -l | tr -d '[:space:]')
-      printf '%s running.\n' "$count"
-      if [ "$count" -gt 10 ]; then
-        report=".agent/LOGS/.restart-notice.$sid.txt"
-        head -n 10 <<< "$rendered"
-        if mkdir -p .agent/LOGS && printf '%s\n' "$rendered" > "$report.tmp.$$" &&
-           mv -f "$report.tmp.$$" "$report"; then
-          printf 'Full inventory: %s\n' "$report"
-        else
-          printf 'Full inventory could not be saved. Check this session’s harness task list.\n'
-        fi
-      else
-        printf '%s\n' "$rendered"
-      fi
-      return 3 # Internal Stop preview: live tasks defer the offer.
-    fi
-    printf '%s\n' "$rendered"
+  if rendered=$(jq -ers --arg source "$source" '
+    (if $source == "tool" then .
+     elif length == 1 and (.[0] | type == "array") then .[0]
+     else error("invalid task snapshot") end) |
+    if any(.[]; type != "object") then error("invalid task record") else . end |
+    "\(length) running tasks last observed (expected to end with the session).",
+    (.[:8][] |
+      (.id | tostring | .[:128] | gsub("[^A-Za-z0-9_-]"; "?")) as $id |
+      ((.started // .startTime) | if type == "number" then tostring | .[:32] else "unknown" end) as $start |
+      ((.path // .outputFile) |
+        if type == "string" and startswith("/") and
+          (test("(?i)key|token|secret|password|auth|bearer|://|[[:cntrl:]]") | not)
+        then .[:96] else "[omitted]" end) as $path |
+      "- \($id), start: \($start), output: \($path)")
+  ' "$snapshot" 2>/dev/null); then
+    printf '%s\nSnapshot: %s\n' "$rendered" "$snapshot"
   else
-    echo 'Registry unreadable.'
+    printf 'Registry unreadable; running tasks unknown. Snapshot: %s\n' "$snapshot"
   fi
 }
-if [ "$mode" = tasks ] && [ -n "$sid" ]; then
-  valid_id "$sid" && [ -d .agent ] || exit 1
-  report_tasks "$supplied_pid"
-  exit 0
-fi
-case "$mode" in tasks|request|capture|complete|cancel|replace|show|active) ;; *) exit 2 ;; esac
+case "$mode" in
+  tasks)
+    case "${3:-}" in ''|full|--full) ;; *) exit 2 ;; esac
+    [ "$#" -le 3 ] || exit 2
+    if [ "$sid" = --full ]; then sid=''; fi
+    if [ -n "$sid" ]; then
+      valid_id "$sid" && [ -d .agent ] || exit 1
+      preview_tasks
+      exit 0
+    fi
+    ;;
+  request|capture|complete|cancel|replace|show|active) ;;
+  *) exit 2 ;;
+esac
 # The nearest registered process wins even when its session ID differs. Never
 # climb past a child Claude to claim its parent's request, including after /clear.
 pid=''; current_sid=''
@@ -128,8 +116,11 @@ else
 fi
 if [ "$mode" = tasks ]; then
   sid=$current_sid
-  valid_id "$sid" && [ -d .agent ] || { echo 'Registry unavailable; current session ID could not be established.'; exit 1; }
-  report_tasks
+  if valid_id "$sid" && [ -d .agent ]; then
+    preview_tasks
+  else
+    echo 'Registry unavailable; running tasks unknown (current session ID could not be established).'
+  fi
   exit 0
 fi
 if [ "$mode" = request ]; then
@@ -316,8 +307,7 @@ processes() {
     split("\n") | map(capture("^ *(?<pid>[0-9]+) +(?<ppid>[0-9]+) +(?<start>[^ ]+ +[^ ]+ +[0-9]+ +[^ ]+ +[0-9]+) +(?<command>.*)$")? |
       .command = (try (.command | capture("^(?<exe>[A-Za-z0-9_./-]+)(?: |$)").exe | .[:256]) catch "[omitted]"))') || return 1
   old=$(cat "$dir/restart-processes.json" 2>/dev/null || echo '[]')
-  printf '%s\n%s\n' "$rows" "$old" | jq -cs --arg pid "$pid" '
-    .[0] as $rows | .[1] as $old |
+  jq -nc --argjson rows "$rows" --argjson old "$old" --arg pid "$pid" '
     def under($p; $root; $seen):
       if $p == $root then true elif ($seen | index($p)) != null then false else
         [$rows[] | select(.pid == $p and .ppid != "1")] as $r |
@@ -337,8 +327,17 @@ fi
 printf '%s\n' "$observed" > "$dir/restart-processes.json.tmp.$$"
 mv "$dir/restart-processes.json.tmp.$$" "$dir/restart-processes.json"
 {
-  printf 'Session %s — captured %s\n\n' "$sid" "$(date -u +%FT%TZ)"
-  report_tasks
+  printf 'Session %s — captured %s\n\nHarness background tasks (last observed; expected to end with the session):\n' "$sid" "$(date -u +%FT%TZ)"
+  state=".agent/LOGS/.restart-tasks.$sid.json"
+  times=".agent/LOGS/.bg-tasks.$sid.jsonl"
+  if [ -f "$state" ] || [ -f "$times" ]; then
+    # A Stop registry, including an empty one, supersedes older tool records.
+    if [ -f "$state" ]; then tasks=$(cat "$state"); else tasks=$(jq -s . "$times"); fi
+    printf '%s' "$tasks" | jq -r '.[] |
+      "- \(.id | tostring | gsub("[^A-Za-z0-9_-]"; "?") | .[:128]): [command and environment omitted]\n  start: \((.started // .startTime) | if type == "number" then . else "unknown" end); output: \((.path // .outputFile // "unknown") | if startswith("/") and (test("(?i)key|token|secret|password|auth|bearer|://") | not) then .[:256] else "[omitted]" end)"' || echo 'Registry unreadable.'
+  else
+    echo 'Registry unavailable; absence is not proof that no work was running.'
+  fi
   printf '\nObserved child processes (executable only, arguments omitted):\n'
   [ -z "$scan_note" ] || printf '%s\n' "$scan_note"
   printf '%s' "$observed" | jq -r '.[] | "- PID \(.pid), started \(.start): \(.command)\n  \(.lifetime)"'
