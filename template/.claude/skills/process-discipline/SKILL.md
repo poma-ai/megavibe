@@ -18,9 +18,15 @@ Avoid:
 - `setsid`, `screen -dm`, anything that detaches by design
 
 Use one of these instead:
-- **Bash `run_in_background`** (Claude Code's own backgrounding) — bound to the session, cleaned up when the session ends. Right for short-lived work the parent will check on.
+- **Bash `run_in_background`** (Claude Code's own backgrounding) — bound to the session, cleaned up when the session ends. Use it with a heartbeat per call for shorter parallel Codex calls.
 - **Foreground in a terminal the user is watching** — for things you want them to see in real time.
-- **Named tmux session** — the default for jobs expected to take more than about 10 minutes or to outlive Claude. Put the command, working directory and log handling in a launcher script. Start it with `tmux new-session -d -s <project>-<purpose> bash ./run-job.sh` from the project directory, substituting a name and script path for this job. Report the session name and log path so the user can check it. This works in a single repository and needs no node setup. Choose this launch path explicitly for each job.
+- **Named tmux session** — the default for jobs expected to take more than about 10 minutes or to outlive Claude. Put the command, working directory and log handling in a launcher script. Start it with `tmux new-session -d -s <project>-<purpose> bash ./run-job.sh` from the project directory, substituting a name and script path for this job. Report the session name and log path so the user can check it.
+
+Before you offer a restart or say the session is at rest, check your transcript
+and this session's harness task list when available. List the running background
+tasks you started here (background Bash, async agents, Monitors, named tmux
+sessions) and say which would end with the session. If you cannot establish the
+list, say so instead of calling the session at rest.
 
 **A Claude session you start from a session carries its parent.** `megavibe` records every launch in `~/.megavibe/launches/<pid>.json` with the session that started it, so a session viewer can nest the child under its parent. A launch that is your own child process (from your Bash tool) needs nothing: the wrapper uses `CLAUDE_CODE_SESSION_ID` while an ancestor process is that session's registered process (`~/.claude/sessions/<pid>.json` names that id). A launch that is not your child but runs on this machine (tmux, a LaunchAgent) must say whose it is: prefix it with `MEGAVIBE_PARENT_SESSION=$CLAUDE_CODE_SESSION_ID`, as in `tmux new -d -s <name> env MEGAVIBE_PARENT_SESSION=$CLAUDE_CODE_SESSION_ID megavibe ...`. Expand the variable in your own shell (unquoted or in double quotes), never inside a single-quoted tmux command string: tmux runs that string in the server's environment, which can hold a stale session id. `megavibe node session start` sets it for the windows it opens, so use that for repo sessions on a node instead of a bare tmux call. The linkage is same-machine only: a parent on another host (ssh) is not in the local registry, so do not set it there. A helper meant to outlive your session gets `MEGAVIBE_PARENT_SESSION=` (empty), or it is reported as an orphan once you end. Without it the child shows up unrelated (a stale id a tmux server handed on is ignored, not believed). `MEGAVIBE_PARENT_SESSION=` (empty) means no parent.
 

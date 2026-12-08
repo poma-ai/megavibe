@@ -109,11 +109,9 @@ helper request registry 100 >/dev/null
 printf '{"hook_event_name":"Stop","session_id":"registry","background_tasks":[{"id":"monitor1","status":"running","command":"watch-output","startTime":44,"outputFile":"/example/watch.output"},{"id":"done1","status":"completed","command":"finished"}]}' | bash "$REPO/template/.claude/hooks/watch-background.sh"
 helper capture registry 100
 check 'registry captures task metadata without commands, excludes completed tasks' 'grep -q monitor1 .agent/sessions/registry/restart-handover.txt && ! grep -q finished .agent/sessions/registry/restart-handover.txt && grep -q "start: 44" .agent/sessions/registry/restart-handover.txt'
-before=$(helper tasks)
 cp .agent/LOGS/.restart-tasks.registry.json "$T/registry-before"
-printf '{"hook_event_name":"Stop","session_id":"registry","transcript_path":"/example/registry/subagents/agent-worker.jsonl","background_tasks":[{"id":"worker-only","status":"running"}]}' | bash "$REPO/template/.claude/hooks/watch-background.sh"
+printf '{"hook_event_name":"Stop","session_id":"registry","transcript_path":"/example/registry/subagents/agent-worker.jsonl","background_tasks":[]}' | bash "$REPO/template/.claude/hooks/watch-background.sh"
 check 'subagent Stop cannot erase parent registry snapshot' 'cmp -s "$T/registry-before" .agent/LOGS/.restart-tasks.registry.json'
-check 'default preview excludes work from a subagent transcript with the same session ID' '[[ "$before" == *monitor1* && "$before" != *worker-only* ]] && [ "$(helper tasks)" = "$before" ]'
 # SessionEnd captures on an armed restart, while ordinary exits stay inert.
 rm -f "$MEGAVIBE_RESTART_MARKER"
 printf '{"session_id":"ordinary"}' | bash "$REPO/template/.claude/hooks/on-session-end.sh"
@@ -129,44 +127,6 @@ helper request before-clear 100 >/dev/null
 printf '{"sessionId":"after-clear"}' > "$CLAUDE_CONFIG_DIR/sessions/100.json"
 printf '{"session_id":"after-clear"}' | bash "$REPO/template/.claude/hooks/on-session-end.sh"
 check 'changed conversation at exit cancels the old request' '[ "$(jq -r .state "$MEGAVIBE_RESTART_MARKER")" = cancelled ] && [ -z "$(helper show before-clear || true)" ] && grep -q not-restarted .agent/sessions/before-clear/restart-handover.status'
-# Preview reads only existing evidence for the selected session.
-rm -f "$MEGAVIBE_RESTART_MARKER"
-printf '{"sessionId":"preview"}' > "$CLAUDE_CONFIG_DIR/sessions/100.json"
-printf '{"id":"own-job","started":123}
-' > .agent/LOGS/.bg-tasks.preview.jsonl
-printf '[{"id":"other-job"}]
-' > .agent/LOGS/.restart-tasks.other.json
-out=$(helper tasks)
-check 'preview defaults to the owning session and reads its tool observations' '[[ "$out" == *"1 running"* && "$out" == *own-job* && "$out" != *other-job* && "$out" == *".bg-tasks.preview.jsonl"* ]] && [ "$(helper tasks preview)" = "$out" ]'
-check 'preview is read-only before arming' '[ ! -e "$MEGAVIBE_RESTART_MARKER" ] && [ ! -d .agent/sessions/preview ] && [ ! -e .agent/LOGS/.restart-tasks.preview.json ]'
-check 'preview with no session evidence never falls back to another session' '[[ "$(helper tasks missing)" == *"running tasks unknown"* ]]'
-printf '[]
-' > .agent/LOGS/.restart-tasks.preview.json
-out=$(helper tasks preview)
-check 'an empty Stop snapshot supersedes older tool observations' '[[ "$out" == *"0 running"* && "$out" != *own-job* ]]'
-printf 'malformed
-' > .agent/LOGS/.restart-tasks.preview.json
-check 'unreadable Stop snapshot reports unknown' '[[ "$(helper tasks preview)" == *"running tasks unknown"* ]]'
-
-large_snapshot=.agent/LOGS/.restart-tasks.large.json
-jq -nc '[range(8000) | {id:("job-\(.)-" + ("x"*150)), path:("/example/" + ("z"*200)), started:123}]' > "$large_snapshot"
-cp "$large_snapshot" "$T/large-before"
-for form in "" full; do
-  helper tasks large ${form:+"$form"} > "$T/large-preview"
-  check "large preview (${form:-default}) reports total, bounded excerpt and snapshot" '
-    [ "$(wc -c < "$T/large-preview")" -lt 4000 ] &&
-    grep -q "^8000 running" "$T/large-preview" &&
-    grep -q "^- job-0-" "$T/large-preview" &&
-    ! grep -q "job-7999-" "$T/large-preview" &&
-    grep -Fxq "Snapshot: $large_snapshot" "$T/large-preview" &&
-    cmp -s "$large_snapshot" "$T/large-before"'
-done
-
-mkdir "$T/no-jq"
-rc=0
-out=$(PATH="$T/no-jq" /bin/bash "$REPO/scripts/restart.sh" tasks 2> "$T/no-jq-errors") || rc=$?
-check 'default preview reports unknown with jq absent' '[ "$rc" = 0 ] && [[ "$out" == *"running tasks unknown (jq unavailable)"* ]] && [ ! -s "$T/no-jq-errors" ]'
-check 'explicit preview gives the same unknown result' '[ "$out" = "$(PATH="$T/no-jq" /bin/bash "$REPO/scripts/restart.sh" tasks preview)" ]'
 # PostToolUse evidence supplies task id/start time even before the next Stop.
 export MEGAVIBE_BG_WATCH=1
 printf '{"sessionId":"posttool"}' > "$CLAUDE_CONFIG_DIR/sessions/100.json"
@@ -313,7 +273,6 @@ update_lock_pid() { :; }
 record_launch() { echo recorded >> "$FIXTURE/recorded"; }
 rc_name_prefix() { echo fixture; }
 compute_router_args() { :; }
-user_default_check() { :; }
 compact_window_setup() { COMPACT_LINE=""; COMPACT_CARRY_ARGS=(); }
 launch_claude() {
   bash -c 'echo "$PPID"' > "$FIXTURE/child-pid"

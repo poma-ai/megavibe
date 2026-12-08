@@ -12,13 +12,11 @@ Start this skill only when the user types `/megavibe-restart`. The model may off
 
 Update megavibe and resume this conversation with new hooks, rules, and skills.
 
-1. List this session’s running background tasks first. Run the read-only preview,
-   check Claude Code’s session-local background task registry, and say which
-   tasks would end with this session. Treat missing evidence as unknown.
-
-```bash
-bash "${MEGAVIBE_HOME:-$HOME/.megavibe}/scripts/restart.sh" tasks
-```
+1. Check your own transcript for running tasks you started in this session
+   (Bash `run_in_background`, async agents, Monitors, and named tmux sessions).
+   Check this session's harness task list when available and verify any tmux
+   sessions by name. List the running tasks and say which would end with the
+   session. If you cannot establish the list, report it as unknown.
 
 2. Prepare this session’s handover and scoped restart marker:
 
@@ -52,16 +50,16 @@ Survival labels are expectations only; verify each PID and start time.
 Observations can be incomplete and do not prove an unlisted job stopped.
 
 3. **Append your own notes to that file before exiting.** Include non-megavibe
-background work the registry cannot explain: scheduled prompts you created
+background work the handover capture cannot explain: scheduled prompts you created
 (including `/watch`), Monitor heartbeats, servers started for tests, long jobs
 in named tmux sessions, and anything detached. For each, write its purpose,
 task ID/PID/tmux name, output location, how to check it, and how to restart or
 re-arm it if still needed. Do not include credentials or environment values.
 Do not blindly relaunch a job that may survive.
 
-4. Before asking the user to exit, recheck and list the running tasks first in your reply. Then say:
+4. Repeat the task check in step 1 before asking the user to exit. Then say:
 
-> Handover saved. Once the listed work is ready to stop, type `/exit` to complete the restart. The wrapper updates,
+> Handover saved. When ready, type `/exit` to complete the restart. The wrapper updates,
 > syncs hooks/rules/skills, and resumes this conversation by session ID
 > (on MODEL / at LEVEL, when a switch was given).
 

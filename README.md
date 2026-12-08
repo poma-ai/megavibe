@@ -736,14 +736,9 @@ text are omitted**, which also removes secret option values, assignments,
 authorization headers and URL userinfo. Environment values are never recorded.
 Restart files are owner-only. Do not put credentials in authored notes.
 
-Before offering a restart or reporting that a session is at rest, list its
-running background tasks and say which would end with it. Check Claude Code’s
-session-local background task registry. The read-only `restart.sh tasks` preview
-uses the current session ID by default or accepts an explicit session ID.
-It reports the last observed count, up to eight entries, and the path to the
-existing snapshot. The same limit applies to `restart.sh tasks SESSION_ID full`.
-Missing evidence means the running tasks are unknown. For jobs expected to take
-more than about 10 minutes, default to a launcher script in a named tmux session.
+Before Claude offers a restart or says the session is at rest, it lists the
+running background tasks it started in that session and says which would end
+with it. If it cannot establish the list, it reports that uncertainty.
 
 Process observation runs only during an explicit capture, never on ordinary
 Stop hooks. Restart-specific task metadata is retained only while this session
