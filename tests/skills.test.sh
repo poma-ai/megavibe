@@ -610,6 +610,8 @@ retro_pipeline_ok() {
     '{"type":"user","message":{"content":"password hunter2"}}' \
     '{"type":"user","message":{"content":"curl --proxy-user demo:dummy"}}' \
     '{"type":"user","message":{"content":"Cookie: sid=demo"}}' \
+    "{\"type\":\"user\",\"message\":{\"content\":\"curl '--user=demo5:x'\"}}" \
+    "{\"type\":\"user\",\"message\":{\"content\":\"curl '-udemo6:x'\"}}" \
     '{"type":"user","message":{"content":"curl --cert client.pem:demo2 --proxy-pass demo3"}}' \
     '{"type":"user","message":{"content":[{"type":"tool_result"}]}}' \
     "{\"type\":\"user\",\"message\":{\"content\":\"$long\"}}" \
