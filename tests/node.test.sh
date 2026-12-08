@@ -492,6 +492,8 @@ cat > "$B/claude" <<'EOF'
 #!/bin/bash
 if [[ "$*" == "auth status" ]]; then
   printf '%s\n' '{"loggedIn":true}'
+else
+  printf '%s\n' 'Claude launched'
 fi
 EOF
 launch() {
@@ -499,32 +501,50 @@ launch() {
   (cd "$PROJECT" && env -i HOME="$HOME" MEGAVIBE_HOME="$MEGAVIBE_HOME" \
     CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" PATH="$PATH" \
     MEGAVIBE_ROUTER=0 MEGAVIBE_STYLE=0 MEGAVIBE_SCRATCH_FOLLOWS_PROJECT=0 \
-    bash "$MEGAVIBE_HOME/megavibe" </dev/null) >"$T/launch.out" 2>"$T/launch.err" || RC=$?
+    bash "$MEGAVIBE_HOME/megavibe" </dev/null) >"$T/launch.out" || RC=$?
+}
+launch_closed_stderr() {
+  # Keep the reader open until the writer has opened, then wait for it to close.
+  read -r <"$T/launch.pipe" &
+  local reader=$!
+  exec 8>"$T/launch.pipe" || exit 2
+  printf '\n' >&8 || exit 2
+  wait "$reader" || exit 2
+  launch 2>&8
+  exec 8>&-
 }
 notice='megavibe: installed node is stale. Run: megavibe node install'
-launch
+launch 2>"$T/launch.err"
 check "launch notice: current node is silent" '[[ "$RC" = 0 && ! -s "$T/launch.err" ]]'
+mkfifo "$T/launch.pipe" || exit 2
+launch_closed_stderr
+current_rc=$RC
+check "launch notice: current node launches Claude with closed stderr" '
+  [[ "$current_rc" = 0 ]] && grep -Fxq "Claude launched" "$T/launch.out"'
 for file in node.sh pa-start.sh CLAUDE.md; do
   cp "$N/$file" "$T/$file.before"
   printf '\n# new template\n' >> "$SOURCE/template/node/$file"
 done
-launch
+launch 2>"$T/launch.err"
 check "launch notice: one stderr line for multiple stale files after sync" '
   [[ "$RC" = 0 && "$(cat "$T/launch.err")" = "$notice" ]] &&
   [[ "$(wc -l < "$T/launch.err")" -eq 1 ]] &&
   ! grep -Fq "$notice" "$T/launch.out" &&
   cmp -s "$SOURCE/template/node/node.sh" "$MEGAVIBE_HOME/template/node/node.sh"'
+launch_closed_stderr
+check "launch notice: stale node launches Claude with closed stderr (exit $RC)" '
+  [[ "$RC" = "$current_rc" ]] && grep -Fxq "Claude launched" "$T/launch.out"'
 check "launch notice: leaves node files and launchctl alone" '
   cmp -s "$T/node.sh.before" "$N/node.sh" &&
   cmp -s "$T/pa-start.sh.before" "$N/pa-start.sh" &&
   cmp -s "$T/CLAUDE.md.before" "$N/CLAUDE.md" &&
   cmp -s "$T/launchctl-before-launch" "$T/launchctl.calls"'
 mv "$N/node.sh" "$T/node-withheld"
-launch
+launch 2>"$T/launch.err"
 check "launch notice: no installed node is silent" '[[ "$RC" = 0 && ! -s "$T/launch.err" ]]'
 mv "$T/node-withheld" "$N/node.sh"
 mv "$SOURCE/template/node/is-stale.sh" "$T/helper-withheld"
-launch
+launch 2>"$T/launch.err"
 check "launch notice: missing helper in synced template is silent" '
   [[ "$RC" = 0 && ! -s "$T/launch.err" && ! -e "$MEGAVIBE_HOME/template/node/is-stale.sh" ]]'
 
