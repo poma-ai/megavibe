@@ -871,6 +871,9 @@ fi
 [ -n "${MEGAVIBE_HOME:-}" ] || { err "MEGAVIBE_HOME is empty — refusing to rm -rf"; exit 1; }
 atomic_install_dir "$SCRIPT_DIR/template" "$MEGAVIBE_HOME/template"
 ok "~/.megavibe/ synced"
+if [[ -f "$MEGAVIBE_HOME/node/node.sh" && -f "$SCRIPT_DIR/scripts/megavibe-node.sh" ]]; then
+  MEGAVIBE_HOME="$MEGAVIBE_HOME" bash "$SCRIPT_DIR/scripts/megavibe-node.sh" --notice-stale || true
+fi
 
 
 # Initialize personal assistant project (standard megavibe dir)

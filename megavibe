@@ -790,6 +790,10 @@ do_update() {
       echo "$new_head" > "$MEGAVIBE_HOME/.update-applied" 2>/dev/null || true
       collect_changelog "$src" "$old_head" "$new_head"
     fi
+    if [[ -f "$MEGAVIBE_HOME/node/node.sh" && -f "$src/scripts/megavibe-node.sh" ]]; then
+      MEGAVIBE_HOME="$MEGAVIBE_HOME" bash "$src/scripts/megavibe-node.sh" --notice-stale \
+        "Launch megavibe once to sync the template. " || true
+    fi
   else
     echo -e "${BOLD}Updating from GitHub...${RESET}"
     echo ""
@@ -801,6 +805,9 @@ do_update() {
     new_hash=$(curl -sfL -H "Accept: application/vnd.github.sha" "$GITHUB_API" 2>/dev/null || echo "")
     if [ -n "$old_hash" ] && [ -n "$new_hash" ] && [ "$old_hash" = "$new_hash" ]; then
       echo -e "  ${GREEN}Already up to date.${RESET}"
+      if [[ -f "$MEGAVIBE_HOME/node/node.sh" && -f "$MEGAVIBE_HOME/scripts/megavibe-node.sh" ]]; then
+        MEGAVIBE_HOME="$MEGAVIBE_HOME" bash "$MEGAVIBE_HOME/scripts/megavibe-node.sh" --notice-stale || true
+      fi
     else
       local tmpdir
       tmpdir=$(mktemp -d)
@@ -2120,6 +2127,9 @@ if [ -n "$SOURCE_TEMPLATE" ] && [ -f "$SOURCE_TEMPLATE/CLAUDE.md" ]; then
     # Sync template to ~/.megavibe/. Guard before rm -rf.
     [ -n "${MEGAVIBE_HOME:-}" ] || { echo "ERROR: MEGAVIBE_HOME is empty — refusing to rm -rf" >&2; exit 1; }
     atomic_install_dir "$SOURCE_TEMPLATE" "$MEGAVIBE_HOME/template"
+    if [[ -f "$MEGAVIBE_HOME/node/node.sh" && -f "$REPO_DIR/scripts/megavibe-node.sh" ]]; then
+      MEGAVIBE_HOME="$MEGAVIBE_HOME" bash "$REPO_DIR/scripts/megavibe-node.sh" --notice-stale || true
+    fi
   fi
 
   # Surgical-replace the protocol block in ~/.claude/CLAUDE.md when CLAUDE.md

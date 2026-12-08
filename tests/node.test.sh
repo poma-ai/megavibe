@@ -75,6 +75,24 @@ ctl install
 check "install twice: all skip, node.conf kept ($o)" '[ "$RC" = 0 ] && [[ "$o" != *wrote* ]] && grep -q "^PA_MODEL=opus" "$N/node.conf"'
 touch "$T/loaded"; ctl install
 check "install, loaded and unchanged: no launchctl line" '[[ "$o" == *"is loaded"* ]] && [[ "$o" != *"launchctl bootstrap"* ]]'
+ctl --notice-stale
+check "update notice: current node is silent" '[[ "$RC" = 0 && -z "$o" ]]'
+for f in pa-start.sh node.sh CLAUDE.md; do
+  printf '\n# older file\n' >> "$N/$f"
+  cp "$N/$f" "$T/$f.before"
+done
+cp "$T/launchctl.calls" "$T/launchctl.before"
+ctl --notice-stale
+check "update notice: one line for multiple stale files" '[[ "$RC" = 0 && "$o" = "megavibe: installed node is stale. Run: megavibe node install" ]]'
+check "update notice: leaves node files and the loaded agent alone" '
+  cmp -s "$T/launchctl.before" "$T/launchctl.calls" &&
+  cmp -s "$T/pa-start.sh.before" "$N/pa-start.sh" &&
+  cmp -s "$T/node.sh.before" "$N/node.sh" &&
+  cmp -s "$T/CLAUDE.md.before" "$N/CLAUDE.md" &&
+  [[ ! -e "$N/pa-start.sh.prev" && ! -e "$N/node.sh.prev" && ! -e "$N/CLAUDE.md.prev" ]]'
+ctl install
+ctl --notice-stale
+check "update notice: silent after explicit refresh" '[[ "$RC" = 0 && -z "$o" ]]'
 ctl install --memory bogus
 check "install --memory bogus: refused before writing switches" '[ "$RC" = 1 ] && [ ! -e "$N/memory.push" ] && [ ! -e "$N/memory.pull" ]'
 ctl install --memory
@@ -108,7 +126,9 @@ ctl memory pull; ctl pa on
 check "pa on on a standby: refused, points to takeover" '[ "$RC" = 1 ] && [ ! -e "$N/pa.on" ] && [[ "$o" == *takeover* ]]'
 ctl memory none
 ctl bogus; check "unknown subcommand: exit 1" '[ "$RC" = 1 ]'
-fresh 1b; ctl status
+fresh 1b; ctl --notice-stale
+check "update notice: no node is silent" '[[ "$RC" = 0 && -z "$o" && ! -e "$N" && ! -e "$T/launchctl.calls" ]]'
+ctl status
 check "status before install: says not installed, exit 0" '[ "$RC" = 0 ] && [[ "$o" == *"not installed"* ]]'
 ctl pa on; check "pa on before install: refused" '[ "$RC" = 1 ]'
 
@@ -474,6 +494,31 @@ P="$T/plainproj"; mkdir -p "$P/src"; git -C "$P" init -q; printf '/*\n!/src/\n' 
 bash "$REPO/init.sh" "$P" > "$T/init3.log" 2>&1
 check "init.sh: ordinary /* project still ignores CLAUDE.local.md in an allowed dir" 'touch "$P/src/CLAUDE.local.md" && git -C "$P" check-ignore -q src/CLAUDE.local.md'
 check "wrapper: update path syncs megavibe-node.sh like setup.sh" 'grep -q "REPO_DIR/scripts/megavibe-node.sh" "$REPO/megavibe" && grep -q "SCRIPT_DIR/scripts/megavibe-node.sh" "$REPO/setup.sh"'
+
+# A Git-backed update sees the new node template before the next launch syncs it.
+fresh update
+ctl install
+UPDATE_ORIGIN="$T/update-origin"; UPDATE_CHECKOUT="$T/update-checkout"
+mkdir -p "$UPDATE_ORIGIN/scripts" "$UPDATE_ORIGIN/template"
+cp "$REPO/megavibe" "$REPO/setup.sh" "$UPDATE_ORIGIN/"
+cp "$REPO/scripts/megavibe-node.sh" "$UPDATE_ORIGIN/scripts/"
+cp -R "$REPO/template/node" "$UPDATE_ORIGIN/template/"
+git -C "$UPDATE_ORIGIN" init -q -b main
+git -C "$UPDATE_ORIGIN" add .
+git -C "$UPDATE_ORIGIN" -c user.name=test -c user.email=test@example.invalid commit -qm initial
+git clone -q "$UPDATE_ORIGIN" "$UPDATE_CHECKOUT"
+mkdir -p "$MEGAVIBE_HOME/template"
+cp -R "$UPDATE_ORIGIN/template/node" "$MEGAVIBE_HOME/template/"
+printf '\n# changed template\n' >> "$UPDATE_ORIGIN/template/node/node.sh"
+git -C "$UPDATE_ORIGIN" -c user.name=test -c user.email=test@example.invalid commit -qam 'Update node template'
+o=$(MEGAVIBE_UPDATE_SUMMARY=0 bash "$UPDATE_CHECKOUT/megavibe" update 2>&1); RC=$?
+check "wrapper: fast-forward notices a stale node before template sync" '
+  [[ "$RC" = 0 ]] &&
+  [[ "$(printf "%s\n" "$o" | grep -c "installed node is stale")" = 1 ]] &&
+  [[ "$o" == *"Run: megavibe node install"* ]] &&
+  cmp -s "$MEGAVIBE_HOME/template/node/node.sh" "$N/node.sh" &&
+  ! cmp -s "$UPDATE_CHECKOUT/template/node/node.sh" "$N/node.sh"'
+
 check "wrapper: assistant starts pa-start.sh, not claude directly" 'sed -n "/Assistant subcommand/,/exec tmux attach/p" "$REPO/megavibe" | grep -q "bash \"\$PA_START\"" && ! sed -n "/Assistant subcommand/,/exec tmux attach/p" "$REPO/megavibe" | grep -q "claude --dangerously"'
 o=$(bash "$REPO/scripts/megavibe-node.sh" help 2>&1)
 check "help: whole header, ends with the never-stops line" '[[ "$o" == *"tells the user which one to end."* ]]'

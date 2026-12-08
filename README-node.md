@@ -25,7 +25,7 @@ Switch files in `~/.megavibe/node/` (set them with the commands, not by hand):
 | `memory.push` | `megavibe node memory push` | This Mac writes the memory repo: commit what changed, push. |
 | `memory.pull` | `megavibe node memory pull` | This Mac keeps a standby copy: fetch and fast-forward only, never while a PA runs or is set to run here. |
 
-`megavibe node status` shows all of it, plus whether the installed scripts differ from the template (re-run `install` after an update to refresh them; `node.conf` and the switches are kept).
+`megavibe node status` shows all of it, including which installed node files differ from the template. `megavibe update` prints a notice when the installed node is stale. For a Git checkout, launch Megavibe once after updating to sync the template. Run `megavibe node install` to refresh `pa-start.sh`, `node.sh`, and `CLAUDE.md`. It keeps replaced files as `.prev` copies and preserves `node.conf` and the switches.
 
 ## When the PA or a session dies
 
