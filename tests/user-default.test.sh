@@ -170,6 +170,16 @@ eq "content back: unchanged value kept" "$(val .model)" '"opus"'
 printf '%s' '{"model":"sonnet","theme":"da' > "$F"
 mv_ clear >/dev/null; eq "partial read: clear refuses" "$?" "2"
 eq "partial read: file untouched" "$(cat "$F")" '{"model":"sonnet","theme":"da'
+# A BOM-only file and a briefly missing file are blank reads too; clear never takes its first baseline from one.
+printf '\xef\xbb\xbf' > "$F"
+eq "BOM-only read: quiet" "$(run env MEGAVIBE_DEFAULT_AUTOCLEAR=1 python3 "$H/.megavibe/scripts/user-default.py" check)" ""
+mv "$F" "$T/aside.json"
+eq "missing read: quiet" "$(chk)" ""
+mv "$T/aside.json" "$F"; printf '%s\n' '{"model":"opus","theme":"dark"}' > "$F"
+eq "content back after BOM-only and missing reads: no auto-clear" "$(run env MEGAVIBE_DEFAULT_AUTOCLEAR=1 python3 "$H/.megavibe/scripts/user-default.py" check)$(val .model)" '"opus"'
+H2="$T/h2"; mkdir -p "$H2/.claude"; : > "$H2/.claude/settings.json"
+(cd "$T" && env -u CLAUDE_CONFIG_DIR -u MEGAVIBE_USER_SETTINGS HOME="$H2" MEGAVIBE_HOME="$H2/.megavibe" python3 "$H/.megavibe/scripts/user-default.py" clear >/dev/null 2>&1)
+eq "clear on an empty file with no baseline records none" "$([ -e "$H2/.megavibe/state/user-default.json" ] && jq -c '.files | length' "$H2/.megavibe/state/user-default.json" || echo 0)" "0"
 # A concurrent writer that truncates and rewrites the file (as a plain write does) while clear and
 # auto-clear run: every write megavibe makes comes from a complete read, so the file is always the
 # writer's content or that content minus the removed key, never shorter, never empty, never partial.

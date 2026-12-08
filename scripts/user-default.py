@@ -57,6 +57,12 @@ def parse(raw):
     return json.loads(text, parse_constant=no_constant) if text.strip() else {}
 
 
+def blank(raw):
+    """Missing, empty, whitespace or a lone BOM: what a file looks like while another program writes it.
+    Never a baseline and never written from."""
+    return raw is None or not raw.decode("utf-8-sig", "replace").strip()
+
+
 def read_settings():
     """(raw bytes or None, parsed dict). None/{} when the file is missing; Invalid when it is not a JSON object."""
     try:
@@ -195,7 +201,7 @@ def rewrite(select):
     real = os.path.realpath(SETTINGS)
     for _ in range(5):
         raw, data = read_settings()  # Invalid (partial, not JSON, not an object) propagates: no write
-        if raw is None or not raw.strip():
+        if blank(raw):
             return [], None, None  # missing or empty (possibly mid-write): never written from, never a baseline
         removed = strip(data, select(data))
         if not removed:
@@ -237,8 +243,8 @@ def cmd_check():
             raw, data = read_settings()
         except Invalid:
             return  # Claude Code reports a broken settings file itself; nothing to compare
-        if raw is not None and not raw.strip():
-            return  # empty: possibly caught mid-write; never let it become the baseline a later write acts on
+        if blank(raw):
+            return  # missing or empty: possibly caught mid-write; never the baseline a later write acts on
         now = snapshot(data)
         seen = (load_state().get("files") or {}).get(SETTINGS)
         if seen is None:
@@ -353,8 +359,9 @@ def cmd_clear(args):
         try:
             seen = (load_state().get("files") or {}).get(SETTINGS)
             if seen is None:
-                _, after = read_settings()
-                save_state(snapshot(after))  # no baseline yet: this is it
+                raw_after, after = read_settings()
+                if not blank(raw_after):
+                    save_state(snapshot(after))  # no baseline yet: this is it
             elif result["r"][0]:
                 save_state(acknowledge(seen, snapshot(result["r"][2])))
         except (Invalid, OSError):
