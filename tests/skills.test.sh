@@ -1,7 +1,8 @@
 #!/bin/bash
 # Read-only template checker and scratch-copy mutations. Compatible with Bash 3.2.
 # Front matter supports single-line scalars; YAML collections/multiline values
-# are explicitly unsupported. No launcher, skill command or backend is run.
+# are explicitly unsupported. No launcher or backend is run; the one skill command it
+# executes is /retro's documented transcript pipeline, on a synthetic fixture.
 set -eu
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 INVENTORY='catchup clip compaction-lifecycle debugging delegation disk-and-trash doc-review finish-feature init-feature megavibe-restart process-discipline prod-access-discipline rehydrate retro spinouts watch'
@@ -609,6 +610,7 @@ retro_pipeline_ok() {
     '{"type":"user","message":{"content":"password hunter2"}}' \
     '{"type":"user","message":{"content":"curl --proxy-user demo:dummy"}}' \
     '{"type":"user","message":{"content":"Cookie: sid=demo"}}' \
+    '{"type":"user","message":{"content":"curl --cert client.pem:demo2 --proxy-pass demo3"}}' \
     '{"type":"user","message":{"content":[{"type":"tool_result"}]}}' \
     "{\"type\":\"user\",\"message\":{\"content\":\"$long\"}}" \
     "{\"type\":\"user\",\"message\":{\"content\":\"$straddle\"}}" \
