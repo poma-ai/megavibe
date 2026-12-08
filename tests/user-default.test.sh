@@ -180,6 +180,18 @@ eq "content back after BOM-only and missing reads: no auto-clear" "$(run env MEG
 H2="$T/h2"; mkdir -p "$H2/.claude"; : > "$H2/.claude/settings.json"
 (cd "$T" && env -u CLAUDE_CONFIG_DIR -u MEGAVIBE_USER_SETTINGS HOME="$H2" MEGAVIBE_HOME="$H2/.megavibe" python3 "$H/.megavibe/scripts/user-default.py" clear >/dev/null 2>&1)
 eq "clear on an empty file with no baseline records none" "$([ -e "$H2/.megavibe/state/user-default.json" ] && jq -c '.files | length' "$H2/.megavibe/state/user-default.json" || echo 0)" "0"
+# Auto-clear whose own read is partial (Invalid) keeps the old baseline: the restored value is not a change.
+printf '%s\n' '{"model":"opus"}' > "$F"; chk >/dev/null
+printf '%s\n' '{"model":"sonnet"}' > "$F"
+run env MEGAVIBE_DEFAULT_AUTOCLEAR=1 python3 -I -c '
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("ud", sys.argv[1]); ud = importlib.util.module_from_spec(spec); spec.loader.exec_module(ud)
+def partial(select):
+    raise ud.Invalid("settings.json is not valid JSON (truncated)")
+ud.rewrite = partial
+ud.cmd_check()' "$H/.megavibe/scripts/user-default.py" >/dev/null
+printf '%s\n' '{"model":"opus"}' > "$F"
+eq "partial read in auto-clear: restored value not removed" "$(run env MEGAVIBE_DEFAULT_AUTOCLEAR=1 python3 "$H/.megavibe/scripts/user-default.py" check)$(val .model)" '"opus"'
 # A concurrent writer that truncates and rewrites the file (as a plain write does) while clear and
 # auto-clear run: every write megavibe makes comes from a complete read, so the file is always the
 # writer's content or that content minus the removed key, never shorter, never empty, never partial.

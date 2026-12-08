@@ -9,7 +9,7 @@ writes these keys, so a difference from the last launch is the user's.
   check   (the launcher, before each fresh launch) compare with the last seen values; print one
           line when a key was set or changed, once per change; with MEGAVIBE_DEFAULT_AUTOCLEAR=1
           remove the changed keys instead and say so. Quiet when nothing changed, on the first
-          run (it records a baseline), on a removed key, and on any error except a failed auto-clear, which says so.
+          run (it records a baseline), on a removed key, and on any error except a failed auto-clear, which says so and leaves the recorded values as they were.
   show    the current values and the settings that win over them.
   clear [model|effort]   remove them (both by default): a backup copy beside the file, an
           atomic write, refusal when the file is not valid JSON. Other keys stay untouched.
@@ -256,8 +256,7 @@ def cmd_check():
                 removed, backup, written = rewrite(lambda d: {c[0] for c in changes(seen, snapshot(d))})
             except (Invalid, OSError) as e:
                 print(f"  megavibe: could not remove the changed default ({e}); remove it with: megavibe default clear")
-                save_state(now)
-                return
+                return  # baseline kept: the read that failed may be partial, so the next launch decides again
             if removed:
                 what = ", ".join(f"{safe(label)} {fmt(v)}" for _, label, v in removed)
                 print(f"  megavibe: removed the changed Claude default ({what}) from {safe(tilde(SETTINGS))} "
