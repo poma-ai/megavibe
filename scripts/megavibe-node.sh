@@ -196,30 +196,15 @@ EOF
   fi
 }
 
-node_stale_files() {
-  local f
-  for f in node.sh pa-start.sh CLAUDE.md; do
-    if [[ -f "$TPL/$f" ]] && ! cmp -s "$TPL/$f" "$N/$f"; then
-      say "$f"
-    fi
-  done
-}
-
-# Internal update check. Reading the files is safe while the LaunchAgent runs.
-cmd_notice_stale() {
-  local TPL="${2:-$TPL}"
-  [[ -f "$N/node.sh" ]] || return 0
-  [[ -n "$(node_stale_files)" ]] || return 0
-  printf 'megavibe: installed node is stale. %sRun: megavibe node install\n' "${1:-}" >&2
-}
-
 cmd_status() {
   local f
   if [ ! -f "$N/node.sh" ]; then say "node: not installed (megavibe node install)"; return 0; fi
   say "node folder:  $N"
-  while IFS= read -r f; do
-    say "  $f differs from the template (megavibe node install refreshes it)"
-  done < <(node_stale_files)
+  if [ -d "$TPL" ]; then
+    for f in node.sh pa-start.sh CLAUDE.md; do
+      cmp -s "$TPL/$f" "$N/$f" || say "  $f differs from the template (megavibe node install refreshes it)"
+    done
+  fi
   [ -f "$PLIST" ] && say "LaunchAgent:  $PLIST" || say "LaunchAgent:  not written"
   agent_loaded && say "  loaded" || say "  not loaded"
   say "switches:     node $( [ -e "$N/node.off" ] && echo OFF || echo on ), pa $( [ -e "$N/pa.on" ] && echo on || echo off ), memory $( if [ -e "$N/memory.push" ]; then echo push; elif [ -e "$N/memory.pull" ]; then echo pull; else echo none; fi )"
@@ -853,7 +838,6 @@ cmd_session_check() {
 
 sub="${1:-status}"; shift || true
 case "$sub" in
-  --notice-stale) cmd_notice_stale "$@" ;;
   install) cmd_install "$@" ;;
   status) cmd_status ;;
   off) need_install; : > "$N/node.off"; say "node off (node.off): the node starts nothing; running sessions are not stopped" ;;

@@ -387,34 +387,6 @@ is_git_source() {
   [ -n "$repo_dir" ] && [ -d "$repo_dir/.git" ] && command -v git &>/dev/null
 }
 
-# repo_older_than_installed <repo>: succeed when <repo> is a git work tree whose HEAD
-# is a strict ancestor of the full commit id in $VERSION_FILE (and known to that repo).
-# Offline; every other case (not git, version "3", unknown, equal, newer, diverged) fails.
-# init.sh carries the same test inline.
-repo_older_than_installed() {
-  local r=$1 inst head top
-  _g() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
-             -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_NAMESPACE git "$@"; }
-  top="$(_g -C "$r" rev-parse --show-toplevel 2>/dev/null || true)"
-  [ -n "$top" ] && [ "$top" -ef "$r" ] || return 1
-  [ -r "$VERSION_FILE" ] || return 1
-  inst="$(tr -d '[:space:]' < "$VERSION_FILE" 2>/dev/null || true)"
-  head="$(_g -C "$r" rev-parse HEAD 2>/dev/null || true)"
-  [[ "$inst" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] && [ -n "$head" ] && [ "$head" != "$inst" ] || return 1
-  [ "$(_g -C "$r" cat-file -t "$inst" 2>/dev/null || true)" = commit ] || return 1
-  _g -C "$r" merge-base --is-ancestor "$head" "$inst" 2>/dev/null
-}
-
-# The saved checkout is the source for runtime sync.
-get_saved_source_repo() {
-  local saved
-  [[ -f "$MEGAVIBE_HOME/source-repo" ]] || return 0
-  saved="$(cat "$MEGAVIBE_HOME/source-repo" 2>/dev/null || true)"
-  if [[ -n "$saved" && -f "$saved/setup.sh" && -d "$saved/template" ]]; then
-    printf '%s\n' "$saved"
-  fi
-}
-
 # Get the source repo directory (if available)
 get_source_repo() {
   # Only explicit update retains checkout-entry discovery. Runtime launches
@@ -422,8 +394,12 @@ get_source_repo() {
   if [ -n "${UPDATE_SOURCE_DIR:-}" ] && [ "$UPDATE_SOURCE_DIR" != "$MEGAVIBE_HOME" ] \
      && [ -f "$UPDATE_SOURCE_DIR/setup.sh" ] && [ -d "$UPDATE_SOURCE_DIR/template" ]; then
     echo "$UPDATE_SOURCE_DIR"
-  else
-    get_saved_source_repo
+  elif [ -f "$MEGAVIBE_HOME/source-repo" ]; then
+    local saved
+    saved="$(cat "$MEGAVIBE_HOME/source-repo")"
+    if [ -f "$saved/setup.sh" ] && [ -d "$saved/template" ]; then
+      echo "$saved"
+    fi
   fi
 }
 
@@ -775,7 +751,7 @@ collect_changelog() {
 
 # Perform the actual update
 do_update() {
-  local src node_helper="$MEGAVIBE_HOME/scripts/megavibe-node.sh"
+  local src
   src=$(get_source_repo)
 
   if is_git_source "$src"; then
@@ -814,7 +790,6 @@ do_update() {
       echo "$new_head" > "$MEGAVIBE_HOME/.update-applied" 2>/dev/null || true
       collect_changelog "$src" "$old_head" "$new_head"
     fi
-    node_helper="$src/scripts/megavibe-node.sh"
   else
     echo -e "${BOLD}Updating from GitHub...${RESET}"
     echo ""
@@ -863,7 +838,7 @@ do_update() {
       # A setup that failed (it says so and exits non-zero, e.g. a protocol file
       # it could not replace) is not an installed version: record nothing, so
       # the next `megavibe update` tries again instead of saying "up to date".
-      if ! MEGAVIBE_SETUP_SKIP_NODE_NOTICE=1 bash "$tmpdir/megavibe/setup.sh" --update; then
+      if ! bash "$tmpdir/megavibe/setup.sh" --update; then
         echo -e "  ${RED}Setup failed.${RESET} The update is not recorded; fix what it reported and run: megavibe update"
         return 1
       fi
@@ -876,24 +851,7 @@ do_update() {
       # Signal running sessions that an update landed
       echo "$new_hash" > "$MEGAVIBE_HOME/.update-applied" 2>/dev/null || true
       collect_changelog "$src" "$old_hash" "$new_hash"
-      if [[ -f "$tmpdir/megavibe/scripts/megavibe-node.sh" ]]; then
-        node_helper="$tmpdir/megavibe/scripts/megavibe-node.sh"
-      fi
     fi
-  fi
-  # Older helpers lack this dispatch arm. Check before invoking the helper.
-  if [[ -f "$MEGAVIBE_HOME/node/node.sh" && -f "$node_helper" ]] &&
-     grep -qE '^[[:space:]]*--notice-stale\)' "$node_helper" 2>/dev/null; then
-    local saved template="$MEGAVIBE_HOME/template" advice=""
-    saved="$(get_saved_source_repo)"
-    if [[ -n "$saved" && -f "$saved/template/CLAUDE.md" ]] &&
-       { [[ "${MEGAVIBE_INIT_ALLOW_STALE:-}" == 1 ]] || ! repo_older_than_installed "$saved"; }; then
-      template="$saved/template"
-      if ! diff -rq "$template/node" "$MEGAVIBE_HOME/template/node" >/dev/null 2>&1; then
-        advice="Launch megavibe once to sync the template. "
-      fi
-    fi
-    MEGAVIBE_HOME="$MEGAVIBE_HOME" bash "$node_helper" --notice-stale "$advice" "$template/node" || true
   fi
   rm -f "$UPDATE_AVAILABLE_FILE"
 }
@@ -2043,6 +2001,24 @@ if [ ! -f "$MEGAVIBE_HOME/init.sh" ] || ! grep -q "megavibe-v3" "$HOME/.claude/C
   fi
 fi
 
+# repo_older_than_installed <repo>: succeed when <repo> is a git work tree whose HEAD
+# is a strict ancestor of the full commit id in $VERSION_FILE (and known to that repo).
+# Offline; every other case (not git, version "3", unknown, equal, newer, diverged) fails.
+# init.sh carries the same test inline.
+repo_older_than_installed() {
+  local r=$1 inst head top
+  _g() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
+             -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_NAMESPACE git "$@"; }
+  top="$(_g -C "$r" rev-parse --show-toplevel 2>/dev/null || true)"
+  [ -n "$top" ] && [ "$top" -ef "$r" ] || return 1
+  [ -r "$VERSION_FILE" ] || return 1
+  inst="$(tr -d '[:space:]' < "$VERSION_FILE" 2>/dev/null || true)"
+  head="$(_g -C "$r" rev-parse HEAD 2>/dev/null || true)"
+  [[ "$inst" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] && [ -n "$head" ] && [ "$head" != "$inst" ] || return 1
+  [ "$(_g -C "$r" cat-file -t "$inst" 2>/dev/null || true)" = commit ] || return 1
+  _g -C "$r" merge-base --is-ancestor "$head" "$inst" 2>/dev/null
+}
+
 # ─── Sync everything from repo source (always) ───────────────────────
 
 # Runtime source sync requires the saved source-repo record (or its handover
@@ -2071,8 +2047,11 @@ if [ -f "$REEXEC_PTR" ]; then
     REPO_DIR="$REEXEC_REPO"
   fi
 fi
-if [[ -z "$REPO_DIR" ]]; then
-  REPO_DIR="$(get_saved_source_repo)"
+if [ -z "$REPO_DIR" ] && [ -f "$MEGAVIBE_HOME/source-repo" ]; then
+  SAVED_REPO="$(cat "$MEGAVIBE_HOME/source-repo")"
+  if [ -f "$SAVED_REPO/setup.sh" ] && [ -d "$SAVED_REPO/template" ]; then
+    REPO_DIR="$SAVED_REPO"
+  fi
 fi
 
 if [ -n "$REPO_DIR" ] && [ "${MEGAVIBE_INIT_ALLOW_STALE:-}" != 1 ] && repo_older_than_installed "$REPO_DIR"; then
@@ -2141,11 +2120,17 @@ if [ -n "$SOURCE_TEMPLATE" ] && [ -f "$SOURCE_TEMPLATE/CLAUDE.md" ]; then
     # Sync template to ~/.megavibe/. Guard before rm -rf.
     [ -n "${MEGAVIBE_HOME:-}" ] || { echo "ERROR: MEGAVIBE_HOME is empty — refusing to rm -rf" >&2; exit 1; }
     atomic_install_dir "$SOURCE_TEMPLATE" "$MEGAVIBE_HOME/template"
-    if [[ -f "$MEGAVIBE_HOME/node/node.sh" && -f "$REPO_DIR/scripts/megavibe-node.sh" ]]; then
-      MEGAVIBE_HOME="$MEGAVIBE_HOME" bash "$REPO_DIR/scripts/megavibe-node.sh" --notice-stale || true
-    fi
   fi
+fi
 
+# Check the installed template after sync, including when setup already copied it.
+NODE_TEMPLATE="$MEGAVIBE_HOME/template/node"
+if [[ -f "$MEGAVIBE_HOME/node/node.sh" && -f "$NODE_TEMPLATE/is-stale.sh" ]]; then
+  bash "$NODE_TEMPLATE/is-stale.sh" "$MEGAVIBE_HOME/node" 2>/dev/null &&
+    printf 'megavibe: installed node is stale. Run: megavibe node install\n' >&2 || true
+fi
+
+if [ -n "$SOURCE_TEMPLATE" ] && [ -f "$SOURCE_TEMPLATE/CLAUDE.md" ]; then
   # Surgical-replace the protocol block in ~/.claude/CLAUDE.md when CLAUDE.md
   # itself changed (preserves user edits outside the markers), or when an
   # earlier launch could not replace it: the template is synced by then, so

@@ -75,24 +75,6 @@ ctl install
 check "install twice: all skip, node.conf kept ($o)" '[ "$RC" = 0 ] && [[ "$o" != *wrote* ]] && grep -q "^PA_MODEL=opus" "$N/node.conf"'
 touch "$T/loaded"; ctl install
 check "install, loaded and unchanged: no launchctl line" '[[ "$o" == *"is loaded"* ]] && [[ "$o" != *"launchctl bootstrap"* ]]'
-ctl --notice-stale
-check "update notice: current node is silent" '[[ "$RC" = 0 && -z "$o" ]]'
-for f in pa-start.sh node.sh CLAUDE.md; do
-  printf '\n# older file\n' >> "$N/$f"
-  cp "$N/$f" "$T/$f.before"
-done
-cp "$T/launchctl.calls" "$T/launchctl.before"
-ctl --notice-stale
-check "update notice: one line for multiple stale files" '[[ "$RC" = 0 && "$o" = "megavibe: installed node is stale. Run: megavibe node install" ]]'
-check "update notice: leaves node files and the loaded agent alone" '
-  cmp -s "$T/launchctl.before" "$T/launchctl.calls" &&
-  cmp -s "$T/pa-start.sh.before" "$N/pa-start.sh" &&
-  cmp -s "$T/node.sh.before" "$N/node.sh" &&
-  cmp -s "$T/CLAUDE.md.before" "$N/CLAUDE.md" &&
-  [[ ! -e "$N/pa-start.sh.prev" && ! -e "$N/node.sh.prev" && ! -e "$N/CLAUDE.md.prev" ]]'
-ctl install
-ctl --notice-stale
-check "update notice: silent after explicit refresh" '[[ "$RC" = 0 && -z "$o" ]]'
 ctl install --memory bogus
 check "install --memory bogus: refused before writing switches" '[ "$RC" = 1 ] && [ ! -e "$N/memory.push" ] && [ ! -e "$N/memory.pull" ]'
 ctl install --memory
@@ -126,9 +108,7 @@ ctl memory pull; ctl pa on
 check "pa on on a standby: refused, points to takeover" '[ "$RC" = 1 ] && [ ! -e "$N/pa.on" ] && [[ "$o" == *takeover* ]]'
 ctl memory none
 ctl bogus; check "unknown subcommand: exit 1" '[ "$RC" = 1 ]'
-fresh 1b; ctl --notice-stale
-check "update notice: no node is silent" '[[ "$RC" = 0 && -z "$o" && ! -e "$N" && ! -e "$T/launchctl.calls" ]]'
-ctl status
+fresh 1b; ctl status
 check "status before install: says not installed, exit 0" '[ "$RC" = 0 ] && [[ "$o" == *"not installed"* ]]'
 ctl pa on; check "pa on before install: refused" '[ "$RC" = 1 ]'
 
@@ -494,100 +474,59 @@ P="$T/plainproj"; mkdir -p "$P/src"; git -C "$P" init -q; printf '/*\n!/src/\n' 
 bash "$REPO/init.sh" "$P" > "$T/init3.log" 2>&1
 check "init.sh: ordinary /* project still ignores CLAUDE.local.md in an allowed dir" 'touch "$P/src/CLAUDE.local.md" && git -C "$P" check-ignore -q src/CLAUDE.local.md'
 check "wrapper: update path syncs megavibe-node.sh like setup.sh" 'grep -q "REPO_DIR/scripts/megavibe-node.sh" "$REPO/megavibe" && grep -q "SCRIPT_DIR/scripts/megavibe-node.sh" "$REPO/setup.sh"'
-
-# A Git-backed update checks the template selected for the next launch.
-fresh update
+# Launch from a temporary install and sync a separate source template.
+fresh launch
 ctl install
-UPDATE_ORIGIN="$T/update-origin"; UPDATE_CHECKOUT="$T/update-checkout"; SAVED_CHECKOUT="$T/saved-checkout"
-mkdir -p "$UPDATE_ORIGIN/scripts" "$UPDATE_ORIGIN/template"
-cp "$REPO/megavibe" "$REPO/setup.sh" "$UPDATE_ORIGIN/"
-cp "$REPO/scripts/megavibe-node.sh" "$UPDATE_ORIGIN/scripts/"
-cp -R "$REPO/template/node" "$UPDATE_ORIGIN/template/"
-cp "$REPO/template/CLAUDE.md" "$UPDATE_ORIGIN/template/"
-git -C "$UPDATE_ORIGIN" init -q -b main
-git -C "$UPDATE_ORIGIN" add .
-git -C "$UPDATE_ORIGIN" -c user.name=test -c user.email=test@example.invalid commit -qm initial
-git clone -q "$UPDATE_ORIGIN" "$UPDATE_CHECKOUT"
-git clone -q "$UPDATE_ORIGIN" "$SAVED_CHECKOUT"
-printf '%s\n' "$SAVED_CHECKOUT" > "$MEGAVIBE_HOME/source-repo"
-mkdir -p "$MEGAVIBE_HOME/template"
-cp -R "$UPDATE_ORIGIN/template/node" "$MEGAVIBE_HOME/template/"
-printf '\n# changed template\n' >> "$UPDATE_ORIGIN/template/node/node.sh"
-git -C "$UPDATE_ORIGIN" -c user.name=test -c user.email=test@example.invalid commit -qam 'Update node template'
-update_from_checkout() {
-  o=$(MEGAVIBE_UPDATE_SUMMARY=0 bash "$UPDATE_CHECKOUT/megavibe" update 2>&1); RC=$?
-}
-update_from_checkout
-check "wrapper: fast-forward is silent when the recorded checkout matches the node" '
-  [[ "$RC" = 0 && "$o" != *"installed node is stale"* ]] &&
-  cmp -s "$SAVED_CHECKOUT/template/node/node.sh" "$N/node.sh" &&
-  ! cmp -s "$UPDATE_CHECKOUT/template/node/node.sh" "$N/node.sh"'
-
-# Invert the mismatch: only the recorded checkout is newer than the node.
-cp "$UPDATE_CHECKOUT/template/node/node.sh" "$SAVED_CHECKOUT/template/node/node.sh"
-cp "$N/node.sh" "$UPDATE_CHECKOUT/template/node/node.sh"
-sed '/^[[:space:]]*--notice-stale)/d' "$REPO/scripts/megavibe-node.sh" > "$SAVED_CHECKOUT/scripts/megavibe-node.sh"
-cp "$N/node.sh" "$T/node-before-update"
-cp "$T/launchctl.calls" "$T/launchctl-before-update"
-update_from_checkout
-check "wrapper: reports one stale notice when the recorded checkout has a stale template and an older helper" '
-  [[ "$RC" = 0 && "$o" != *"unknown subcommand"* ]] &&
-  [[ "$(printf "%s\n" "$o" | grep "installed node is stale")" = "megavibe: installed node is stale. Launch megavibe once to sync the template. Run: megavibe node install" ]] &&
-  cmp -s "$UPDATE_CHECKOUT/template/node/node.sh" "$N/node.sh" &&
-  cmp -s "$MEGAVIBE_HOME/template/node/node.sh" "$N/node.sh" &&
-  cmp -s "$T/node-before-update" "$N/node.sh" &&
-  cmp -s "$T/launchctl-before-update" "$T/launchctl.calls" &&
-  [[ "$(cat "$MEGAVIBE_HOME/source-repo")" = "$SAVED_CHECKOUT" ]]'
-
-printf '%s\n' "$T/missing-checkout" > "$MEGAVIBE_HOME/source-repo"
-cp "$SAVED_CHECKOUT/scripts/megavibe-node.sh" "$MEGAVIBE_HOME/scripts/megavibe-node.sh"
-update_from_checkout
-check "wrapper: missing recorded checkout falls back to the current installed template" '
-  [[ "$RC" = 0 && "$o" != *"installed node is stale"* ]]'
-cp "$SAVED_CHECKOUT/template/node/node.sh" "$MEGAVIBE_HOME/template/node/node.sh"
-update_from_checkout
-check "wrapper: with no recorded checkout, the older installed helper is bypassed and the notice has no launch advice" '
-  [[ "$RC" = 0 && "$o" != *"unknown subcommand"* ]] &&
-  [[ "$(printf "%s\n" "$o" | grep "installed node is stale")" = "megavibe: installed node is stale. Run: megavibe node install" ]]'
-mv "$N/node.sh" "$T/node-withheld"
-update_from_checkout
-check "wrapper: no installed node is silent" '[[ "$RC" = 0 && "$o" != *"installed node is stale"* ]]'
-
-# Exercise the GitHub update path without network or a real setup.
-mv "$T/node-withheld" "$N/node.sh"
-mkdir -p "$T/update-bin"
-cat > "$T/update-bin/curl" <<'EOF'
-#!/bin/bash
-printf '%s\n' downloaded-version
-EOF
-cat > "$T/update-bin/git" <<'EOF'
-#!/bin/bash
-[[ "$1" == clone ]] || exit 1
-cp -R "$UPDATE_DOWNLOAD" "${@: -1}"
-EOF
-chmod +x "$T/update-bin/"*
-UPDATE_DOWNLOAD="$T/update-download"
-mkdir -p "$UPDATE_DOWNLOAD/scripts"
-cp "$REPO/scripts/megavibe-node.sh" "$UPDATE_DOWNLOAD/scripts/"
-# Leave the older installed helper in place to distinguish the two copies.
-printf '#!/bin/bash\n[[ "$1" == --update && "$MEGAVIBE_SETUP_SKIP_NODE_NOTICE" == 1 ]]\n' > "$UPDATE_DOWNLOAD/setup.sh"
+SOURCE="$T/launch-source"; PROJECT="$T/launch-project"
+mkdir -p "$SOURCE" "$PROJECT" "$HOME/.claude"
 cp "$REPO/megavibe" "$MEGAVIBE_HOME/megavibe"
-update_from_github() {
-  o=$(PATH="$T/update-bin:$PATH" UPDATE_DOWNLOAD="$UPDATE_DOWNLOAD" MEGAVIBE_UPDATE_SUMMARY=0 \
-    bash "$MEGAVIBE_HOME/megavibe" update 2>&1); RC=$?
+cp "$REPO/megavibe" "$SOURCE/megavibe"
+touch "$SOURCE/setup.sh" "$SOURCE/init.sh" "$MEGAVIBE_HOME/init.sh"
+cp -R "$REPO/template" "$SOURCE/template"
+cp -R "$SOURCE/template" "$MEGAVIBE_HOME/template"
+cp "$SOURCE/template/CLAUDE.md" "$HOME/.claude/CLAUDE.md"
+printf '%s\n' "$SOURCE" > "$MEGAVIBE_HOME/source-repo"
+date +%s > "$MEGAVIBE_HOME/.last-update-check"
+cp "$T/launchctl.calls" "$T/launchctl-before-launch"
+cat > "$B/claude" <<'EOF'
+#!/bin/bash
+if [[ "$*" == "auth status" ]]; then
+  printf '%s\n' '{"loggedIn":true}'
+fi
+EOF
+launch() {
+  RC=0
+  (cd "$PROJECT" && env -i HOME="$HOME" MEGAVIBE_HOME="$MEGAVIBE_HOME" \
+    CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" PATH="$PATH" \
+    MEGAVIBE_ROUTER=0 MEGAVIBE_STYLE=0 MEGAVIBE_SCRATCH_FOLLOWS_PROJECT=0 \
+    bash "$MEGAVIBE_HOME/megavibe" </dev/null) >"$T/launch.out" 2>"$T/launch.err" || RC=$?
 }
-update_from_github
-check "wrapper: GitHub update uses the downloaded helper with the installed template" '
-  [[ "$RC" = 0 && "$o" != *"unknown subcommand"* ]] &&
-  [[ "$(printf "%s\n" "$o" | grep "installed node is stale")" = "megavibe: installed node is stale. Run: megavibe node install" ]]'
-update_from_github
-check "wrapper: already up to date with an older installed helper stays silent" '
-  [[ "$RC" = 0 && "$o" == *"Already up to date"* && "$o" != *"unknown subcommand"* && "$o" != *"installed node is stale"* ]]'
-cp "$REPO/scripts/megavibe-node.sh" "$MEGAVIBE_HOME/scripts/"
-update_from_github
-check "wrapper: already up to date with a supporting installed helper checks the installed template" '
-  [[ "$RC" = 0 && "$o" == *"Already up to date"* ]] &&
-  [[ "$(printf "%s\n" "$o" | grep "installed node is stale")" = "megavibe: installed node is stale. Run: megavibe node install" ]]'
+notice='megavibe: installed node is stale. Run: megavibe node install'
+launch
+check "launch notice: current node is silent" '[[ "$RC" = 0 && ! -s "$T/launch.err" ]]'
+for file in node.sh pa-start.sh CLAUDE.md; do
+  cp "$N/$file" "$T/$file.before"
+  printf '\n# new template\n' >> "$SOURCE/template/node/$file"
+done
+launch
+check "launch notice: one stderr line for multiple stale files after sync" '
+  [[ "$RC" = 0 && "$(cat "$T/launch.err")" = "$notice" ]] &&
+  [[ "$(wc -l < "$T/launch.err")" -eq 1 ]] &&
+  ! grep -Fq "$notice" "$T/launch.out" &&
+  cmp -s "$SOURCE/template/node/node.sh" "$MEGAVIBE_HOME/template/node/node.sh"'
+check "launch notice: leaves node files and launchctl alone" '
+  cmp -s "$T/node.sh.before" "$N/node.sh" &&
+  cmp -s "$T/pa-start.sh.before" "$N/pa-start.sh" &&
+  cmp -s "$T/CLAUDE.md.before" "$N/CLAUDE.md" &&
+  cmp -s "$T/launchctl-before-launch" "$T/launchctl.calls"'
+mv "$N/node.sh" "$T/node-withheld"
+launch
+check "launch notice: no installed node is silent" '[[ "$RC" = 0 && ! -s "$T/launch.err" ]]'
+mv "$T/node-withheld" "$N/node.sh"
+mv "$SOURCE/template/node/is-stale.sh" "$T/helper-withheld"
+launch
+check "launch notice: missing helper in synced template is silent" '
+  [[ "$RC" = 0 && ! -s "$T/launch.err" && ! -e "$MEGAVIBE_HOME/template/node/is-stale.sh" ]]'
 
 check "wrapper: assistant starts pa-start.sh, not claude directly" 'sed -n "/Assistant subcommand/,/exec tmux attach/p" "$REPO/megavibe" | grep -q "bash \"\$PA_START\"" && ! sed -n "/Assistant subcommand/,/exec tmux attach/p" "$REPO/megavibe" | grep -q "claude --dangerously"'
 o=$(bash "$REPO/scripts/megavibe-node.sh" help 2>&1)
