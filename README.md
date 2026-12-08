@@ -739,9 +739,11 @@ Restart files are owner-only. Do not put credentials in authored notes.
 Before offering a restart or reporting that a session is at rest, list its
 running background tasks first. Run
 `bash "${MEGAVIBE_HOME:-$HOME/.megavibe}/scripts/restart.sh" tasks` inside the session
-and check those last observations against the current harness task list. The
+and check those observations against Claude Code’s session-local background task registry. The
 read-only preview uses the current session ID and can also take an explicit ID.
-The update reminder uses its own Stop task list when the harness supplies one.
+Update reminders read the session’s Stop inventory and defer the restart offer
+while it shows running tasks. Large reminders show the count and link to a
+local file with the full inventory.
 Monitoring saves sanitized observations for preview before any request is armed.
 When monitoring is off, an armed request still records Stop observations.
 Process observation runs only during an explicit capture.

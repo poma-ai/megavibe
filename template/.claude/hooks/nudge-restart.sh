@@ -41,13 +41,22 @@ SID=$(printf '%s' "$INPUT" | jq -er '
 # toward, so a second, newer update in the same session nudges again.
 FLAG="$MV_HOME/.restart-nudged.${SID}.${NEWVER}"
 [ -e "$FLAG" ] && exit 0
-# If we can't record that we nudged, stay silent rather than nag every turn.
-: > "$FLAG" 2>/dev/null || exit 0
-
-TASKS=$(printf '%s' "$INPUT" | bash "$MV_HOME/scripts/restart.sh" tasks "$SID" --stop-input 2>/dev/null) ||
-  TASKS='Harness background tasks: inventory unavailable. Check this session’s running tasks before exiting.'
-MSG="$TASKS
-
-megavibe updated since this session started — its hooks, agents and style prompt are the older ones. Run /megavibe-restart to update and resume this conversation with the new ones (it sets a marker, then has you /exit; the wrapper resumes the exact conversation). A bare /exit will NOT do it. Nothing forces this; finish what you are doing first."
-jq -nc --arg m "$MSG" '{systemMessage: $m}'
+# A live inventory gets a separate notice and leaves the offer pending.
+rc=0
+TASKS=$(printf '%s' "$INPUT" | bash "$MV_HOME/scripts/restart.sh" tasks "$SID" --stop-input 2>/dev/null) || rc=$?
+case "$rc" in
+  3)
+    FLAG="$FLAG.busy"
+    [ -e "$FLAG" ] && exit 0
+    OFFER="Megavibe updated. The restart offer will wait for these tasks to finish."
+    ;;
+  0)
+    OFFER="Megavibe updated since this session started. Run /megavibe-restart to update and resume this conversation. Finish any work you still need first."
+    ;;
+  *) exit 0 ;;
+esac
+JSON=$(printf '%s\n\n%s' "$TASKS" "$OFFER" | jq -Rs '{systemMessage: .}' 2>/dev/null) || exit 0
+# Claim the one-shot flag only after rendering a deliverable message.
+(set -o noclobber; : > "$FLAG") 2>/dev/null || exit 0
+printf '%s\n' "$JSON"
 exit 0

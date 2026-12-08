@@ -38,9 +38,13 @@ notice() {
     printf 'megavibe restart: skipped: %s; start by hand: megavibe --resume and select the conversation (capture retained).\n' "$1" >&3
   fi
 }
+if [ "$mode" = tasks ] && ! command -v jq >/dev/null 2>&1; then
+  echo 'Registry unavailable; running tasks unknown (jq unavailable).'
+  exit 0
+fi
 report_tasks() {
   local state=".agent/LOGS/.restart-tasks.$sid.json"
-  local times=".agent/LOGS/.bg-tasks.$sid.jsonl" tasks rendered
+  local times=".agent/LOGS/.bg-tasks.$sid.jsonl" tasks rendered count report
   printf 'Harness background tasks (last observed; expected to end with the session):\n'
   if [ "${1:-}" = --stop-input ] && tasks=$(jq -ce --arg sid "$sid" '
     select(.session_id == $sid and (.background_tasks | type == "array")) |
@@ -68,6 +72,23 @@ report_tasks() {
         "- \($id): [command and environment omitted]\n  start: \($start); output: \($path)"
       end
     end' 2>/dev/null); then
+    if [ "${1:-}" = --stop-input ] && [ "$rendered" != "No running tasks observed." ]; then
+      count=$(printf '%s\n' "$rendered" | wc -l | tr -d '[:space:]')
+      printf '%s running.\n' "$count"
+      if [ "$count" -gt 10 ]; then
+        report=".agent/LOGS/.restart-notice.$sid.txt"
+        head -n 10 <<< "$rendered"
+        if mkdir -p .agent/LOGS && printf '%s\n' "$rendered" > "$report.tmp.$$" &&
+           mv -f "$report.tmp.$$" "$report"; then
+          printf 'Full inventory: %s\n' "$report"
+        else
+          printf 'Full inventory could not be saved. Check this session’s harness task list.\n'
+        fi
+      else
+        printf '%s\n' "$rendered"
+      fi
+      return 3 # Internal Stop preview: live tasks defer the offer.
+    fi
     printf '%s\n' "$rendered"
   else
     echo 'Registry unreadable.'
@@ -295,7 +316,8 @@ processes() {
     split("\n") | map(capture("^ *(?<pid>[0-9]+) +(?<ppid>[0-9]+) +(?<start>[^ ]+ +[^ ]+ +[0-9]+ +[^ ]+ +[0-9]+) +(?<command>.*)$")? |
       .command = (try (.command | capture("^(?<exe>[A-Za-z0-9_./-]+)(?: |$)").exe | .[:256]) catch "[omitted]"))') || return 1
   old=$(cat "$dir/restart-processes.json" 2>/dev/null || echo '[]')
-  jq -nc --argjson rows "$rows" --argjson old "$old" --arg pid "$pid" '
+  printf '%s\n%s\n' "$rows" "$old" | jq -cs --arg pid "$pid" '
+    .[0] as $rows | .[1] as $old |
     def under($p; $root; $seen):
       if $p == $root then true elif ($seen | index($p)) != null then false else
         [$rows[] | select(.pid == $p and .ppid != "1")] as $r |

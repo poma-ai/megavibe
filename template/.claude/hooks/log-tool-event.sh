@@ -661,38 +661,16 @@ ${DISK_MSG}"
   fi
 fi
 
-# --- Update notification: alert running sessions when megavibe was updated ---
-UPDATE_APPLIED_FILE="$HOME/.megavibe/.update-applied"
-if [ -f "$UPDATE_APPLIED_FILE" ] && [ -n "${MEGAVIBE_LAUNCH_VERSION:-}" ] && [ "$MEGAVIBE_LAUNCH_VERSION" != "unknown" ]; then
-  NEW_VER=$(cat "$UPDATE_APPLIED_FILE" 2>/dev/null || echo "")
-  if [ -n "$NEW_VER" ] && [ "$NEW_VER" != "$MEGAVIBE_LAUNCH_VERSION" ]; then
-    # Show once per session (flag in session-scoped dir)
-    SESSION_DIR=".agent/sessions/${SID_FULL}"
-    SEEN_FLAG="${SESSION_DIR}/.update-nudge-seen"
-    if [ ! -f "$SEEN_FLAG" ]; then
-      mkdir -p "$SESSION_DIR" 2>/dev/null || true
-      touch "$SEEN_FLAG" 2>/dev/null || true
-      # For the USER only: restarting is the user's call, and a model told to
-      # "run /megavibe-restart" might restart the session mid-task.
-      USER_ONLY_MSG="⚡ Megavibe was updated (new version available). Run /megavibe-restart to apply (updates hooks, rules, skills, then resumes this conversation). Or finish your current task first — no rush."
-    fi
-  fi
-fi
-
+# Restart offers are handled by nudge-restart.sh at Stop, when the
+# harness supplies this session's background task inventory.
 # The nudges in NUDGE_MSG are addressed to Claude, so they go out as additionalContext,
 # the channel that reaches the model; systemMessage is shown to the user only
 # (hooks reference). Until 2026-10-11 these went out as systemMessage alone, so
 # none of them reached the model. Context-pressure prompts stay model-only.
-# USER_ONLY_MSG is shown to the user and never sent to the model.
-USER_ONLY_MSG="${USER_ONLY_MSG:-}"
 if [ -n "$NUDGE_MSG" ]; then
   _EV=$(printf '%s' "$INPUT" | jq -r '.hook_event_name // "PostToolUse"' 2>/dev/null || echo PostToolUse)
-  _UMSG="$USER_NUDGE_MSG"; [ -n "$USER_ONLY_MSG" ] && _UMSG="${USER_NUDGE_MSG}
-${USER_ONLY_MSG}"
   # NUL separates shell strings; pass report bodies through stdin, not argv.
-  printf '%s\0%s\0%s' "$_UMSG" "$NUDGE_MSG" "${_EV:-PostToolUse}" |
+  printf '%s\0%s\0%s' "$USER_NUDGE_MSG" "$NUDGE_MSG" "${_EV:-PostToolUse}" |
     jq -Rs 'split("\u0000") | {systemMessage: .[0], hookSpecificOutput:
       {hookEventName: .[2], additionalContext: .[1]}} | if .systemMessage == "" then del(.systemMessage) else . end' 2>/dev/null || true
-elif [ -n "$USER_ONLY_MSG" ]; then
-  printf '%s' "$USER_ONLY_MSG" | jq -Rs '{systemMessage: .}' 2>/dev/null || true
 fi

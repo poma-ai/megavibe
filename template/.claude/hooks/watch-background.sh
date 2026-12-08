@@ -92,6 +92,9 @@ previous_tasks() {
   jq -ces 'select(length == 1) | .[0] | arrays | map(select(type == "object"))' \
     "$RESTART_STATE" 2>/dev/null || echo '[]'
 }
+recorded_tasks() {
+  jq -sc 'map(select(type == "object"))' "$STATE" 2>/dev/null || echo '[]'
+}
 RESTART_ACTIVE=0
 # An armed restart also gets Stop snapshots when background monitoring is off.
 if [ -n "${MEGAVIBE_RESTART_MARKER:-}" ] && [ -f "$MEGAVIBE_RESTART_MARKER" ] &&
@@ -102,11 +105,10 @@ if { [ "$BG_OFF" = 0 ] || [ "$RESTART_ACTIVE" = 1 ]; }; then
   if [ "${STOP_SNAPSHOT:-}" = empty ]; then
     (umask 077; printf '[]\n' > "$RESTART_STATE.tmp.$$" && mv "$RESTART_STATE.tmp.$$" "$RESTART_STATE") 2>/dev/null
   elif [ "${STOP_SNAPSHOT:-}" = present ]; then
-    OLD=$(previous_tasks)
-    TIMES=$(jq -s '.' "$STATE" 2>/dev/null) || TIMES='[]'
-    (umask 077; printf '%s' "$INPUT" | jq --argjson old "$OLD" --argjson times "$TIMES" '
+    (umask 077; printf '%s' "$INPUT" | jq --slurpfile old <(previous_tasks) --slurpfile times <(recorded_tasks) '
+      (INDEX(($old[0] + $times[0])[]; .id)) as $known |
       [.background_tasks[] | select(type == "object" and .status == "running") | . as $r |
-       (($old + $times | map(select(.id == $r.id)) | .[-1]) // {}) + $r |
+       ($known[$r.id | tostring] // {}) + $r |
        {id: (.id | tostring | gsub("[^A-Za-z0-9_-]"; "?") | .[:128]),
         started: ((.started // .startTime) | if type == "number" then . else null end),
         path: ((.path // .outputFile // "") | if type == "string" and startswith("/") and
@@ -231,14 +233,13 @@ print(job, scratch)
     '{id:$id, path:$p, kind:$k, started:$t, nudged:0}' >> "$STATE" 2>/dev/null || true
 
   # Keep new tasks visible even when the previous Stop registry was empty.
-  OLD=$(previous_tasks)
-  (umask 077; jq -n --argjson old "$OLD" --arg id "$ID" --arg p "$OUT" --argjson t "$NOW" '
+  (umask 077; jq -n --slurpfile old <(previous_tasks) --arg id "$ID" --arg p "$OUT" --argjson t "$NOW" '
     def safe:
       {id: (.id | tostring | gsub("[^A-Za-z0-9_-]"; "?") | .[:128]),
        started: (.started | if type == "number" then . else null end),
        path: ((.path // "") | if type == "string" and startswith("/") and
          (test("(?i)key|token|secret|password|auth|bearer|://") | not) then .[:256] else "[omitted]" end)};
-    ($old | map(select(.id != $id) | safe)) + [({id:$id, started:$t, path:$p} | safe)]
+    ($old[0] | map(select(.id != $id) | safe)) + [({id:$id, started:$t, path:$p} | safe)]
     ' > "$RESTART_STATE.tmp.$$" 2>/dev/null && mv "$RESTART_STATE.tmp.$$" "$RESTART_STATE")
 
   # The loop is built by jq so the path is shell-quoted whatever it contains.
@@ -304,25 +305,18 @@ SCR_REASON=""; SCR_NOTICE=""; SCR_KB=0; SCR_ST=""
 # a block would repeat on every Stop.
 emit_stop() {  # extra reason text (may be empty); exits
   local r="$1" json
-  if [ -n "$SCR_REASON" ]; then r="${SCR_REASON}${r:+
-
-$r}"; fi
-  [ -n "$r$SCR_NOTICE" ] || exit 0
-  json=$(jq -nc --arg r "$r" --arg n "$SCR_NOTICE" '
-    (if $r != "" then {decision: "block", reason: $r} else {} end)
-    + (if $n != "" then {systemMessage: $n} else {} end)' 2>/dev/null) || json=""
-  if [ -n "$json" ]; then
-    if [ -n "$SCR_REASON" ] && [ -n "$SCR_ST" ] && ! printf '%s' "$SCR_KB" > "$SCR_ST" 2>/dev/null; then
-      # latch not writable: drop the scratch part so it cannot repeat on every Stop, keep the rest
-      r=${r#"$SCR_REASON"}; r=${r#$'\n\n'}; SCR_REASON=""
-      if [ -n "$r$SCR_NOTICE" ]; then
-        json=$(jq -nc --arg r "$r" --arg n "$SCR_NOTICE" '
-          (if $r != "" then {decision: "block", reason: $r} else {} end)
-          + (if $n != "" then {systemMessage: $n} else {} end)' 2>/dev/null) || json=""
-      else json=""; fi
-    fi
-    [ -z "$json" ] || printf '%s\n' "$json"
+  if [ -n "$SCR_REASON" ] && [ -n "$SCR_ST" ] && ! printf '%s' "$SCR_KB" > "$SCR_ST" 2>/dev/null; then
+    SCR_REASON=""  # An unwritable latch would block every Stop.
   fi
+  if [ -n "$SCR_REASON" ]; then r="${r:+$r
+
+}$SCR_REASON"; fi
+  [ -n "$r$SCR_NOTICE" ] || exit 0
+  json=$(printf '%s\0%s' "$r" "$SCR_NOTICE" | jq -Rs '
+    split("\u0000") |
+    (if .[0] != "" then {decision: "block", reason: .[0]} else {} end)
+    + (if .[1] != "" then {systemMessage: .[1]} else {} end)' 2>/dev/null) || json=""
+  [ -z "$json" ] || printf '%s\n' "$json"
   exit 0
 }
 if [ "${MEGAVIBE_DISK_WATCH:-1}" != "0" ] && [ -x "$DW" ] &&
@@ -373,38 +367,36 @@ REG=$(printf '%s' "$INPUT" | jq -c '.background_tasks // [] | map(select(type=="
 # running task's command names its id or its output path — that is what an
 # armed heartbeat looks like from here, and it stops being true the moment
 # the heartbeat exits, times out or is stopped.
-STATE_JSON=$(jq -sc 'map(select(type=="object"))' "$STATE" 2>/dev/null || echo "[]")
-RESULT=$(jq -nc --argjson reg "$REG" --argjson st "$STATE_JSON" --argjson now "$NOW" --argjson secs "$CHECK_SECS" '
-  ($reg | map(select(.status == "running"))) as $live
-  | ($live | map(.id)) as $ids
+RESULT=$(printf '%s' "$REG" | jq -c --slurpfile st <(recorded_tasks) --argjson now "$NOW" --argjson secs "$CHECK_SECS" '
+  (map(select(.status == "running"))) as $live
+  | (INDEX($live[] | select(.id | type == "string"); .id)) as $by_id
   # One row per id. A task re-registered under the same id (the harness
   # adopts one after a worker restart) must keep the earliest start and the
   # latest nudge, and the freshest path.
-  | ($st | map(select(.id as $i | $ids | index($i)))
+  | ($st[0] | map(select(.id as $i | ($i | type) == "string" and $by_id[$i] != null))
         | group_by(.id)
         | map({id: .[0].id, kind: .[0].kind,
                path: (max_by(.started).path),
                started: (map(.started) | min),
                nudged: (map(.nudged) | max)})) as $base
-  | ($live | map({key: .id, value: (.command // "")}) | from_entries) as $cmd
-  | ($live | map(.command // "")) as $cmds
+  | ($live | map(.command | strings | select(length > 0))) as $cmds
   | ($base | map(
        . as $r
        # Covered: the command of some running task names this one. That is what an
        # armed heartbeat looks like from here.
-       | .covered = ([$cmds[] | select(. != "" and (contains($r.id) or ($r.path != "" and contains($r.path))))] | length > 0)
+       | .covered = any($cmds[]; contains($r.id) or ($r.path != "" and contains($r.path)))
        # A watcher: the command of this task names another watched task — the
        # documented fallback runs the heartbeat through run_in_background, and
        # a watcher does not need a watcher.
-       | .watcher = ([$base[] | select(.id != $r.id) | . as $o
-                       | ($cmd[$r.id] // "") | select(. != "" and (contains($o.id) or ($o.path != "" and contains($o.path))))] | length > 0)
+       | .watcher = (($by_id[$r.id].command | strings) // "" |
+           . as $cmd | $cmd != "" and any($base[]; .id != $r.id and
+             (. as $o | $cmd | contains($o.id) or ($o.path != "" and contains($o.path)))))
        | .age = ($now - .started)
        | .due = ((.covered | not) and (.watcher | not) and .age >= $secs and ($now - .nudged) >= $secs))) as $rows
-  | {rows: $rows, due: ($rows | map(select(.due)))}' 2>/dev/null) || exit 0
+  | {live: ($live | map(.id)), rows: $rows, due: ($rows | map(select(.due)))}' 2>/dev/null) || exit 0
 [ -n "$RESULT" ] || emit_stop ""
 
-DUE=$(printf '%s' "$RESULT" | jq -c '.due' 2>/dev/null || echo "[]")
-if [ "$DUE" = "[]" ]; then
+if ! printf '%s' "$RESULT" | jq -e '.due | length > 0' >/dev/null 2>&1; then
   printf '%s' "$RESULT" | jq -c '.rows[] | {id, path, kind, started, nudged}' > "$STATE.tmp.$$" 2>/dev/null \
     && mv -f "$STATE.tmp.$$" "$STATE" 2>/dev/null
   rm -f "$STATE.tmp.$$" 2>/dev/null
@@ -417,8 +409,28 @@ printf '%s' "$RESULT" | jq -c --argjson now "$NOW" '.rows[] | if .due then .nudg
   && mv -f "$STATE.tmp.$$" "$STATE" 2>/dev/null
 rm -f "$STATE.tmp.$$" 2>/dev/null
 
-LIST=$(printf '%s' "$DUE" | jq -r '.[] | "- \(.kind) task \(.id), \(.age / 60 | floor) min, no heartbeat" + (if .path != "" then " — output: \(.path)" else "" end)' 2>/dev/null)
-REASON="Background tasks are running with no completion notification and no heartbeat watching them:
-$LIST
+inventory_report() {
+  printf '%s' "$RESULT" | jq -r --argjson limit "$1" '
+    def excerpt: if $limit == 0 then . else .[:$limit] end;
+    def task_id: tostring | gsub("[^A-Za-z0-9_-]"; "?") | .[:128];
+    "Harness background tasks (\(.live | length) running):",
+    (.live | excerpt[] | "- \(task_id)"),
+    "Need a heartbeat (\(.due | length)):",
+    (.due | excerpt[] | "- \(.kind) task \(.id | task_id), \(.age / 60 | floor) min, no heartbeat" +
+      (if (.path | type == "string" and length > 0) then " — output: \(.path | gsub("[[:cntrl:]]"; "?") | .[:256])" else "" end))
+  '
+}
+LIST=$(inventory_report 10 2>/dev/null) || emit_stop ""
+if printf '%s' "$RESULT" | jq -e '(.live | length) > 10 or (.due | length) > 10' >/dev/null 2>&1; then
+  REPORT=".agent/LOGS/.background-reminder.$SID.txt"
+  if (umask 077; inventory_report 0 > "$REPORT.tmp.$$" && mv -f "$REPORT.tmp.$$" "$REPORT") 2>/dev/null; then
+    LIST="$LIST
+Full inventory and heartbeat list: $REPORT"
+  else
+    LIST="$LIST
+Full running inventory: $RESTART_STATE"
+  fi
+fi
+REASON="$LIST
 For each: read the output now (tail -c 2000 for a bash task; for a subagent, wc -l and the last entry's tool names — never the whole transcript). Judge it against what the task is: a build at +0 growth is hung, an idle server at +0 is fine, repeating restart or traceback lines are a crashloop — act on that, do not keep waiting. Then arm a Monitor heartbeat on each (every ${BEAT_SECS}s: byte or entry delta plus tail) so the next check does not depend on you remembering, and report in one line per task. Silence is not success. (MEGAVIBE_BG_WATCH=0 switches this check off; MEGAVIBE_BG_CHECK_SECS sets the interval, 60–600.)"
 emit_stop "$REASON"

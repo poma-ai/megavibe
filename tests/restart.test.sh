@@ -147,8 +147,44 @@ printf 'new\n' > "$MEGAVIBE_HOME/.update-applied"
 nudge() { printf '%s' "$1" | MEGAVIBE_LAUNCH_VERSION=old bash "$REPO/template/.claude/hooks/nudge-restart.sh"; }
 out=$(nudge '{"session_id":"preview","agent_id":"worker","background_tasks":[]}')
 check 'subagent Stop leaves the restart offer to its parent' '[ -z "$out" ]'
+printf '{"hook_event_name":"PostToolUse","session_id":"preview","tool_name":"Read","tool_input":{"file_path":"example"}}' |
+  MEGAVIBE_LAUNCH_VERSION=old bash "$REPO/template/.claude/hooks/log-tool-event.sh" > "$T/mid-turn"
+check 'mid-turn update leaves the restart offer to Stop' '! grep -q /megavibe-restart "$T/mid-turn" && [ ! -e .agent/sessions/preview/.update-nudge-seen ]'
 out=$(nudge '{"session_id":"preview","background_tasks":[{"id":"live-job","status":"running"},{"id":"finished","status":"completed"}]}')
-check 'restart offer leads with live tasks from its own Stop' 'printf "%s" "$out" | jq -e '\''.systemMessage | startswith("Harness background tasks") and (index("live-job") < index("/megavibe-restart")) and (contains("live-job")) and (contains("finished") | not)'\'' >/dev/null'
+check 'live Stop reports its own running work and defers the offer' 'printf "%s" "$out" | jq -e '\''.systemMessage | startswith("Harness background tasks") and contains("live-job") and (contains("finished") or contains("/megavibe-restart") | not)'\'' >/dev/null'
+out=$(nudge '{"session_id":"preview","background_tasks":[]}')
+check 'idle Stop delivers the offer after listing the empty inventory, once' 'printf "%s" "$out" | jq -e '\''.systemMessage | index("No running tasks observed") < index("/megavibe-restart")'\'' >/dev/null && [ -z "$(nudge '\''{"session_id":"preview","background_tasks":[]}'\'')" ]'
+
+jq -nc '{hook_event_name:"Stop",session_id:"large",background_tasks:[range(8000) | {id:("job-\(. )-" + ("x"*110)),status:"running",type:"shell"}]}' > "$T/large-stop"
+MEGAVIBE_LAUNCH_VERSION=old bash "$REPO/template/.claude/hooks/nudge-restart.sh" < "$T/large-stop" > "$T/large-notice" 2> "$T/large-errors"
+check 'large Stop notice is delivered, bounded and points to a full inventory' '[ ! -s "$T/large-errors" ] && jq -e '\''.systemMessage | length < 4000 and contains("8000") and contains(".agent/LOGS/")'\'' "$T/large-notice" >/dev/null'
+check 'large Stop notice points to all 8000 task IDs' '[ -f .agent/LOGS/.restart-notice.large.txt ] && [ "$(wc -l < .agent/LOGS/.restart-notice.large.txt)" -eq 8000 ] && grep -q job-7999- .agent/LOGS/.restart-notice.large.txt'
+now=$(date +%s)
+jq -nc --argjson now "$now" '{id:("job-7999-" + ("x"*110)),kind:"bash",path:"",started:($now-700),nudged:0}' > .agent/LOGS/.bg-tasks.large.jsonl
+bash "$REPO/template/.claude/hooks/watch-background.sh" < "$T/large-stop" > "$T/large-heartbeat"
+check 'large watcher block stays bounded and retains the full inventory and due list' 'jq -e '\''.decision == "block" and (.reason | length < 4000 and contains("8000") and contains(".agent/LOGS/.background-reminder.large.txt"))'\'' "$T/large-heartbeat" >/dev/null && grep -q "Need a heartbeat (1)" .agent/LOGS/.background-reminder.large.txt && grep -q "bash task job-7999-" .agent/LOGS/.background-reminder.large.txt'
+
+large_snapshot=.agent/LOGS/.restart-tasks.large.json
+check 'watcher records the full large inventory' '[ "$(jq length "$large_snapshot")" = 8000 ]'
+printf '{"hook_event_name":"Stop","session_id":"large","background_tasks":[{"id":"only-live","status":"running","type":"shell"}]}' |
+  bash "$REPO/template/.claude/hooks/watch-background.sh" >/dev/null
+check 'fresh small Stop replaces the large inventory' 'jq -e '\''map(.id) == ["only-live"]'\'' "$large_snapshot" >/dev/null'
+
+now=$(date +%s)
+jq -nc --argjson now "$now" '{id:"overdue",kind:"bash",path:"",started:($now-700),nudged:0}' > .agent/LOGS/.bg-tasks.heartbeat.jsonl
+heartbeat_stop='{"hook_event_name":"Stop","session_id":"heartbeat","background_tasks":[{"id":"overdue","status":"running","type":"shell"},{"id":"other-live","status":"running","type":"shell"}]}'
+watch_stop() { printf '%s' "$1" | bash "$REPO/template/.claude/hooks/watch-background.sh"; }
+out=$(watch_stop "$heartbeat_stop")
+check 'heartbeat block leads with all live tasks and identifies only the overdue task' 'printf "%s" "$out" | jq -e '\''.decision == "block" and (.reason | split("Need a heartbeat") | length == 2 and (.[0] | contains("overdue") and contains("other-live")) and (.[1] | contains("overdue") and (contains("other-live") | not)))'\'' >/dev/null'
+check 'heartbeat block is suppressed inside a Stop cycle and after the nudge' '[ -z "$(watch_stop "$(jq -c '\''.stop_hook_active = true'\'' <<< "$heartbeat_stop")")" ] && [ -z "$(watch_stop "$heartbeat_stop")" ]'
+
+mkdir "$T/no-jq"
+for cmd in ps cat tr; do ln -s "$(command -v "$cmd")" "$T/no-jq/$cmd"; done
+rc=0
+out=$(PATH="$T/no-jq" /bin/bash "$REPO/scripts/restart.sh" tasks 2> "$T/no-jq-errors") || rc=$?
+check 'default preview reports unknown with jq absent' '[ "$rc" = 0 ] && [[ "$out" == *"Registry unavailable"* || "$out" == *"Registry unreadable"* ]] && [ ! -s "$T/no-jq-errors" ]'
+check 'explicit preview gives the same unknown result' '[ "$out" = "$(PATH="$T/no-jq" /bin/bash "$REPO/scripts/restart.sh" tasks preview)" ]'
+check 'hooks are quiet without jq' '[ -z "$(PATH="$T/no-jq" /bin/bash "$REPO/template/.claude/hooks/nudge-restart.sh" <<< "{}" 2>&1)" ] && [ -z "$(PATH="$T/no-jq" /bin/bash "$REPO/template/.claude/hooks/watch-background.sh" <<< "{}" 2>&1)" ]'
 # PostToolUse evidence supplies task id/start time even before the next Stop.
 printf '{"sessionId":"posttool"}' > "$CLAUDE_CONFIG_DIR/sessions/100.json"
 printf '{"hook_event_name":"PostToolUse","tool_name":"Bash","session_id":"posttool","tool_input":{"run_in_background":true,"command":"build-example"},"tool_response":{"backgroundTaskId":"job123"}}' | bash "$REPO/template/.claude/hooks/watch-background.sh" >/dev/null

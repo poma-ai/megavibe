@@ -13,8 +13,8 @@ Start this skill only when the user types `/megavibe-restart`. The model may off
 Update megavibe and resume this conversation with new hooks, rules, and skills.
 
 1. List this session’s running background tasks first. Run the read-only preview,
-   check it against the harness’s current task list, and say which tasks would
-   end with this session. Treat missing evidence as unknown.
+   check Claude Code’s session-local background task registry, and say which
+   tasks would end with this session. Treat missing evidence as unknown.
 
 ```bash
 bash "${MEGAVIBE_HOME:-$HOME/.megavibe}/scripts/restart.sh" tasks
