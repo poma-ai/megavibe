@@ -736,9 +736,21 @@ text are omitted**, which also removes secret option values, assignments,
 authorization headers and URL userinfo. Environment values are never recorded.
 Restart files are owner-only. Do not put credentials in authored notes.
 
-Process observation runs only during an explicit capture, never on ordinary
-Stop hooks. Restart-specific task metadata is retained only while this session
-has an explicit restart request. At SessionEnd,
+Before offering a restart or reporting that a session is at rest, list its
+running background tasks first. Run
+`bash "${MEGAVIBE_HOME:-$HOME/.megavibe}/scripts/restart.sh" tasks` inside the session
+and check those last observations against the current harness task list. The
+read-only preview uses the current session ID and can also take an explicit ID.
+The update reminder uses its own Stop task list when the harness supplies one.
+Monitoring saves sanitized observations for preview before any request is armed.
+When monitoring is off, an armed request still records Stop observations.
+Process observation runs only during an explicit capture.
+
+For jobs expected to take more than about 10 minutes, default to a launcher
+script in a named tmux session. This is a per-job choice and works in a single
+repository without enabling node mode.
+
+At SessionEnd,
 the helper refreshes machine evidence while preserving authored notes about
 purposes, scheduled prompts, heartbeats and work that cannot be attributed
 from process ancestry. A child is labelled “expected to end with the session”;

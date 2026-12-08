@@ -127,8 +127,29 @@ helper request before-clear 100 >/dev/null
 printf '{"sessionId":"after-clear"}' > "$CLAUDE_CONFIG_DIR/sessions/100.json"
 printf '{"session_id":"after-clear"}' | bash "$REPO/template/.claude/hooks/on-session-end.sh"
 check 'changed conversation at exit cancels the old request' '[ "$(jq -r .state "$MEGAVIBE_RESTART_MARKER")" = cancelled ] && [ -z "$(helper show before-clear || true)" ] && grep -q not-restarted .agent/sessions/before-clear/restart-handover.status'
-# PostToolUse evidence supplies task id/start time even before the next Stop.
+# Preview uses this session's evidence before a restart is armed.
 export MEGAVIBE_BG_WATCH=1
+rm -f "$MEGAVIBE_RESTART_MARKER"
+printf '{"hook_event_name":"Stop","session_id":"preview","background_tasks":[{"id":"finished","status":"completed"},{"id":"own-job","status":"running"}]}' | bash "$REPO/template/.claude/hooks/watch-background.sh" >/dev/null
+printf '{"hook_event_name":"PostToolUse","tool_name":"Bash","session_id":"preview","tool_input":{"run_in_background":true,"command":"build-example"},"tool_response":{"backgroundTaskId":"new-job"}}' | bash "$REPO/template/.claude/hooks/watch-background.sh" >/dev/null
+printf '[{"id":"other-job"}]' > .agent/LOGS/.restart-tasks.other.json
+out=$(helper tasks preview 2>/dev/null || true)
+check 'preview lists current session tasks before arming' '[[ "$out" == *own-job* && "$out" == *new-job* && "$out" != *finished* && "$out" != *other-job* ]] && [ ! -e "$MEGAVIBE_RESTART_MARKER" ] && [ ! -d .agent/sessions/preview ]'
+printf '{"sessionId":"preview"}' > "$CLAUDE_CONFIG_DIR/sessions/100.json"
+check 'preview defaults to the owning session' '[ "$(helper tasks)" = "$out" ]'
+printf '{"hook_event_name":"Stop","session_id":"preview","background_tasks":[]}' | bash "$REPO/template/.claude/hooks/watch-background.sh" >/dev/null
+out=$(helper tasks preview 2>/dev/null || true)
+check 'preview distinguishes observed empty registry from unavailable evidence' '[[ "$out" == *"No running tasks observed"* ]] && [[ "$(helper tasks missing 2>/dev/null)" == *"Registry unavailable"* ]]'
+printf 'malformed\n' > .agent/LOGS/.restart-tasks.preview.json
+printf '{"hook_event_name":"Stop","session_id":"preview","background_tasks":[{"id":"recovered-job","status":"running"}]}' | bash "$REPO/template/.claude/hooks/watch-background.sh" >/dev/null
+check 'fresh Stop repairs a malformed snapshot' '[[ "$(helper tasks preview)" == *recovered-job* ]]'
+printf 'new\n' > "$MEGAVIBE_HOME/.update-applied"
+nudge() { printf '%s' "$1" | MEGAVIBE_LAUNCH_VERSION=old bash "$REPO/template/.claude/hooks/nudge-restart.sh"; }
+out=$(nudge '{"session_id":"preview","agent_id":"worker","background_tasks":[]}')
+check 'subagent Stop leaves the restart offer to its parent' '[ -z "$out" ]'
+out=$(nudge '{"session_id":"preview","background_tasks":[{"id":"live-job","status":"running"},{"id":"finished","status":"completed"}]}')
+check 'restart offer leads with live tasks from its own Stop' 'printf "%s" "$out" | jq -e '\''.systemMessage | startswith("Harness background tasks") and (index("live-job") < index("/megavibe-restart")) and (contains("live-job")) and (contains("finished") | not)'\'' >/dev/null'
+# PostToolUse evidence supplies task id/start time even before the next Stop.
 printf '{"sessionId":"posttool"}' > "$CLAUDE_CONFIG_DIR/sessions/100.json"
 printf '{"hook_event_name":"PostToolUse","tool_name":"Bash","session_id":"posttool","tool_input":{"run_in_background":true,"command":"build-example"},"tool_response":{"backgroundTaskId":"job123"}}' | bash "$REPO/template/.claude/hooks/watch-background.sh" >/dev/null
 helper request posttool 100 >/dev/null
@@ -273,6 +294,7 @@ update_lock_pid() { :; }
 record_launch() { echo recorded >> "$FIXTURE/recorded"; }
 rc_name_prefix() { echo fixture; }
 compute_router_args() { :; }
+user_default_check() { :; }
 compact_window_setup() { COMPACT_LINE=""; COMPACT_CARRY_ARGS=(); }
 launch_claude() {
   bash -c 'echo "$PPID"' > "$FIXTURE/child-pid"

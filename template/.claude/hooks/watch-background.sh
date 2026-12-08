@@ -70,9 +70,15 @@ INPUT=$(cat 2>/dev/null || echo "")
   IFS= read -r -d "" TOOL
   IFS= read -r -d "" SID
   IFS= read -r -d "" STOP_ACTIVE
+  IFS= read -r -d "" STOP_SNAPSHOT
 } < <(printf '%s' "$INPUT" | jq -j '
   [ (.hook_event_name // ""), (.tool_name // ""), (.session_id | strings | select(test("\\A[A-Za-z0-9-]{1,64}\\z"))) // "",
-    (.stop_hook_active // false | tostring)
+    (.stop_hook_active // false | tostring),
+    (if .hook_event_name == "Stop" and (.agent_id // "") == "" and
+        ((.transcript_path // "" | contains("/subagents/agent-")) | not) and
+        (.background_tasks | type == "array") then
+       if (.background_tasks | length) == 0 then "empty" else "present" end
+     else "" end)
   ] | map(. + "\u0000") | join("")' 2>/dev/null) || true
 EVENT="${EVENT:-}"; TOOL="${TOOL:-}"; STOP_ACTIVE="${STOP_ACTIVE:-false}"
 
@@ -82,24 +88,28 @@ STATE=".agent/LOGS/.bg-tasks.${SID}.jsonl"
 # Retain only task identifiers, times and local output paths, never commands,
 # descriptions or environment. Process observation happens only at capture.
 RESTART_STATE=".agent/LOGS/.restart-tasks.$SID.json"
+previous_tasks() {
+  jq -ces 'select(length == 1) | .[0] | arrays | map(select(type == "object"))' \
+    "$RESTART_STATE" 2>/dev/null || echo '[]'
+}
 RESTART_ACTIVE=0
-# With no request this costs only shell tests: no extra JSON or process work.
+# An armed restart also gets Stop snapshots when background monitoring is off.
 if [ -n "${MEGAVIBE_RESTART_MARKER:-}" ] && [ -f "$MEGAVIBE_RESTART_MARKER" ] &&
    [ -f "${MEGAVIBE_HOME:-$HOME/.megavibe}/scripts/restart.sh" ]; then
   bash "${MEGAVIBE_HOME:-$HOME/.megavibe}/scripts/restart.sh" active "$SID" >/dev/null 2>&1 && RESTART_ACTIVE=1
 fi
-if [ "$RESTART_ACTIVE" = 1 ] && [ "$EVENT" = Stop ] && printf '%s' "$INPUT" | jq -e '
-  (.agent_id // "") == "" and ((.transcript_path // "" | contains("/subagents/agent-")) | not)
-  ' >/dev/null 2>&1; then
-  if printf '%s' "$INPUT" | jq -e '.background_tasks | type == "array"' >/dev/null 2>&1; then
-    OLD=$(cat "$RESTART_STATE" 2>/dev/null || echo '[]')
+if { [ "$BG_OFF" = 0 ] || [ "$RESTART_ACTIVE" = 1 ]; }; then
+  if [ "${STOP_SNAPSHOT:-}" = empty ]; then
+    (umask 077; printf '[]\n' > "$RESTART_STATE.tmp.$$" && mv "$RESTART_STATE.tmp.$$" "$RESTART_STATE") 2>/dev/null
+  elif [ "${STOP_SNAPSHOT:-}" = present ]; then
+    OLD=$(previous_tasks)
     TIMES=$(jq -s '.' "$STATE" 2>/dev/null) || TIMES='[]'
     (umask 077; printf '%s' "$INPUT" | jq --argjson old "$OLD" --argjson times "$TIMES" '
-      [.background_tasks[] | select(.status == "running") | . as $r |
+      [.background_tasks[] | select(type == "object" and .status == "running") | . as $r |
        (($old + $times | map(select(.id == $r.id)) | .[-1]) // {}) + $r |
        {id: (.id | tostring | gsub("[^A-Za-z0-9_-]"; "?") | .[:128]),
         started: ((.started // .startTime) | if type == "number" then . else null end),
-        path: ((.path // .outputFile // "") | if startswith("/") and
+        path: ((.path // .outputFile // "") | if type == "string" and startswith("/") and
           (test("(?i)key|token|secret|password|auth|bearer|://") | not) then .[:256] else "[omitted]" end)}]
       ' > "$RESTART_STATE.tmp.$$" 2>/dev/null && mv "$RESTART_STATE.tmp.$$" "$RESTART_STATE")
   fi
@@ -221,17 +231,15 @@ print(job, scratch)
     '{id:$id, path:$p, kind:$k, started:$t, nudged:0}' >> "$STATE" 2>/dev/null || true
 
   # Keep new tasks visible even when the previous Stop registry was empty.
-  if [ "$RESTART_ACTIVE" = 1 ]; then
-  OLD=$(cat "$RESTART_STATE" 2>/dev/null || echo '[]')
+  OLD=$(previous_tasks)
   (umask 077; jq -n --argjson old "$OLD" --arg id "$ID" --arg p "$OUT" --argjson t "$NOW" '
     def safe:
       {id: (.id | tostring | gsub("[^A-Za-z0-9_-]"; "?") | .[:128]),
        started: (.started | if type == "number" then . else null end),
-       path: ((.path // "") | if startswith("/") and
+       path: ((.path // "") | if type == "string" and startswith("/") and
          (test("(?i)key|token|secret|password|auth|bearer|://") | not) then .[:256] else "[omitted]" end)};
     ($old | map(select(.id != $id) | safe)) + [({id:$id, started:$t, path:$p} | safe)]
     ' > "$RESTART_STATE.tmp.$$" 2>/dev/null && mv "$RESTART_STATE.tmp.$$" "$RESTART_STATE")
-  fi
 
   # The loop is built by jq so the path is shell-quoted whatever it contains.
   # No path resolved → no loop: a loop on a placeholder reports 0 bytes

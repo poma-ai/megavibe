@@ -38,7 +38,47 @@ notice() {
     printf 'megavibe restart: skipped: %s; start by hand: megavibe --resume and select the conversation (capture retained).\n' "$1" >&3
   fi
 }
-case "$mode" in request|capture|complete|cancel|replace|show|active) ;; *) exit 2 ;; esac
+report_tasks() {
+  local state=".agent/LOGS/.restart-tasks.$sid.json"
+  local times=".agent/LOGS/.bg-tasks.$sid.jsonl" tasks rendered
+  printf 'Harness background tasks (last observed; expected to end with the session):\n'
+  if [ "${1:-}" = --stop-input ] && tasks=$(jq -ce --arg sid "$sid" '
+    select(.session_id == $sid and (.background_tasks | type == "array")) |
+    [.background_tasks[] | select(type == "object" and .status == "running")]' 2>/dev/null); then
+    : # The current Stop payload is newer than the snapshots on disk.
+  elif [ -f "$state" ]; then
+    tasks=$(cat "$state" 2>/dev/null) || tasks=''
+  elif [ -s "$times" ]; then
+    tasks=$(jq -s . "$times" 2>/dev/null) || tasks=''
+  else
+    echo 'Registry unavailable; absence is not proof that no work was running.'
+    return
+  fi
+  if rendered=$(printf '%s' "$tasks" | jq -er --arg mode "${1:-}" '
+    if type != "array" then error("invalid task registry")
+    elif length == 0 then "No running tasks observed."
+    else .[] |
+      (.id | tostring | gsub("[^A-Za-z0-9_-]"; "?") | .[:128]) as $id |
+      ((.started // .startTime) | if type == "number" then . else "unknown" end) as $start |
+      if $mode == "--stop-input" then "- \($id), start: \($start)"
+      else
+        ((.path // .outputFile // "unknown") |
+          if type == "string" and startswith("/") and (test("(?i)key|token|secret|password|auth|bearer|://|[[:cntrl:]]") | not)
+          then .[:256] else "[omitted]" end) as $path |
+        "- \($id): [command and environment omitted]\n  start: \($start); output: \($path)"
+      end
+    end' 2>/dev/null); then
+    printf '%s\n' "$rendered"
+  else
+    echo 'Registry unreadable.'
+  fi
+}
+if [ "$mode" = tasks ] && [ -n "$sid" ]; then
+  valid_id "$sid" && [ -d .agent ] || exit 1
+  report_tasks "$supplied_pid"
+  exit 0
+fi
+case "$mode" in tasks|request|capture|complete|cancel|replace|show|active) ;; *) exit 2 ;; esac
 # The nearest registered process wins even when its session ID differs. Never
 # climb past a child Claude to claim its parent's request, including after /clear.
 pid=''; current_sid=''
@@ -55,7 +95,7 @@ if [ "$mode" != complete ] && [ "$mode" != replace ]; then
     # it before the SessionEnd hooks (measured on 2.1.337), so the hooks' own Claude
     # process has none: it is the nearest Claude by executable, and its conversation
     # is the one the hook was given. /clear is still cancelled by its end reason.
-    if [ "$mode" = capture ] || [ "$mode" = show ]; then
+    if [ "$mode" = capture ] || [ "$mode" = show ] || [ "$mode" = tasks ]; then
       rc=0; is_claude "$p" || rc=$?
       if [ "$rc" = 0 ]; then pid=$p; current_sid=$sid; break; fi
       [ "$rc" = 1 ] || break   # an unidentifiable node process: no owner (fails closed)
@@ -64,6 +104,12 @@ if [ "$mode" != complete ] && [ "$mode" != replace ]; then
   done
 else
   pid=$supplied_pid
+fi
+if [ "$mode" = tasks ]; then
+  sid=$current_sid
+  valid_id "$sid" && [ -d .agent ] || { echo 'Registry unavailable; current session ID could not be established.'; exit 1; }
+  report_tasks
+  exit 0
 fi
 if [ "$mode" = request ]; then
   sid=${sid:-$current_sid}
@@ -269,17 +315,8 @@ fi
 printf '%s\n' "$observed" > "$dir/restart-processes.json.tmp.$$"
 mv "$dir/restart-processes.json.tmp.$$" "$dir/restart-processes.json"
 {
-  printf 'Session %s — captured %s\n\nHarness background tasks (last observed; expected to end with the session):\n' "$sid" "$(date -u +%FT%TZ)"
-  state=".agent/LOGS/.restart-tasks.$sid.json"
-  times=".agent/LOGS/.bg-tasks.$sid.jsonl"
-  if [ -f "$state" ] || [ -f "$times" ]; then
-    # A Stop registry, including an empty one, supersedes older tool records.
-    if [ -f "$state" ]; then tasks=$(cat "$state"); else tasks=$(jq -s . "$times"); fi
-    printf '%s' "$tasks" | jq -r '.[] |
-      "- \(.id | tostring | gsub("[^A-Za-z0-9_-]"; "?") | .[:128]): [command and environment omitted]\n  start: \((.started // .startTime) | if type == "number" then . else "unknown" end); output: \((.path // .outputFile // "unknown") | if startswith("/") and (test("(?i)key|token|secret|password|auth|bearer|://") | not) then .[:256] else "[omitted]" end)"' || echo 'Registry unreadable.'
-  else
-    echo 'Registry unavailable; absence is not proof that no work was running.'
-  fi
+  printf 'Session %s — captured %s\n\n' "$sid" "$(date -u +%FT%TZ)"
+  report_tasks
   printf '\nObserved child processes (executable only, arguments omitted):\n'
   [ -z "$scan_note" ] || printf '%s\n' "$scan_note"
   printf '%s' "$observed" | jq -r '.[] | "- PID \(.pid), started \(.start): \(.command)\n  \(.lifetime)"'
