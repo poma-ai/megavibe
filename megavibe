@@ -2121,7 +2121,20 @@ if [ -n "$SOURCE_TEMPLATE" ] && [ -f "$SOURCE_TEMPLATE/CLAUDE.md" ]; then
     [ -n "${MEGAVIBE_HOME:-}" ] || { echo "ERROR: MEGAVIBE_HOME is empty — refusing to rm -rf" >&2; exit 1; }
     atomic_install_dir "$SOURCE_TEMPLATE" "$MEGAVIBE_HOME/template"
   fi
+fi
 
+# Check the installed template after sync, including when setup already copied it.
+NODE_TEMPLATE="$MEGAVIBE_HOME/template/node"
+if [[ -f "$MEGAVIBE_HOME/node/node.sh" && -f "$NODE_TEMPLATE/is-stale.sh" ]]; then
+  # A closed stderr pipe must not send SIGPIPE to the launcher.
+  bash "$NODE_TEMPLATE/is-stale.sh" "$MEGAVIBE_HOME/node" 2>/dev/null &&
+    (
+      trap '' PIPE
+      printf 'megavibe: installed node is stale. Run: megavibe node install\n' >&2
+    ) || true
+fi
+
+if [ -n "$SOURCE_TEMPLATE" ] && [ -f "$SOURCE_TEMPLATE/CLAUDE.md" ]; then
   # Surgical-replace the protocol block in ~/.claude/CLAUDE.md when CLAUDE.md
   # itself changed (preserves user edits outside the markers), or when an
   # earlier launch could not replace it: the template is synced by then, so

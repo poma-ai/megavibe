@@ -27,6 +27,8 @@ Switch files in `~/.megavibe/node/` (set them with the commands, not by hand):
 
 `megavibe node status` shows all of it, plus whether the installed scripts differ from the template (re-run `install` after an update to refresh them; `node.conf` and the switches are kept).
 
+At launch, Megavibe warns if the installed node differs from the synced template and prompts you to run `megavibe node install`.
+
 ## When the PA or a session dies
 
 Everything here lives in tmux, so one dead tmux server takes the PA, the node and every repo session with it. The node's LaunchAgent brings the node back within five minutes; the rest is this section.
