@@ -289,8 +289,9 @@ def reject_json_constant(value):
 
 
 def merge_user_settings(original_path, defaults, jq_filter):
-    """Apply setup defaults to one locked snapshot, following dotfile links."""
+    """Apply a setup filter to one locked snapshot, following dotfile links."""
     path = original_path.resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
     # Project ignore rules do not belong in a user or dotfiles directory.
     with settings_lock(path.parent, protect=False):
         if path.exists() and not path.is_file():
@@ -303,18 +304,36 @@ def merge_user_settings(original_path, defaults, jq_filter):
             ["jq", "-e", "--argjson", "mv", defaults, jq_filter],
             input=before if before is not None else b"{}", stdout=subprocess.PIPE, check=True,
         )
-        merged = json.loads(result.stdout)
+        merged = json.loads(result.stdout, parse_constant=reject_json_constant)
+        if not isinstance(merged, dict):
+            raise ValueError("expected a merged settings object")
         if before is not None and merged == settings:
-            print("settings.json already has statusLine and attribution defaults")
+            print("already present")
             return
-        backup = backup_settings(original_path, before, protect=False) if before is not None else None
         if original_path.resolve() != path:
             raise ValueError("settings link changed during update; retry")
-        write_json(path, merged, expected=before, protect=False)
-        if backup:
-            print(f"settings.json updated (statusLine + attribution; backup at {backup})")
-        else:
-            print("settings.json created (statusLine + attribution)")
+        if before is None:
+            write_json(path, merged, expected=None, protect=False)
+            print("created")
+            return
+        content = (json.dumps(merged, indent=2) + "\n").encode("utf-8")
+        backup = backup_settings(original_path, before, protect=False)
+        # SHORTCUT: overwrite in place to keep the inode, ACLs, xattrs and
+        # ownership. An interrupted write can leave partial JSON. The private
+        # backup is flushed before the overwrite and kept for recovery.
+        with os.fdopen(os.open(path, os.O_RDWR | os.O_NOFOLLOW), "r+b") as stream:
+            if (stream.read() != before or original_path.resolve() != path
+                    or not os.path.samestat(os.fstat(stream.fileno()), path.lstat())):
+                raise ValueError("settings changed during update; retry after the other writer finishes")
+            try:
+                stream.seek(0)
+                stream.write(content)
+                stream.truncate()
+                stream.flush()
+                os.fsync(stream.fileno())
+            except OSError as exc:
+                raise ValueError(f"{exc}; backup kept at {backup}") from exc
+        print(f"updated (backup at {backup})")
 
 
 def sync_settings(project, template):

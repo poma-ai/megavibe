@@ -1339,7 +1339,7 @@ SETUP_FN="$T/setup-fn.sh"
   sed -n '/^trash_ask_rules()/,/^if \[ "\${1:-}" = "--trash-greenlight-managed" \]/p' "$REPO/setup.sh" | sed '$d'
 } > "$SETUP_FN"
 check "the extracted setup.sh helpers define the merge and the managed step" 'grep -q "^merge_trash_ask()" "$SETUP_FN" && grep -q "^trash_greenlight_managed()" "$SETUP_FN" && bash -n "$SETUP_FN"'
-export MSUDO_LOG="$T/msudo.log"
+export MSUDO_LOG="$T/msudo.log" SCRIPT_DIR="$REPO" PYTHON=python3
 S1="$T/s1"; mkdir -p "$S1"
 printf '%s\n' '{"permissions":{"allow":["Read","Bash(git status)"],"ask":["Bash(rm *)"],"defaultMode":"dontAsk"},"env":{"A":"1"},"statusLine":{"type":"command"}}' > "$S1/settings.json"
 mt() { ( . "$SETUP_FN"; "$@" ); }
@@ -1348,15 +1348,15 @@ check "ask-rule merge: exit 0 and reports it" '[ $rc = 0 ] && printf "%s" "$out"
 check "ask-rule merge: the user own ask rule is kept, first" '[ "$(jq -r ".permissions.ask[0]" "$S1/settings.json")" = "Bash(rm *)" ]'
 check "ask-rule merge: the three rules are added" '[ "$(jq -r ".permissions.ask | length" "$S1/settings.json")" = 4 ] && jq -e ".permissions.ask | index(\"Bash(*trash-empty*)\") != null and index(\"Bash(~/.megavibe/scripts/trash-empty.sh *)\") != null and index(\"Bash($S1/.megavibe/scripts/trash-empty.sh *)\") != null" "$S1/settings.json" >/dev/null'
 check "ask-rule merge: allow, defaultMode, env and statusLine are untouched" '[ "$(jq -c ".permissions.allow" "$S1/settings.json")" = "[\"Read\",\"Bash(git status)\"]" ] && [ "$(jq -r ".permissions.defaultMode, .env.A, .statusLine.type" "$S1/settings.json" | tr "\n" " ")" = "dontAsk 1 command " ]'
-check "ask-rule merge: a backup of the old file was made" '[ "$(ls "$S1"/settings.json.pre-trashask-* | wc -l | tr -d " ")" = 1 ] && jq -e ".permissions.ask == [\"Bash(rm *)\"]" "$S1"/settings.json.pre-trashask-* >/dev/null'
+check "ask-rule merge: a backup of the old file was made" '[ "$(ls "$S1"/settings.json.megavibe-backup.* | wc -l | tr -d " ")" = 1 ] && jq -e ".permissions.ask == [\"Bash(rm *)\"]" "$S1"/settings.json.megavibe-backup.* >/dev/null'
 cp "$S1/settings.json" "$S1/after-first.json"
 out=$(HOME="$S1" mt merge_trash_ask "$S1/settings.json" "scratch" 2>&1); rc=$?
-check "ask-rule merge: second run is a no-op (skip message, identical bytes, no new backup)" '[ $rc = 0 ] && printf "%s" "$out" | grep -q "already present" && cmp -s "$S1/settings.json" "$S1/after-first.json" && [ "$(ls "$S1"/settings.json.pre-trashask-* | wc -l | tr -d " ")" = 1 ]'
+check "ask-rule merge: second run is a no-op (skip message, identical bytes, no new backup)" '[ $rc = 0 ] && printf "%s" "$out" | grep -q "already present" && cmp -s "$S1/settings.json" "$S1/after-first.json" && [ "$(ls "$S1"/settings.json.megavibe-backup.* | wc -l | tr -d " ")" = 1 ]'
 check "ask-rule merge: the script accepts what setup.sh wrote (producer and consumer agree)" 'H5="$T/th5"; mk_home "$H5" "$(cat "$S1/settings.json")"; echo k > "$H5/.Trash/k"; run_in "$H5" --all >/dev/null 2>&1 && [ ! -e "$H5/.Trash/k" ]'
 check "ask-rule merge: no temp file is left beside the settings" '[ -z "$(ls "$S1" | grep "settings.json.tmp")" ]'
 S3="$T/s3"; mkdir -p "$S3"; printf '%s\n' '{"env":{"SECRET":"x"}}' > "$S3/settings.json"; chmod 600 "$S3/settings.json"
 HOME="$S1" mt merge_trash_ask "$S3/settings.json" "scratch" >/dev/null 2>&1
-check "ask-rule merge: a 0600 settings file stays 0600, and so does its backup" '[ "$(stat -f %Lp "$S3/settings.json")" = 600 ] && [ "$(stat -f %Lp "$S3"/settings.json.pre-trashask-*)" = 600 ]'
+check "ask-rule merge: a 0600 settings file stays 0600, and so does its backup" '[ "$(stat -f %Lp "$S3/settings.json")" = 600 ] && [ "$(stat -f %Lp "$S3"/settings.json.megavibe-backup.*)" = 600 ]'
 S4="$T/s4"; mkdir -p "$S4"
 printf '%s\n' '{"permissions":{"ask":{"a":"Bash(~/.megavibe/scripts/trash-empty.sh *)","b":"Bash(*trash-empty*)","c":"Bash(/x/.megavibe/scripts/trash-empty.sh *)"}}}' > "$S4/obj.json"; cp "$S4/obj.json" "$S4/obj.orig"
 out=$(HOME="$S1" mt merge_trash_ask "$S4/obj.json" "scratch" 2>&1)
