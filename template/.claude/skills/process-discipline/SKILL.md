@@ -20,7 +20,7 @@ Avoid:
 Use one of these instead:
 - **Bash `run_in_background`** (Claude Code's own backgrounding) — bound to the session, cleaned up when the session ends. Use it with a heartbeat per call for shorter parallel Codex calls.
 - **Foreground in a terminal the user is watching** — for things you want them to see in real time.
-- **Named tmux session** — the default for jobs expected to take more than about 10 minutes or to outlive Claude. Put the command, working directory and log handling in a launcher script. Start it with `tmux new-session -d -s <project>-<purpose> bash ./run-job.sh` from the project directory, substituting a name and script path for this job. Report the session name and log path so the user can check it.
+- **Named tmux session** — the default for jobs expected to take more than about 10 minutes or to outlive Claude. Put the command, working directory and log handling in a launcher script. For a session-owned job, run `tmux new-session -d -s <project>-<purpose> env MEGAVIBE_PARENT_SESSION="$CLAUDE_CODE_SESSION_ID" bash ./run-job.sh` from the project directory, substituting a name and script path for this job. Expand the ID in the calling shell so a stale tmux server environment cannot determine the linkage. For a helper intended to outlive the session, pass `MEGAVIBE_PARENT_SESSION=` to the launcher. Report the session name and log path so the user can check it.
 
 Before you offer a restart or say the session is at rest, check your transcript
 and this session's harness task list when available. List the running background

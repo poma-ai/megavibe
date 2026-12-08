@@ -52,12 +52,13 @@ list; only material findings make a verdict "do not ship". Then what you actuall
 and observed, per check. Then a verdict: **ship** or **do not ship**, one
 paragraph, with the reasons. If a category is clean, say so in one line.
 
-No wait loop longer than 170 s in one tool call: your prompt cache expires after
-5 minutes, so run a long command in the background and wait for it in slices,
-one waiting call per slice, never a burst of polls (recipe: the `spinouts` skill,
-"keep the cache warm"; without that file, start the command in the background
-writing its status to an rc file, then `until [ -s RC ] || [ $SECONDS -ge $end ];
-do sleep 5; done` with `end=$((SECONDS+170))`).
+Follow the launch guidance in `process-discipline` for jobs that need waiting.
+With either Bash backgrounding or tmux, wait at most 170 s per tool call
+because your prompt cache expires after 5 minutes. Use one waiting call per
+slice (see the `spinouts` skill, "keep the cache warm"). If that recipe is
+unavailable, have the job write its log and exit status to separate files,
+then use `until [ -s RC ] || [ $SECONDS -ge $end ]; do sleep 5; done` with
+`end=$((SECONDS+170))` and report the rc, log size and tail in the same call.
 
 Never run `pkill`, `killall`, `tmux` or `launchctl` commands that stop anything,
 and never kill by pattern (`kill $(pgrep -f ...)` included): a pattern kill can
