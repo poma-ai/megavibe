@@ -2975,7 +2975,7 @@ session_pid() { # session_pid <session id>
 }
 
 record_launch() {
-  local pid="${1:-}" dir="$MEGAVIBE_HOME/launches" parent="" parent_pid="" parent_cwd="" parent_start="" at f p
+  local pid="${1:-}" dir="$MEGAVIBE_HOME/launches" parent="" parent_pid="" parent_cwd="" parent_start="" parent_at at f p
   [[ "$pid" =~ ^[0-9]+$ ]] || return 0
   command -v jq &>/dev/null || return 0
   if [ -n "${LAUNCH_PARENT_SET:-}" ]; then
@@ -2994,12 +2994,21 @@ record_launch() {
         parent_pid="$LAUNCH_PPID"
       fi
     fi
-    if [ -n "$parent_pid" ]; then
-      if [ "$parent_pid" = "${LAUNCH_PPID:-}" ] && [ -n "${LAUNCH_PARENT_PROC_START:-}" ] && [ "$parent_start" != "$LAUNCH_PARENT_PROC_START" ]; then
-        parent_pid=""
-      elif [ -z "$parent_cwd" ]; then
-        parent_cwd=$(jq -r '.cwd // empty' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$parent_pid.json" 2>/dev/null) || parent_cwd=""
+    if [[ -n "$parent_pid" && "$parent_pid" = "${LAUNCH_PPID:-}" ]]; then
+      if [ -n "${LAUNCH_PARENT_PROC_START:-}" ]; then
+        [ "$parent_start" = "$LAUNCH_PARENT_PROC_START" ] || parent_pid=""
+      else
+        # A legacy handoff carries only the PID. Its current process must predate the original child launch.
+        parent_at=""
+        if [ -n "$parent_start" ]; then
+          parent_at=$(LC_ALL=C date -u -j -f '%a %b %e %T %Y' "$parent_start" +%s 2>/dev/null ||
+            LC_ALL=C date -u -d "$parent_start" +%s 2>/dev/null) || parent_at=""
+        fi
+        [[ -n "$parent_at" && "$parent_at" -lt "$LAUNCH_ORIGINAL_STARTED_AT" ]] || parent_pid=""
       fi
+    fi
+    if [[ -n "$parent_pid" && -z "$parent_cwd" ]]; then
+      parent_cwd=$(jq -r '.cwd // empty' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$parent_pid.json" 2>/dev/null) || parent_cwd=""
     fi
     # Keep what was resolved while the parent's id was still current: a later re-exec (restart after an
     # update) resolves from these, because the parent may have run /clear in between (new id, same pid).

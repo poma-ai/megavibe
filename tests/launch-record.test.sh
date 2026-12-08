@@ -148,6 +148,16 @@ run 4043 MEGAVIBE_PARENT_SESSION=gone-A MEGAVIBE_LAUNCH_PPID="$$" \
 [ "$(field .parentPid 4043)" = null ] || fail "restart must reject a reused parent PID"
 [ "$(field .parentCwd 4043)" = "$T/parent dir" ] || fail "rejecting a reused parent PID must preserve the directory"
 
+# On the first restart from an old wrapper, the reused PID has a registry
+# entry that correctly describes the replacement process.
+jq -n --argjson pid "$$" --arg cwd "$T/parent dir" \
+  '{pid: $pid, sessionId: "replacement-B", cwd: $cwd, procStart: "Tue Jan  2 00:00:00 2001"}' > "$T/cfg/sessions/$$.json"
+run 4044 MEGAVIBE_PARENT_SESSION=gone-A MEGAVIBE_LAUNCH_PPID="$$" \
+  MEGAVIBE_LAUNCH_PCWD="$T/parent dir" MEGAVIBE_LAUNCH_ORIGINAL_STARTED_AT=978307200
+[ "$(field .parentPid 4044)" = null ] || fail "a legacy handoff must reject a parent PID reused after the child's original launch"
+[ "$(field .parentProcStart 4044)" = null ] || fail "a legacy handoff must not store the replacement's process start"
+[ "$(field .parentCwd 4044)" = "$T/parent dir" ] || fail "a legacy handoff must retain the parent directory for orphan reporting"
+
 # The stale registry file survives both restarts of the child.
 old_start='Mon Jan  1 00:00:00 2001'
 jq -n --argjson pid "$$" --arg start "$old_start" \
