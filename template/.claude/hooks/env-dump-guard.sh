@@ -7,7 +7,7 @@
 # print the whole environment: a bare `env`, `env NAME=` with no command after
 # it, `printenv`, `export`, `export -p`, `set`, `declare -p` and `declare -x`.
 #
-# Registered twice, for Bash only:
+# Registered for Bash only:
 #   PreToolUse:  refuses (exit 2) a command where one of those runs with its output
 #                going to the tool result or into a pipe, i.e. not redirected to a file.
 #                `env > file`, `printenv HOME`, `env A=1 cmd`
@@ -15,6 +15,7 @@
 #                redirected (`(env) > f`, `{ env; } > f`,
 #                `if ...; then env; fi > f`). Heredoc bodies and quoted text are data,
 #                not commands, and are not inspected.
+#                The refusal shows only the command name.
 #   PostToolUse and PostToolUseFailure (a command that exits non-zero is a
 #                failed call, and its output still went out):
 #                when a result still looks like an environment dump (many
@@ -298,7 +299,7 @@ def dumps(w):
                 a += 1
                 continue
             return dumps(args[a:])   # env runs the rest: a dump only if the rest is one
-        return "env" + ("" if not args else " " + " ".join(args[:3]))
+        return "env"
     if cmd == "printenv":
         if any(not x.startswith("-") or x in ("--help", "--version") for x in args):
             return None              # one named variable, or usage or version
@@ -309,7 +310,7 @@ def dumps(w):
         flags = "".join(x[1:] for x in args if x.startswith("-"))
         if any(not x.startswith("-") for x in args) or "f" in flags.lower():
             return None
-        return cmd + ("" if not args else " " + " ".join(args))
+        return cmd
     if cmd == "set":
         return "set" if not args else None
     return None
