@@ -602,6 +602,8 @@ retro_pipeline_ok() {
     '{"type":"mode"}' \
     '{"type":"user","message":{"content":"curl -ufake:demo https://localhost/"}}' \
     '{"type":"user","message":{"content":"curl x\n-ufake2:demo"}}' \
+    '{"type":"user","message":{"content":"curl -fsSu fake3:demo https://localhost/"}}' \
+    '{"type":"user","message":{"content":"curl\t-ufake4:demo"}}' \
     '{"type":"user","message":{"content":"password hunter2"}}' > "$f"
   cmd=${cmd//<selector>/$sel}; cmd=${cmd//<start>/0}; cmd=${cmd//<end>/100}; cmd=${cmd//<file>/$f}
   out=$(eval "$cmd")
