@@ -306,6 +306,30 @@ printf '%s' '{"files":' > "$H3/.megavibe/state/user-default.json"
 eq "fast: a damaged record goes to the script" "$(lc)" "|1"
 eq "fast: the script re-recorded it, next launch skips python" "$(lc)" "|0"
 eq "fast: MEGAVIBE_DEFAULT_WATCH=0 skips everything" "$(lc env MEGAVIBE_DEFAULT_WATCH=0)" "|0"
+lc env CLAUDE_CONFIG_DIR="$H3/.claude/" >/dev/null
+eq "fast: a trailing slash in CLAUDE_CONFIG_DIR keys alike in shell and script" "$(lc env CLAUDE_CONFIG_DIR="$H3/.claude/")" "|0"
+
+# clear follows a symlink retargeted between resolving it and replacing: the file written is the one the link names.
+mkdir -p "$T/sw"; printf '%s\n' '{"model":"opus","n":"a"}' > "$T/sw/a.json"; printf '%s\n' '{"model":"opus","n":"b"}' > "$T/sw/b.json"
+ln -s "$T/sw/a.json" "$T/sw/link.json"
+out=$(run env MEGAVIBE_USER_SETTINGS="$T/sw/link.json" python3 -I -c '
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("ud", sys.argv[1]); ud = importlib.util.module_from_spec(spec); spec.loader.exec_module(ud)
+orig, swapped = ud.read_settings, []
+def swap_once(path=None):
+    r = orig(path)
+    if not swapped:
+        swapped.append(1); tmp = sys.argv[2] + ".new"; os.symlink(sys.argv[3], tmp); os.replace(tmp, sys.argv[2])
+    return r
+ud.read_settings = swap_once
+print(ud.rewrite(lambda d: {"model"})[0])' "$H/.megavibe/scripts/user-default.py" "$T/sw/link.json" "$T/sw/b.json")
+eq "swap: the link's new target is cleared" "$(jq -c . "$T/sw/b.json")" '{"n":"b"}'
+eq "swap: the old target is untouched" "$(jq -c . "$T/sw/a.json")" '{"model":"opus","n":"a"}'
+
+# show names a pin in a subdirectory as one a launch from the repository root ignores.
+mkdir -p "$T/repo/leaf/.claude"; git -C "$T/repo" init -q 2>/dev/null; printf '%s\n' '{"model":"haiku"}' > "$T/repo/leaf/.claude/settings.json"
+out=$(cd "$T/repo/leaf" && env -u CLAUDE_CONFIG_DIR -u MEGAVIBE_USER_SETTINGS HOME="$H" MEGAVIBE_HOME="$H/.megavibe" python3 "$H/.megavibe/scripts/user-default.py" show 2>&1)
+case "$out" in *"model=haiku"*"ignores it unless --no-normalize"*) ok ;; *) bad "show: subdirectory pin labelled" ;; esac
 
 # The launcher runs the check before routing, on the fresh and the resumed path, and the router
 # reads the same settings file.

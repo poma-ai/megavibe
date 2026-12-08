@@ -6,7 +6,7 @@ user settings file (top-level `model`, `effortLevel`, or `modelSettings.<model>.
 unless "this session only" is picked, so every later session starts on it. megavibe never
 writes these keys, so a difference from the last launch is the user's.
 
-  check   (the launcher, before each fresh launch) compare with the last seen values; print one
+  check   (the launcher, before each launch, fresh or resumed) compare with the last seen values; print one
           line when a key was set or changed, once per change; with MEGAVIBE_DEFAULT_AUTOCLEAR=1
           remove the changed keys instead and say so. Quiet when nothing changed, on the first
           run (it records a baseline), on a removed key, and on any error except a failed auto-clear, which says so and leaves the recorded values as they were.
@@ -30,10 +30,17 @@ import time
 HOME = os.path.expanduser("~")
 # Taken literally, as the launcher's shell and Claude Code take them: no ~ expansion, and no `..` collapsed
 # (which would differ from the kernel's walk through a symlink); a relative path is made absolute from here.
-SETTINGS = os.environ.get("MEGAVIBE_USER_SETTINGS") or os.path.join(
-    os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude"), "settings.json")
-if not os.path.isabs(SETTINGS):
-    SETTINGS = os.path.join(os.getcwd(), SETTINGS)
+# Spelled exactly as the launcher's user_settings_file and user_default_check spell it (plain concatenation,
+# $PWD for the current directory), because that spelling is the key of the recorded values.
+SETTINGS = os.environ.get("MEGAVIBE_USER_SETTINGS") or (
+    (os.environ.get("CLAUDE_CONFIG_DIR") or HOME + "/.claude") + "/settings.json")
+if not SETTINGS.startswith("/"):
+    _pwd = os.environ.get("PWD", "")
+    try:
+        _here = _pwd if _pwd.startswith("/") and os.path.samefile(_pwd, ".") else os.getcwd()
+    except OSError:
+        _here = os.getcwd()
+    SETTINGS = _here + "/" + SETTINGS
 MV_HOME = os.environ.get("MEGAVIBE_HOME") or os.path.join(HOME, ".megavibe")
 STATE_DIR = os.path.join(MV_HOME, "state")
 STATE = os.path.join(STATE_DIR, "user-default.json")
@@ -63,10 +70,10 @@ def blank(raw):
     return raw is None or not raw.decode("utf-8-sig", "replace").strip()
 
 
-def read_settings():
+def read_settings(path=None):
     """(raw bytes or None, parsed dict). None/{} when the file is missing; Invalid when it is not a JSON object."""
     try:
-        with open(SETTINGS, "rb") as f:
+        with open(path or SETTINGS, "rb") as f:
             raw = f.read()
     except FileNotFoundError:
         return None, {}
@@ -198,9 +205,11 @@ def rewrite(select):
     written) from the settings file. Returns (removed, backup path) or raises Invalid.
     Writes through a symlink to its target. Re-reads before replacing and retries when the file
     changed in between (Claude Code may write it at the same moment)."""
-    real = os.path.realpath(SETTINGS)
     for _ in range(5):
-        raw, data = read_settings()  # Invalid (partial, not JSON, not an object) propagates: no write
+        # Resolved on every attempt, and the file read is the file backed up, compared and replaced:
+        # a symlink retargeted meanwhile never sends the write to a file other than the one read.
+        real = os.path.realpath(SETTINGS)
+        raw, data = read_settings(real)  # Invalid (partial, not JSON, not an object) propagates: no write
         if blank(raw):
             return [], None, None  # missing or empty (possibly mid-write): never written from, never a baseline
         removed = strip(data, select(data))
@@ -225,9 +234,10 @@ def rewrite(select):
             f.flush()
             os.fsync(f.fileno())
         with open(real, "rb") as f:
-            if f.read() != raw:
-                os.unlink(backup)
-                continue
+            same = f.read() == raw
+        if not same or os.path.realpath(SETTINGS) != real:  # changed, or the link now names another file
+            os.unlink(backup)
+            continue
         atomic_write(real, text, st.st_mode & 0o7777)
         return removed, backup, data
     raise Invalid(f"{SETTINGS} kept changing while being rewritten; nothing changed")
@@ -311,7 +321,7 @@ def cmd_show():
         if env.get(v):
             pins.append(f"{v}={fmt(env[v])} (env block of the user settings)")
     root, seen = project_root(), set()
-    for d in (root, os.getcwd()):
+    for d in (root, os.getcwd()):  # the root's settings apply to a launch; this directory's only with --no-normalize
         for name in ("settings.json", "settings.local.json"):
             p = os.path.join(d, ".claude", name)
             rp = os.path.realpath(p)
@@ -331,7 +341,8 @@ def cmd_show():
                            ("ANTHROPIC_DEFAULT_MODEL", pe.get("ANTHROPIC_DEFAULT_MODEL")),
                            ("CLAUDE_CODE_EFFORT_LEVEL", pe.get("CLAUDE_CODE_EFFORT_LEVEL"))):
                 if val:
-                    pins.append(f"{k}={fmt(val)} ({safe(p, 400)})")
+                    note = "" if os.path.realpath(d) == os.path.realpath(root) else "; a launch from the repository root ignores it unless --no-normalize"
+                    pins.append(f"{k}={fmt(val)} ({safe(p, 400)}{note})")
     print("Set elsewhere (wins over the user file):" + (" none" if not pins else ""))
     for p in pins:
         print(f"  {p}")
