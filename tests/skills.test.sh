@@ -171,7 +171,7 @@ validate_docs() {
     if ! awk -v readme="$root/README.md" '
       # One sentence or clause at a time, so a negation or offer exempts only its own.
       function judge(s,   re,pre,rest,bad1,i,N,verbs,neg,offer) {
-        names="(megavibe-restart|finish-feature)"
+        names="(megavibe-restart|finish-feature|retro)"
         verbs="(run|invoke|start|launch|call|execute|use|trigger)"
         neg="(must not|do not|don.t|never|should not|cannot|not)"
         re="(^|[^[:alnum:]_-])" verbs "[ \t]+(the )?/?" names "([^[:alnum:]_-]|$)"
@@ -493,7 +493,7 @@ for entry in \
   check "manual-only review reproduction: $sentence" expect_failure 'model must not invoke manual-only command'
 done
 for path in CLAUDE.md template/CLAUDE.md README.md README-watcher.md template/.claude/skills/delegation/SKILL.md template/.claude/skills/clip/SKILL.md; do
-  for command in /megavibe-restart /finish-feature; do
+  for command in /megavibe-restart /finish-feature /retro; do
     for verb in run invoke start launch; do
       reset_fixture
       printf '\nThen %s `%s`.\n' "$verb" "$command" >> "$FIXTURE/$path"
@@ -586,6 +586,28 @@ for grant in 'Bash(gh pr merge *)' 'Bash(gh pr merge)' 'Bash(gh pr merge --admin
   set_field finish-feature allowed-tools "$grant" '# Even an explanation must not pre-approve a merge.'
   check "finish-feature rejects merge through $grant" expect_failure 'must not pre-approve gh pr merge'
 done
+
+# The retro transcript command is run as written: it once shipped with an unbalanced
+# parenthesis that jq hid behind 2>/dev/null, so every page came back empty.
+retro_pipeline_ok() {
+  local skill="$REPO/template/.claude/skills/retro/SKILL.md" sel cmd out f="$SCRATCH/retro.jsonl"
+  sel=$(grep -o 'select with `[^`]*`' "$skill" | sed 's/^select with `//; s/`$//')
+  cmd=$(grep -o 'jq -cR --argjson a[^`]*' "$skill")
+  [ -n "$sel" ] && [ -n "$cmd" ] || return 1
+  printf '%s\n' \
+    '{"type":"user","message":{"content":"plain user text"}}' \
+    '{"type":"assistant","message":{"content":[{"type":"text","text":"array text"}]}}' \
+    'not json at all' \
+    '{"type":"user","message":{"content":[{"type":"tool_result","content":"tool output"}]}}' \
+    '{"type":"mode"}' \
+    '{"type":"user","message":{"content":"curl -ufake:demo https://localhost/"}}' \
+    '{"type":"user","message":{"content":"curl x\n-ufake2:demo"}}' \
+    '{"type":"user","message":{"content":"password hunter2"}}' > "$f"
+  cmd=${cmd//<selector>/$sel}; cmd=${cmd//<start>/0}; cmd=${cmd//<end>/100}; cmd=${cmd//<file>/$f}
+  out=$(eval "$cmd")
+  [ "$(printf '%s\n' "$out" | grep -c .)" = 4 ] && grep -q 'plain user text' <<<"$out" && grep -q 'array text' <<<"$out" && grep -q 'tool output' <<<"$out" && ! grep -qE 'fake|hunter2' <<<"$out"
+}
+check "retro transcript command runs and filters as documented" retro_pipeline_ok
 
 printf 'passed=%s failed=%s negative=%s\n' "$PASS" "$FAIL" "$NEGATIVE"
 [ "$FAIL" -eq 0 ]
