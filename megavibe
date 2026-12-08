@@ -40,6 +40,7 @@ Subcommands:
   memory [list|set KEY VALUE|unset KEY]  Show or change shared-memory settings
   usage probe|forecast|sprint  Probe usage, forecast it or show sprint advice
   route                 Preview subscription-first model/effort routing
+  default [clear [model|effort]]  Show or remove the user-level model/effort default
   auth [HOURS]          Check how long the Claude login lasts
   tick ...              Run one unattended watch tick
   sessions ...          Show live Claude sessions and their parent tree
@@ -952,6 +953,7 @@ case "${1:-}" in
   reviewers) [ "${2:-}" != set ] || require_installed_launcher ;;
   memory) case "${2:-}" in set|unset) require_installed_launcher ;; esac ;;
   worktree) case "${2:-list}" in list|"") ;; *) require_installed_launcher ;; esac ;;
+  default) [ "${2:-}" != clear ] || require_installed_launcher ;;
   # Guard whole helper commands rather than duplicate their evolving argument parsers.
   node|tick|usage|route|assistant|personal|trash-greenlight) require_installed_launcher ;;
 esac
@@ -1152,6 +1154,34 @@ bar_api_billing() {
   return 0
 }
 
+# The Claude user settings file, as Claude Code finds it (CLAUDE_CONFIG_DIR, else ~/.claude);
+# MEGAVIBE_USER_SETTINGS overrides it, as in scripts/usage-route.sh and scripts/user-default.py.
+user_settings_file() { printf '%s\n' "${MEGAVIBE_USER_SETTINGS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json}"; }
+
+# A user-level model/effort default that changed since the last launch (a /model or /effort side
+# effect, or a deliberate choice): one line, once per change; MEGAVIBE_DEFAULT_AUTOCLEAR=1 removes it.
+# Run on every launch, fresh or resumed, before the router, which reads the same file. Never blocks.
+user_default_check() {
+  [ "${MEGAVIBE_DEFAULT_WATCH:-1}" = 0 ] && return 0
+  [ -f "$MEGAVIBE_HOME/scripts/user-default.py" ] || return 0
+  # Fast path, no python: the settings file is missing (no information, as in the script), or one jq
+  # call finds the watched values equal to the recorded ones. Anything else (a change, no record yet,
+  # a blank or unparsable read, a damaged record, no jq) goes to the script, which owns every rule.
+  local f st; f=$(user_settings_file); st="$MEGAVIBE_HOME/state/user-default.json"
+  case "$f" in /*) ;; *) f="$PWD/$f" ;; esac
+  [ -e "$f" ] || [ -L "$f" ] || return 0
+  if [ -f "$st" ] && command -v jq >/dev/null 2>&1 && jq -e --arg f "$f" --slurpfile st "$st" '
+      ($st[0].files[$f]) as $seen
+      | if type != "object" or $seen == null then false else
+          {model: .model, effortLevel: .effortLevel,
+           modelEffort: (.modelSettings | if type == "object" then with_entries(select((.value | type) == "object"
+             and (.value | has("effortLevel"))) | .value = .value.effortLevel) else {} end)} == $seen
+        end' "$f" >/dev/null 2>&1; then
+    return 0
+  fi
+  python3 -I "$MEGAVIBE_HOME/scripts/user-default.py" check 2>/dev/null || true
+}
+
 # Subscription-first launch routing (scripts/usage-route.sh reads the usage history
 # template/statusline.sh keeps). Sets ROUTER_ARGS (--model/--effort to add) and
 # ROUTER_NOTE (why, or why not). A fresh launch only: a resumed conversation keeps its
@@ -1170,23 +1200,25 @@ compute_router_args() {
   # Each half is yours to pin separately: the model by ANTHROPIC_MODEL / ANTHROPIC_DEFAULT_MODEL
   # (environment, or an env block in project or user settings) or a project `model`; the effort
   # by CLAUDE_CODE_EFFORT_LEVEL or a project `effortLevel`.
-  local skip_model=0 skip_effort=0
+  local skip_model=0 skip_effort=0 us
+  us=$(user_settings_file)
   [ -n "${ANTHROPIC_MODEL:-}${ANTHROPIC_DEFAULT_MODEL:-}" ] && skip_model=1
   [ -n "${CLAUDE_CODE_EFFORT_LEVEL:-}" ] && skip_effort=1
-  if [ -f "$HOME/.claude/settings.json" ] \
-     && jq -e '.env.ANTHROPIC_MODEL // .env.ANTHROPIC_DEFAULT_MODEL // empty' "$HOME/.claude/settings.json" >/dev/null 2>&1; then
+  if [ -f "$us" ] \
+     && jq -e '.env.ANTHROPIC_MODEL // .env.ANTHROPIC_DEFAULT_MODEL // empty' "$us" >/dev/null 2>&1; then
     skip_model=1
   fi
-  if [ -f "$HOME/.claude/settings.json" ] \
-     && jq -e '.env.CLAUDE_CODE_EFFORT_LEVEL // empty' "$HOME/.claude/settings.json" >/dev/null 2>&1; then
+  if [ -f "$us" ] \
+     && jq -e '.env.CLAUDE_CODE_EFFORT_LEVEL // empty' "$us" >/dev/null 2>&1; then
     skip_effort=1
   fi
   # the project's own settings, found from its root and never the user's file (launched from
-  # $HOME, `.claude/settings.json` IS ~/.claude/settings.json, the file `under` upgrades from)
+  # $HOME, `.claude/settings.json` IS ~/.claude/settings.json; with CLAUDE_CONFIG_DIR or
+  # MEGAVIBE_USER_SETTINGS the user's file is "$us", the file `under` upgrades from)
   local root; root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
   for a in "$root/.claude/settings.json" "$root/.claude/settings.local.json" "$PWD/.claude/settings.json" "$PWD/.claude/settings.local.json"; do
     [ -f "$a" ] || continue
-    [ "$a" -ef "$HOME/.claude/settings.json" ] && continue
+    { [ "$a" -ef "$HOME/.claude/settings.json" ] || [ "$a" -ef "$us" ]; } && continue
     jq -e '.model // .env.ANTHROPIC_MODEL // .env.ANTHROPIC_DEFAULT_MODEL // empty' "$a" >/dev/null 2>&1 && skip_model=1
     jq -e '.effortLevel // .env.CLAUDE_CODE_EFFORT_LEVEL // empty' "$a" >/dev/null 2>&1 && skip_effort=1
   done
@@ -1242,6 +1274,15 @@ if [ "${1:-}" = "route" ]; then
     _bal=$(bash "$MEGAVIBE_HOME/scripts/usage-route.sh" balance --peek 2>/dev/null); case "${_bal%%|*}" in claude|codex) echo "  ${_bal#*|}" ;; esac
   fi
   exit 0
+fi
+
+# megavibe default [show | clear [model|effort]]: the user-level model/effort default in the Claude
+# user settings, which /model and /effort write unless "this session only" is picked (scripts/user-default.py).
+if [ "${1:-}" = "default" ]; then
+  shift
+  _s="$MEGAVIBE_HOME/scripts/user-default.py"
+  [ -f "$_s" ] || { echo "megavibe default: $_s not installed; run bash ~/.megavibe/setup.sh" >&2; exit 1; }
+  exec python3 -I "$_s" "$@"
 fi
 
 # megavibe tick [--name N] [org/repo ...]: one unattended watch tick (scripts/tick.sh);
@@ -3253,6 +3294,7 @@ if $IS_RESUME; then
   # A resumed session gets the same window decision as a fresh one.
   compact_window_setup "$@"
   [ -n "$COMPACT_LINE" ] && echo -e "  $COMPACT_LINE"
+  user_default_check
   CLAUDE_EXTRA_ARGS=("$@")
   while true; do
     CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX="$(rc_name_prefix)" launch_claude --dangerously-skip-permissions --remote-control ${STYLE_ARGS[@]+"${STYLE_ARGS[@]}"} "${CLAUDE_EXTRA_ARGS[@]}" &
@@ -3484,6 +3526,7 @@ fi
 # Restart loop: if a /megavibe-restart skill writes the restart marker,
 # we update megavibe, sync hooks, and resume the exact conversation.
 CLAUDE_EXTRA_ARGS=("$@")
+user_default_check
 compute_router_args "$@"
 [ -n "$ROUTER_NOTE" ] && [ "$ROUTER_NOTE" != "normal: no change" ] && echo -e "  ${DIM}router: ${ROUTER_NOTE}  (MEGAVIBE_ROUTER=0 to disable; --model/--effort to choose yourself)${RESET}"
 
