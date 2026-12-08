@@ -122,16 +122,36 @@ rm -f "$T/cfg/sessions/$$.json"
 [ "$(probe 'restore_launch_parent; printf %s "${MEGAVIBE_PARENT_SESSION+set}"' MEGAVIBE_PARENT_SESSION=)" = "set" ] || fail "restore of an empty value"
 [ -z "$(probe 'restore_launch_parent; printf %s "${MEGAVIBE_PARENT_SESSION+set}"')" ] || fail "restore invented a value"
 
-# F2: the re-exec carries the parent's pid and cwd resolved BEFORE the parent's /clear, so the restarted child
-# still links to its live parent although the id it was launched with no longer resolves.
-printf '{"pid":%s,"sessionId":"carry-A","cwd":"/carry/dir"}\n' "$$" > "$T/cfg/sessions/$$.json"
-carried=$(probe 'restore_launch_parent; printf "%s\n" "MEGAVIBE_LAUNCH_PPID=$MEGAVIBE_LAUNCH_PPID" "MEGAVIBE_LAUNCH_PCWD=$MEGAVIBE_LAUNCH_PCWD"' MEGAVIBE_PARENT_SESSION=carry-A CLAUDE_CONFIG_DIR="$T/cfg")
+# The previous wrapper passed the parent session, PID and cwd, with the old
+# child PID available in the pending restart marker.
+legacy_restart() {
+  local pid="$1" parent_pid="$2" started="$3" parent_cwd="$4"
+  (cd "$T" && env -i PATH="$T/bin:$PATH" MEGAVIBE_HOME="$T/home" CLAUDE_CONFIG_DIR="$T/cfg" \
+    MEGAVIBE_PARENT_SESSION=gone-A MEGAVIBE_LAUNCH_PPID="$parent_pid" MEGAVIBE_LAUNCH_PCWD="$parent_cwd" \
+    bash -c '
+      set -euo pipefail
+      source "$1"
+      export MEGAVIBE_RESTART_WRAPPER_PID=$$ MEGAVIBE_RESTART_OWNER=legacy
+      export MEGAVIBE_RESTART_MARKER="$MEGAVIBE_HOME/.restart-session.legacy"
+      export MEGAVIBE_RESTART_PICKUP=0123456789abcdef0123456789abcdef
+      old_pid=4098
+      jq -n --arg p "$old_pid" --arg w "$$" --arg g "$MEGAVIBE_RESTART_PICKUP" \
+        "{claudePid: \$p, wrapperPid: \$w, wrapper: \"legacy\", generation: \$g, state: \"pending\", sessionId: \"child-C\", replacementPid: null}" \
+        > "$MEGAVIBE_RESTART_MARKER"
+      if [ "$3" != missing ]; then
+        jq -n --argjson p "$old_pid" --argjson w "$$" --argjson at "$3" \
+          "{pid: \$p, wrapperPid: \$w, launcher: \"megavibe\", parentSessionId: \"gone-A\", startedAt: \$at}" \
+          > "$MEGAVIBE_HOME/launches/$old_pid.json"
+      fi
+      capture_launch_parent
+      record_launch "$2"
+    ' _ "$T/fn.sh" "$pid" "$started")
+}
+
 printf '{"pid":%s,"sessionId":"carry-B","cwd":"/carry/dir"}\n' "$$" > "$T/cfg/sessions/$$.json"
-run 4040 MEGAVIBE_PARENT_SESSION=carry-A $(printf '%s' "$carried" | tr '\n' ' ')
-[ "$(field .parentPid 4040)" = "$$" ] || fail "a re-exec must carry the parent pid across the parent's /clear"
-[ "$(field .parentCwd 4040)" = "/carry/dir" ] || fail "a re-exec must carry the parent cwd across the parent's /clear"
-run 4041 MEGAVIBE_PARENT_SESSION=carry-A
-[ "$(field .parentPid 4041)" = "null" ] || fail "without the carried values the old id no longer resolves"
+legacy_restart 4040 "$$" 978480000 /carry/dir
+[ "$(field .parentPid 4040)" = "$$" ] || fail "a verified legacy handoff must carry the parent pid across /clear"
+[ "$(field .parentCwd 4040)" = /carry/dir ] || fail "a verified legacy handoff must carry the parent cwd"
 
 # The old PID and session ID are gone after /clear and resume. The directory
 # and original child launch time still describe the relationship.
@@ -152,11 +172,29 @@ run 4043 MEGAVIBE_PARENT_SESSION=gone-A MEGAVIBE_LAUNCH_PPID="$$" \
 # entry that correctly describes the replacement process.
 jq -n --argjson pid "$$" --arg cwd "$T/parent dir" \
   '{pid: $pid, sessionId: "replacement-B", cwd: $cwd, procStart: "Tue Jan  2 00:00:00 2001"}' > "$T/cfg/sessions/$$.json"
-run 4044 MEGAVIBE_PARENT_SESSION=gone-A MEGAVIBE_LAUNCH_PPID="$$" \
-  MEGAVIBE_LAUNCH_PCWD="$T/parent dir" MEGAVIBE_LAUNCH_ORIGINAL_STARTED_AT=978307200
+legacy_restart 4044 "$$" 978307200 "$T/parent dir"
 [ "$(field .parentPid 4044)" = null ] || fail "a legacy handoff must reject a parent PID reused after the child's original launch"
 [ "$(field .parentProcStart 4044)" = null ] || fail "a legacy handoff must not store the replacement's process start"
-[ "$(field .parentCwd 4044)" = "$T/parent dir" ] || fail "a legacy handoff must retain the parent directory for orphan reporting"
+[ "$(field .originalStartedAt 4044)" = 978307200 ] || fail "legacy restart must recover the previous launch time"
+legacy_restart 4045 "$$" missing "$T/parent dir"
+[ "$(field .parentPid 4045)" = null ] || fail "a legacy handoff without a verified launch time must reject the PID"
+[ "$(field .parentProcStart 4045)" = null ] || fail "an unverified legacy handoff must not store the live process start"
+
+# The parent ran /clear and resumed with a different PID before the upgrade.
+sleep 30 & child=$!
+trap 'kill "$child" 2>/dev/null || true; rm -rf "$T"' EXIT
+legacy_restart "$child" 4097 978307200 "$T/parent dir"
+[ "$(field .parentCwd "$child")" = "$T/parent dir" ] || fail "a legacy handoff must retain the parent directory for orphan reporting"
+jq --argjson at 978393600000 '.startedAt = $at' "$T/cfg/sessions/$$.json" > "$T/registry"
+mv "$T/registry" "$T/cfg/sessions/$$.json"
+jq --argjson pid "$child" '{pid: $pid, sessionId: "child-C", name: "child", startedAt: (.startedAt * 1000)}' \
+  "$T/home/launches/$child.json" > "$T/cfg/sessions/$child.json"
+orphans=$(PATH="$T/bin:$PATH" MEGAVIBE_HOME="$T/home" CLAUDE_CONFIG_DIR="$T/cfg" bash "$REPO/scripts/sessions.sh" --orphans)
+[[ "$orphans" == *"parent gone-A not found"* ]] || fail "legacy /clear and resume must report not found (got $orphans)"
+kill "$child"
+wait "$child" 2>/dev/null || true
+trap 'rm -rf "$T"' EXIT
+rm -f "$T/cfg/sessions/$child.json"
 
 # The stale registry file survives both restarts of the child.
 old_start='Mon Jan  1 00:00:00 2001'

@@ -108,6 +108,21 @@ capture_launch_parent() {
   LAUNCH_ORIGINAL_STARTED_AT="${MEGAVIBE_LAUNCH_ORIGINAL_STARTED_AT-}"
   unset MEGAVIBE_PARENT_SESSION MEGAVIBE_LAUNCH_PPID MEGAVIBE_LAUNCH_PCWD \
     MEGAVIBE_LAUNCH_PARENT_PROC_START MEGAVIBE_LAUNCH_ORIGINAL_STARTED_AT
+  # Older wrappers leave the child's launch time on disk. Read it before the
+  # replacement starts and record_launch can prune or overwrite that record.
+  if ! [[ "$LAUNCH_ORIGINAL_STARTED_AT" =~ ^[1-9][0-9]*$ ]] &&
+     [[ "${MEGAVIBE_RESTART_WRAPPER_PID:-}" = "$$" && -n "${MEGAVIBE_RESTART_PICKUP:-}" ]]; then
+    local old_pid
+    old_pid=$(jq -er --arg wp "$$" --arg owner "${MEGAVIBE_RESTART_OWNER:-}" --arg g "$MEGAVIBE_RESTART_PICKUP" '
+      select(.state == "pending" and .wrapperPid == $wp and .wrapper == $owner and .generation == $g)
+      | .claudePid | select(type == "string" and test("^[1-9][0-9]*$"))
+    ' "${MEGAVIBE_RESTART_MARKER:-}" 2>/dev/null) || return 0
+    LAUNCH_ORIGINAL_STARTED_AT=$(jq -er --argjson p "$old_pid" --argjson wp "$$" '
+      select(.launcher == "megavibe" and .pid == $p and .wrapperPid == $wp)
+      | if has("originalStartedAt") then .originalStartedAt else .startedAt end
+      | select(type == "number" and . > 0 and . == floor)
+    ' "$MEGAVIBE_HOME/launches/$old_pid.json" 2>/dev/null) || LAUNCH_ORIGINAL_STARTED_AT=""
+  fi
 }
 # The parent's pid and cwd are resolved from its session id while that is still true and handed to the
 # re-exec with it: a parent that ran /clear in between has a new id, and resolving the old one again
@@ -2985,7 +3000,13 @@ record_launch() {
   fi
   [[ "$parent" =~ ^[0-9A-Za-z-]{1,64}$ ]] || parent=""
   at=$(date +%s) || return 0
-  [[ "${LAUNCH_ORIGINAL_STARTED_AT:-}" =~ ^[1-9][0-9]*$ ]] || LAUNCH_ORIGINAL_STARTED_AT="$at"
+  if ! [[ "${LAUNCH_ORIGINAL_STARTED_AT:-}" =~ ^[1-9][0-9]*$ && "$LAUNCH_ORIGINAL_STARTED_AT" -le "$at" ]]; then
+    LAUNCH_ORIGINAL_STARTED_AT=""
+    # A restart with no original time cannot use the replacement's time to verify a legacy PID.
+    if [[ -z "${MEGAVIBE_RESTART_PICKUP:-}" && ( -z "${LAUNCH_PPID:-}" || -n "${LAUNCH_PARENT_PROC_START:-}" ) ]]; then
+      LAUNCH_ORIGINAL_STARTED_AT="$at"
+    fi
+  fi
   if [ -n "$parent" ]; then
     parent_cwd="${LAUNCH_PCWD:-}"
     IFS=$'\t' read -r parent_pid parent_start <<< "$(session_pid "$parent")"
@@ -3000,7 +3021,7 @@ record_launch() {
       else
         # A legacy handoff carries only the PID. Its current process must predate the original child launch.
         parent_at=""
-        if [ -n "$parent_start" ]; then
+        if [[ -n "$LAUNCH_ORIGINAL_STARTED_AT" && -n "$parent_start" ]]; then
           parent_at=$(LC_ALL=C date -u -j -f '%a %b %e %T %Y' "$parent_start" +%s 2>/dev/null ||
             LC_ALL=C date -u -d "$parent_start" +%s 2>/dev/null) || parent_at=""
         fi
@@ -3032,7 +3053,7 @@ record_launch() {
       kill -0 "$p" 2>/dev/null || rm -f "$f"
     done
     jq -n --argjson pid "$pid" --arg parent "$parent" --argjson ppid "${parent_pid:-null}" --arg pcwd "$parent_cwd" \
-      --arg parentStart "$parent_start" --argjson at "$at" --argjson original "$LAUNCH_ORIGINAL_STARTED_AT" \
+      --arg parentStart "$parent_start" --argjson at "$at" --argjson original "${LAUNCH_ORIGINAL_STARTED_AT:-null}" \
       --argjson wrapper "$$" --arg pane "${TMUX_PANE:-}" --arg tmux "${TMUX:-}" \
       '{wrapperPid: $wrapper, restartProtocol: 2, pane: $pane, socket: ($tmux | split(",")[0]), pid: $pid, launcher: "megavibe", parentSessionId: (if $parent == "" then null else $parent end), parentPid: $ppid, parentProcStart: (if $parentStart == "" then null else $parentStart end), parentCwd: (if $pcwd == "" then null else $pcwd end), startedAt: $at, originalStartedAt: $original}' \
       > "$dir/$pid.json.tmp" 2>/dev/null && mv "$dir/$pid.json.tmp" "$dir/$pid.json" 2>/dev/null \
