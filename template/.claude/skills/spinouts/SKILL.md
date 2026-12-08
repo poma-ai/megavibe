@@ -145,8 +145,9 @@ waits made cache re-writes plus cache reads about 63% of a day's price-weighted 
   The parent starts and awaits such a job, if its own cache lifetime is longer,
   and briefs the subagent only for what follows. A subagent that finds itself
   waiting that long reports the exact command, its log path, its rc path and
-  its tmux session name if applicable, then stops. The parent takes over the
-  wait if the job is still running. Confirm the old job has stopped before
+  its tmux session name if applicable, then stops waiting. A tmux job can
+  keep running after the subagent returns or the Claude session exits. The
+  parent takes over the wait if the job is still running. Confirm the old job has stopped before
   restarting it, or two copies write the same outputs. Waits under about
   2.5 minutes fit in one slice.
 

@@ -15,8 +15,9 @@ Update megavibe and resume this conversation with new hooks, rules, and skills.
 1. Check your own transcript for running tasks you started in this session
    (Bash `run_in_background`, async agents, Monitors, and named tmux sessions).
    Check this session's harness task list when available and verify any tmux
-   sessions by name. List the running tasks and say which would end with the
-   session. If you cannot establish the list, report it as unknown.
+   sessions by name. List the running tasks, say which end with the session,
+   and name the tmux jobs that keep running after `/exit`. Identify any verified
+   job-specific lifecycle exceptions. If you cannot establish the list, say so.
 
 2. Prepare this session’s handover and scoped restart marker:
 
