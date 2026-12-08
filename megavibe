@@ -775,7 +775,7 @@ collect_changelog() {
 
 # Perform the actual update
 do_update() {
-  local src
+  local src node_helper="$MEGAVIBE_HOME/scripts/megavibe-node.sh"
   src=$(get_source_repo)
 
   if is_git_source "$src"; then
@@ -814,22 +814,7 @@ do_update() {
       echo "$new_head" > "$MEGAVIBE_HOME/.update-applied" 2>/dev/null || true
       collect_changelog "$src" "$old_head" "$new_head"
     fi
-    if [[ -f "$MEGAVIBE_HOME/node/node.sh" ]]; then
-      local saved template="$MEGAVIBE_HOME/template" advice="" node_helper
-      saved="$(get_saved_source_repo)"
-      if [[ -n "$saved" && -f "$saved/template/CLAUDE.md" ]] &&
-         { [[ "${MEGAVIBE_INIT_ALLOW_STALE:-}" == 1 ]] || ! repo_older_than_installed "$saved"; }; then
-        template="$saved/template"
-        if ! diff -rq "$template/node" "$MEGAVIBE_HOME/template/node" >/dev/null 2>&1; then
-          advice="Launch megavibe once to sync the template. "
-        fi
-      fi
-      node_helper="${template%/template}/scripts/megavibe-node.sh"
-      [[ -f "$node_helper" ]] || node_helper="$src/scripts/megavibe-node.sh"
-      if [[ -f "$node_helper" ]]; then
-        MEGAVIBE_HOME="$MEGAVIBE_HOME" bash "$node_helper" --notice-stale "$advice" "$template/node" || true
-      fi
-    fi
+    node_helper="$src/scripts/megavibe-node.sh"
   else
     echo -e "${BOLD}Updating from GitHub...${RESET}"
     echo ""
@@ -841,9 +826,6 @@ do_update() {
     new_hash=$(curl -sfL -H "Accept: application/vnd.github.sha" "$GITHUB_API" 2>/dev/null || echo "")
     if [ -n "$old_hash" ] && [ -n "$new_hash" ] && [ "$old_hash" = "$new_hash" ]; then
       echo -e "  ${GREEN}Already up to date.${RESET}"
-      if [[ -f "$MEGAVIBE_HOME/node/node.sh" && -f "$MEGAVIBE_HOME/scripts/megavibe-node.sh" ]]; then
-        MEGAVIBE_HOME="$MEGAVIBE_HOME" bash "$MEGAVIBE_HOME/scripts/megavibe-node.sh" --notice-stale || true
-      fi
     else
       local tmpdir
       tmpdir=$(mktemp -d)
@@ -881,7 +863,7 @@ do_update() {
       # A setup that failed (it says so and exits non-zero, e.g. a protocol file
       # it could not replace) is not an installed version: record nothing, so
       # the next `megavibe update` tries again instead of saying "up to date".
-      if ! bash "$tmpdir/megavibe/setup.sh" --update; then
+      if ! MEGAVIBE_SETUP_SKIP_NODE_NOTICE=1 bash "$tmpdir/megavibe/setup.sh" --update; then
         echo -e "  ${RED}Setup failed.${RESET} The update is not recorded; fix what it reported and run: megavibe update"
         return 1
       fi
@@ -894,7 +876,24 @@ do_update() {
       # Signal running sessions that an update landed
       echo "$new_hash" > "$MEGAVIBE_HOME/.update-applied" 2>/dev/null || true
       collect_changelog "$src" "$old_hash" "$new_hash"
+      if [[ -f "$tmpdir/megavibe/scripts/megavibe-node.sh" ]]; then
+        node_helper="$tmpdir/megavibe/scripts/megavibe-node.sh"
+      fi
     fi
+  fi
+  # Older helpers lack this dispatch arm. Check before invoking the helper.
+  if [[ -f "$MEGAVIBE_HOME/node/node.sh" && -f "$node_helper" ]] &&
+     grep -qE '^[[:space:]]*--notice-stale\)' "$node_helper" 2>/dev/null; then
+    local saved template="$MEGAVIBE_HOME/template" advice=""
+    saved="$(get_saved_source_repo)"
+    if [[ -n "$saved" && -f "$saved/template/CLAUDE.md" ]] &&
+       { [[ "${MEGAVIBE_INIT_ALLOW_STALE:-}" == 1 ]] || ! repo_older_than_installed "$saved"; }; then
+      template="$saved/template"
+      if ! diff -rq "$template/node" "$MEGAVIBE_HOME/template/node" >/dev/null 2>&1; then
+        advice="Launch megavibe once to sync the template. "
+      fi
+    fi
+    MEGAVIBE_HOME="$MEGAVIBE_HOME" bash "$node_helper" --notice-stale "$advice" "$template/node" || true
   fi
   rm -f "$UPDATE_AVAILABLE_FILE"
 }

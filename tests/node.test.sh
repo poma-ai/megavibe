@@ -526,11 +526,12 @@ check "wrapper: fast-forward is silent when the recorded checkout matches the no
 # Invert the mismatch: only the recorded checkout is newer than the node.
 cp "$UPDATE_CHECKOUT/template/node/node.sh" "$SAVED_CHECKOUT/template/node/node.sh"
 cp "$N/node.sh" "$UPDATE_CHECKOUT/template/node/node.sh"
+sed '/^[[:space:]]*--notice-stale)/d' "$REPO/scripts/megavibe-node.sh" > "$SAVED_CHECKOUT/scripts/megavibe-node.sh"
 cp "$N/node.sh" "$T/node-before-update"
 cp "$T/launchctl.calls" "$T/launchctl-before-update"
 update_from_checkout
-check "wrapper: reports one stale notice when only the recorded checkout differs" '
-  [[ "$RC" = 0 ]] &&
+check "wrapper: reports one stale notice when the recorded checkout has a stale template and an older helper" '
+  [[ "$RC" = 0 && "$o" != *"unknown subcommand"* ]] &&
   [[ "$(printf "%s\n" "$o" | grep "installed node is stale")" = "megavibe: installed node is stale. Launch megavibe once to sync the template. Run: megavibe node install" ]] &&
   cmp -s "$UPDATE_CHECKOUT/template/node/node.sh" "$N/node.sh" &&
   cmp -s "$MEGAVIBE_HOME/template/node/node.sh" "$N/node.sh" &&
@@ -539,17 +540,54 @@ check "wrapper: reports one stale notice when only the recorded checkout differs
   [[ "$(cat "$MEGAVIBE_HOME/source-repo")" = "$SAVED_CHECKOUT" ]]'
 
 printf '%s\n' "$T/missing-checkout" > "$MEGAVIBE_HOME/source-repo"
+cp "$SAVED_CHECKOUT/scripts/megavibe-node.sh" "$MEGAVIBE_HOME/scripts/megavibe-node.sh"
 update_from_checkout
 check "wrapper: missing recorded checkout falls back to the current installed template" '
   [[ "$RC" = 0 && "$o" != *"installed node is stale"* ]]'
 cp "$SAVED_CHECKOUT/template/node/node.sh" "$MEGAVIBE_HOME/template/node/node.sh"
 update_from_checkout
-check "wrapper: installed template mismatch needs no launch advice" '
-  [[ "$RC" = 0 ]] &&
+check "wrapper: with no recorded checkout, the older installed helper is bypassed and the notice has no launch advice" '
+  [[ "$RC" = 0 && "$o" != *"unknown subcommand"* ]] &&
   [[ "$(printf "%s\n" "$o" | grep "installed node is stale")" = "megavibe: installed node is stale. Run: megavibe node install" ]]'
 mv "$N/node.sh" "$T/node-withheld"
 update_from_checkout
 check "wrapper: no installed node is silent" '[[ "$RC" = 0 && "$o" != *"installed node is stale"* ]]'
+
+# Exercise the GitHub update path without network or a real setup.
+mv "$T/node-withheld" "$N/node.sh"
+mkdir -p "$T/update-bin"
+cat > "$T/update-bin/curl" <<'EOF'
+#!/bin/bash
+printf '%s\n' downloaded-version
+EOF
+cat > "$T/update-bin/git" <<'EOF'
+#!/bin/bash
+[[ "$1" == clone ]] || exit 1
+cp -R "$UPDATE_DOWNLOAD" "${@: -1}"
+EOF
+chmod +x "$T/update-bin/"*
+UPDATE_DOWNLOAD="$T/update-download"
+mkdir -p "$UPDATE_DOWNLOAD/scripts"
+cp "$REPO/scripts/megavibe-node.sh" "$UPDATE_DOWNLOAD/scripts/"
+# Leave the older installed helper in place to distinguish the two copies.
+printf '#!/bin/bash\n[[ "$1" == --update && "$MEGAVIBE_SETUP_SKIP_NODE_NOTICE" == 1 ]]\n' > "$UPDATE_DOWNLOAD/setup.sh"
+cp "$REPO/megavibe" "$MEGAVIBE_HOME/megavibe"
+update_from_github() {
+  o=$(PATH="$T/update-bin:$PATH" UPDATE_DOWNLOAD="$UPDATE_DOWNLOAD" MEGAVIBE_UPDATE_SUMMARY=0 \
+    bash "$MEGAVIBE_HOME/megavibe" update 2>&1); RC=$?
+}
+update_from_github
+check "wrapper: GitHub update uses the downloaded helper with the installed template" '
+  [[ "$RC" = 0 && "$o" != *"unknown subcommand"* ]] &&
+  [[ "$(printf "%s\n" "$o" | grep "installed node is stale")" = "megavibe: installed node is stale. Run: megavibe node install" ]]'
+update_from_github
+check "wrapper: already up to date with an older installed helper stays silent" '
+  [[ "$RC" = 0 && "$o" == *"Already up to date"* && "$o" != *"unknown subcommand"* && "$o" != *"installed node is stale"* ]]'
+cp "$REPO/scripts/megavibe-node.sh" "$MEGAVIBE_HOME/scripts/"
+update_from_github
+check "wrapper: already up to date with a supporting installed helper checks the installed template" '
+  [[ "$RC" = 0 && "$o" == *"Already up to date"* ]] &&
+  [[ "$(printf "%s\n" "$o" | grep "installed node is stale")" = "megavibe: installed node is stale. Run: megavibe node install" ]]'
 
 check "wrapper: assistant starts pa-start.sh, not claude directly" 'sed -n "/Assistant subcommand/,/exec tmux attach/p" "$REPO/megavibe" | grep -q "bash \"\$PA_START\"" && ! sed -n "/Assistant subcommand/,/exec tmux attach/p" "$REPO/megavibe" | grep -q "claude --dangerously"'
 o=$(bash "$REPO/scripts/megavibe-node.sh" help 2>&1)
