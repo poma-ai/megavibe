@@ -49,6 +49,24 @@ check statusline-merge '{"statusLine":{"command":"mine","refreshInterval":5}}' '
 once=$(merge '{"attribution":{"commit":"mine"}}'); twice=$(merge "$once")
 if [ "$once" = "$twice" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL idempotent"; fi
 settings="$HOME/.claude/settings.json"
+for number in 1e400 0.12345678901234567890123456789; do
+  printf '{"untouched":%s,"hooks":{"Stop":[{"hooks":[{"type":"command","command":"~/.claude/hooks/agent-log.sh"}]}]}}\n' "$number" > "$settings"
+  if output=$(bash -euo pipefail "$SCRATCH/setup-user-settings.sh" 2>&1) &&
+     [[ "$output" != *warning:* ]] &&
+     jq -e '.statusLine.padding == 2 and (has("hooks") | not)' "$settings" >/dev/null &&
+     "$PYTHON" -c '
+import json, sys
+from decimal import Decimal
+with open(sys.argv[1]) as settings:
+    value = json.load(settings, parse_float=Decimal)["untouched"]
+assert isinstance(value, Decimal) and value == Decimal(sys.argv[2]), value
+' "$settings" "$number"; then
+    pass=$((pass+1))
+  else
+    fail=$((fail+1))
+    printf 'FAIL setup did not preserve the number %s\n' "$number"
+  fi
+done
 for invalid in '' '{' '[]' '{} {}' '{"value":NaN}'; do
   printf '%s' "$invalid" > "$SCRATCH/invalid"
   cp "$SCRATCH/invalid" "$settings"
@@ -61,6 +79,18 @@ for invalid in '' '{' '[]' '{} {}' '{"value":NaN}'; do
     printf 'FAIL malformed settings (%q)\n' "$invalid"
   fi
 done
+rm -f "$settings".megavibe-backup.*
+mkdir "$SCRATCH/no-jq"
+printf '{"untouched":1e400}\n' > "$SCRATCH/no-jq-original"
+cp "$SCRATCH/no-jq-original" "$settings"
+if output=$(PATH="$SCRATCH/no-jq" /bin/bash -euo pipefail "$SCRATCH/setup-settings.sh" 2>&1) &&
+   [[ "$output" == *'Python or jq not available'* ]] &&
+   cmp -s "$settings" "$SCRATCH/no-jq-original"; then
+  pass=$((pass+1))
+else
+  fail=$((fail+1))
+  echo "FAIL setup did not skip settings without jq"
+fi
 printf 'sentinel\n' > "$SCRATCH/sentinel"
 ln -s "$SCRATCH/sentinel" "$settings.tmp"
 printf '{"attribution":{"commit":"mine"}}\n' > "$SCRATCH/linked.json"

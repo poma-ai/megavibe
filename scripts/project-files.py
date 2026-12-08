@@ -3,6 +3,7 @@
 import argparse
 from contextlib import contextmanager, nullcontext
 import copy
+from decimal import Decimal, InvalidOperation
 import fcntl
 import hashlib
 import json
@@ -72,11 +73,15 @@ def settings_lock(directory, *, protect=True):
 
 
 def write_json(path, value, expected=UNCHECKED, *, protect=True):
+    content = (json.dumps(value, indent=2) + "\n").encode("utf-8")
+    return write_bytes(path, content, expected, protect=protect)
+
+
+def write_bytes(path, content, expected=UNCHECKED, *, protect=True):
     # Protect staging before it can contain private settings or local paths.
     # The same rule covers interrupted writes and renamed settings targets.
     if protect:
         protect_metadata(path.parent)
-    content = (json.dumps(value, indent=2) + "\n").encode("utf-8")
     mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
     fd, name = tempfile.mkstemp(prefix=".megavibe-tmp-" + path.name + ".", dir=path.parent)
     try:
@@ -288,6 +293,22 @@ def reject_json_constant(value):
     raise ValueError(f"invalid JSON constant: {value}")
 
 
+def parse_settings_object(content):
+    # jq accepts some non-JSON tokens. Check strict syntax and compare objects
+    # without converting numbers to floats. jq can normalize exponent spelling.
+    def number(token):
+        try:
+            return (Decimal(token),)
+        except InvalidOperation as exc:
+            raise ValueError("settings number is outside the decimal range") from exc
+
+    settings = json.loads(content, parse_int=number, parse_float=number,
+                          parse_constant=reject_json_constant)
+    if not isinstance(settings, dict):
+        raise ValueError("expected a settings object")
+    return settings
+
+
 def merge_user_settings(original_path, defaults, jq_filter):
     """Apply a setup filter to one locked snapshot, following dotfile links."""
     path = original_path.resolve()
@@ -297,26 +318,27 @@ def merge_user_settings(original_path, defaults, jq_filter):
         if path.exists() and not path.is_file():
             raise ValueError("expected a regular settings file")
         before = read_bytes_or_missing(path)
-        settings = json.loads(before, parse_constant=reject_json_constant) if before is not None else {}
-        if not isinstance(settings, dict):
-            raise ValueError("expected a settings object")
+        source = before if before is not None else b"{}"
+        settings = parse_settings_object(source)
+        validate = ('if length != 1 or (.[0] | type) != "object" then '
+                    'error("expected one settings object") '
+                    'elif have_decnum then .[0] '
+                    'else error("jq must support decimal number literals") end')
         result = subprocess.run(
-            ["jq", "-e", "--argjson", "mv", defaults, jq_filter],
-            input=before if before is not None else b"{}", stdout=subprocess.PIPE, check=True,
+            ["jq", "-es", "--argjson", "mv", defaults, f"{validate} | ({jq_filter})"],
+            input=source, stdout=subprocess.PIPE, check=True,
         )
-        merged = json.loads(result.stdout, parse_constant=reject_json_constant)
-        if not isinstance(merged, dict):
-            raise ValueError("expected a merged settings object")
+        content = result.stdout
+        merged = parse_settings_object(content)
         if before is not None and merged == settings:
             print("already present")
             return
         if original_path.resolve() != path:
             raise ValueError("settings link changed during update; retry")
         if before is None:
-            write_json(path, merged, expected=None, protect=False)
+            write_bytes(path, content, expected=None, protect=False)
             print("created")
             return
-        content = (json.dumps(merged, indent=2) + "\n").encode("utf-8")
         backup = backup_settings(original_path, before, protect=False)
         # SHORTCUT: overwrite in place to keep the inode, ACLs, xattrs and
         # ownership. An interrupted write can leave partial JSON. The private
