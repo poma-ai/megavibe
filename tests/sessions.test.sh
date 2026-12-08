@@ -15,10 +15,11 @@ mkdir -p "$HOME"
 cat > "$T/bin/ps" <<'EOF'
 #!/bin/bash
 [[ "$1" == -o && "$2" == lstart= && "$3" == -p ]] || exit 1
+[[ "$4" != "${UNREADABLE_PID:-}" ]] || exit 1
 echo 'Tue Jan  2 00:00:00 2001'
 EOF
 chmod +x "$T/bin/ps"
-sess() { env -i PATH="$T/bin:$PATH" HOME="$HOME" CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" MEGAVIBE_HOME="$MEGAVIBE_HOME" bash "$S" "$@"; }
+sess() { env -i PATH="$T/bin:$PATH" HOME="$HOME" CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" MEGAVIBE_HOME="$MEGAVIBE_HOME" UNREADABLE_PID="${UNREADABLE_PID:-}" bash "$S" "$@"; }
 
 live() { sleep 120 >/dev/null 2>&1 & LIVE=$!; pids+=("$LIVE"); }   # sets $LIVE (a command substitution would wait for the sleep and lose pids)
 now=$(date +%s)
@@ -190,6 +191,12 @@ sess | grep -q staleregistry && fail "a registry file whose procStart disagrees 
 live_ps=$("$T/bin/ps" -o lstart= -p "$PS1")
 jq --arg s "$live_ps" '. + {procStart: $s}' "$T/cfg/sessions/$PS1.json" > "$T/cfg/sessions/$PS1.tmp" && mv "$T/cfg/sessions/$PS1.tmp" "$T/cfg/sessions/$PS1.json"
 sess | grep -q staleregistry || fail "a matching procStart must be accepted"
+live; PC=$LIVE
+register "$PC" registry-child registrychild 30
+launched "$PC" stale-reg 30 "$PS1"
+sess | grep -q '└ registrychild' || fail "a verified registry entry must supply the parent"
+UNREADABLE_PID="$PS1" sess --orphans | grep -q registrychild || fail "an unverified procStart must not supply a parent by PID or session ID"
+rm -f "$T/cfg/sessions/$PC.json"
 
 # Both script lists the wrapper installs from must carry sessions.sh (a missed list leaves existing installs without it).
 [ "$(grep -c 'scripts/sessions.sh' "$REPO/setup.sh")" -ge 1 ] || fail "setup.sh does not install sessions.sh"

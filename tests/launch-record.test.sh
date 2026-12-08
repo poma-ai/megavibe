@@ -8,7 +8,7 @@ trap 'rm -rf "$T"' EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-for fn in launch_proc_start capture_launch_parent restore_launch_parent is_session_ancestor session_pid record_launch; do
+for fn in launch_proc_start capture_launch_parent restore_launch_parent registry_proc_start is_session_ancestor session_pid record_launch; do
   sed -n "/^$fn() {/,/^}/p" "$REPO/megavibe" >> "$T/fn.sh"
   grep -q "^$fn() {" "$T/fn.sh" || fail "$fn not found in megavibe"
 done
@@ -147,6 +147,33 @@ run 4043 MEGAVIBE_PARENT_SESSION=gone-A MEGAVIBE_LAUNCH_PPID="$$" \
   MEGAVIBE_LAUNCH_PARENT_PROC_START='Mon Jan  1 00:00:00 2001' MEGAVIBE_LAUNCH_PCWD="$T/parent dir"
 [ "$(field .parentPid 4043)" = null ] || fail "restart must reject a reused parent PID"
 [ "$(field .parentCwd 4043)" = "$T/parent dir" ] || fail "rejecting a reused parent PID must preserve the directory"
+
+# The stale registry file survives both restarts of the child.
+old_start='Mon Jan  1 00:00:00 2001'
+jq -n --argjson pid "$$" --arg start "$old_start" \
+  '{pid: $pid, sessionId: "stale-A", procStart: $start}' > "$T/cfg/sessions/$$.json"
+run 4070 MEGAVIBE_PARENT_SESSION=stale-A
+[ "$(field .parentPid 4070)" = null ] || fail "a stale registry entry must not supply a parent PID"
+run 4073 MEGAVIBE_PARENT_SESSION=cleared-stale-A MEGAVIBE_LAUNCH_PPID="$$"
+[ "$(field .parentPid 4073)" = null ] || fail "a carried PID must also pass the registry start check"
+(cd "$T" && env -i PATH="$T/bin:$PATH" MEGAVIBE_HOME="$T/home" CLAUDE_CONFIG_DIR="$T/cfg" \
+  MEGAVIBE_PARENT_SESSION=stale-A MEGAVIBE_LAUNCH_PPID="$$" MEGAVIBE_LAUNCH_PARENT_PROC_START="$old_start" \
+  bash -c '
+    set -euo pipefail
+    source "$1"
+    for pid in 4071 4072; do
+      capture_launch_parent
+      record_launch "$pid"
+      jq -e --arg start "$2" ".parentPid == null and .parentProcStart == \$start" "$MEGAVIBE_HOME/launches/$pid.json" >/dev/null ||
+        { echo "FAIL: restart $pid must reject the reused PID and retain the original start" >&2; exit 1; }
+      restore_launch_parent
+      [[ "$MEGAVIBE_LAUNCH_PPID" = "$3" ]]
+    done
+  ' _ "$T/fn.sh" "$old_start" "$$")
+jq '.procStart = "Tue Jan  2 00:00:00 2001"' "$T/cfg/sessions/$$.json" > "$T/registry"
+mv "$T/registry" "$T/cfg/sessions/$$.json"
+run 4074 MEGAVIBE_PARENT_SESSION=stale-A
+[ "$(field .parentPid 4074)" = "$$" ] || fail "a matching registry start must supply a parent PID"
 
 # R1: the first launch records its parent; the parent then runs /clear (same pid, new id); the update-restart
 # re-exec (restore_launch_parent) must still carry the parent, explicit or inferred from the ancestry.
