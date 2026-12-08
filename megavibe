@@ -95,29 +95,59 @@ esac
 # to a launch of their own, linking a grandchild to its grandparent. It is put back only for the
 # wrapper's own re-exec (restore_launch_parent), which reads it again, and for the `node` and `assistant`
 # dispatch, which hand an explicit value to the window they open through an explicit `env` word.
+launch_proc_start() {
+  TZ=UTC LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'
+}
+
 capture_launch_parent() {
   LAUNCH_PARENT_SET="${MEGAVIBE_PARENT_SESSION+x}"
   LAUNCH_PARENT="${MEGAVIBE_PARENT_SESSION-}"
   LAUNCH_PPID="${MEGAVIBE_LAUNCH_PPID-}"
   LAUNCH_PCWD="${MEGAVIBE_LAUNCH_PCWD-}"
-  unset MEGAVIBE_PARENT_SESSION MEGAVIBE_LAUNCH_PPID MEGAVIBE_LAUNCH_PCWD
+  LAUNCH_PARENT_PROC_START="${MEGAVIBE_LAUNCH_PARENT_PROC_START-}"
+  LAUNCH_ORIGINAL_STARTED_AT="${MEGAVIBE_LAUNCH_ORIGINAL_STARTED_AT-}"
+  unset MEGAVIBE_PARENT_SESSION MEGAVIBE_LAUNCH_PPID MEGAVIBE_LAUNCH_PCWD \
+    MEGAVIBE_LAUNCH_PARENT_PROC_START MEGAVIBE_LAUNCH_ORIGINAL_STARTED_AT
+  # Older wrappers leave the child's launch time on disk. Read it before the
+  # replacement starts and record_launch can prune or overwrite that record.
+  if ! [[ "$LAUNCH_ORIGINAL_STARTED_AT" =~ ^[1-9][0-9]*$ ]] &&
+     [[ "${MEGAVIBE_RESTART_WRAPPER_PID:-}" = "$$" && -n "${MEGAVIBE_RESTART_PICKUP:-}" ]]; then
+    local old_pid
+    old_pid=$(jq -er --arg wp "$$" --arg owner "${MEGAVIBE_RESTART_OWNER:-}" --arg g "$MEGAVIBE_RESTART_PICKUP" '
+      select(.state == "pending" and .wrapperPid == $wp and .wrapper == $owner and .generation == $g)
+      | .claudePid | select(type == "string" and test("^[1-9][0-9]*$"))
+    ' "${MEGAVIBE_RESTART_MARKER:-}" 2>/dev/null) || return 0
+    LAUNCH_ORIGINAL_STARTED_AT=$(jq -er --argjson p "$old_pid" --argjson wp "$$" '
+      select(.launcher == "megavibe" and .pid == $p and .wrapperPid == $wp)
+      | if has("originalStartedAt") then .originalStartedAt else .startedAt end
+      | select(type == "number" and . > 0 and . == floor)
+    ' "$MEGAVIBE_HOME/launches/$old_pid.json" 2>/dev/null) || LAUNCH_ORIGINAL_STARTED_AT=""
+  fi
 }
 # The parent's pid and cwd are resolved from its session id while that is still true and handed to the
 # re-exec with it: a parent that ran /clear in between has a new id, and resolving the old one again
 # would find nothing and make a live parent look ended.
 restore_launch_parent() {
+  if [ -n "${LAUNCH_ORIGINAL_STARTED_AT:-}" ]; then
+    export MEGAVIBE_LAUNCH_ORIGINAL_STARTED_AT="$LAUNCH_ORIGINAL_STARTED_AT"
+  fi
   if [ -n "${LAUNCH_PARENT_SET:-}" ]; then
     export MEGAVIBE_PARENT_SESSION="${LAUNCH_PARENT:-}"
     if [ -n "${LAUNCH_PARENT:-}" ]; then
       # session_pid is defined further down the file: an early re-exec (the self-update sync) runs before it exists,
       # and must still forward the pid and cwd resolved at first launch.
-      local pp=""; if declare -F session_pid >/dev/null 2>&1; then pp=$(session_pid "$LAUNCH_PARENT") || pp=""; fi
+      local pp="" start="${LAUNCH_PARENT_PROC_START:-}"
+      if [ -z "${LAUNCH_ORIGINAL_STARTED_AT:-}" ] && [ -z "${LAUNCH_PPID:-}" ] && declare -F session_pid >/dev/null 2>&1; then
+        IFS=$'\t' read -r pp start <<< "$(session_pid "$LAUNCH_PARENT")"
+      fi
+      export MEGAVIBE_LAUNCH_PCWD="${LAUNCH_PCWD:-}"
       if [[ "$pp" =~ ^[0-9]+$ ]]; then
         export MEGAVIBE_LAUNCH_PPID="$pp"
-        MEGAVIBE_LAUNCH_PCWD=$(jq -r '.cwd // empty' "${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}/sessions/$pp.json" 2>/dev/null) && export MEGAVIBE_LAUNCH_PCWD || true
+        MEGAVIBE_LAUNCH_PCWD=$(jq -r '.cwd // empty' "${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}/sessions/$pp.json" 2>/dev/null) || true
       elif [[ "${LAUNCH_PPID:-}" =~ ^[0-9]+$ ]]; then
-        export MEGAVIBE_LAUNCH_PPID="$LAUNCH_PPID" MEGAVIBE_LAUNCH_PCWD="${LAUNCH_PCWD:-}"
+        export MEGAVIBE_LAUNCH_PPID="$LAUNCH_PPID"
       fi
+      export MEGAVIBE_LAUNCH_PARENT_PROC_START="$start"
     fi
   fi
 }
@@ -2915,17 +2945,26 @@ update_lock_pid() {
 # whoever started it, so a bare env value can name an unrelated session. Matching the registry,
 # not a process name, works for any install layout (native binary, node-hosted, versioned path).
 # A launch with no parent still gets a record, so "started by megavibe" can be told apart from a
-# bare `claude`. Never blocks or fails a launch. The record is
-# {pid, launcher, parentSessionId, parentPid, parentCwd, startedAt}; parentPid is the live parent's pid when the
-# registry knows the parent (see session_pid), so a viewer can follow a parent across /clear.
+# bare `claude`. Never blocks or fails a launch.
+# The parent PID and process start identify a live parent across /clear.
+registry_proc_start() { # registry_proc_start <pid> <registry file> [required session id]
+  local live expected
+  expected=""
+  if [[ -f "$2" || -n "${3:-}" ]]; then
+    expected=$(jq -er --arg id "${3:-}" 'select($id == "" or .sessionId == $id) | .procStart // ""' "$2" 2>/dev/null) || return 1
+  fi
+  live=$(launch_proc_start "$1") || live=""
+  [[ -z "$expected" || "$expected" = "$live" ]] || return 1
+  printf '%s\n' "$live"
+}
+
 is_session_ancestor() { # is_session_ancestor <session id>
-  local want="$1" x=$$ n=0 dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions" got
+  local want="$1" x=$$ n=0 dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions"
   while [ "$n" -lt 12 ]; do
     x=$(ps -o ppid= -p "$x" 2>/dev/null | tr -d ' ')
     [[ "$x" =~ ^[0-9]+$ ]] && [ "$x" -gt 1 ] || return 1
     if [ -f "$dir/$x.json" ]; then
-      got=$(jq -r '.sessionId // empty' "$dir/$x.json" 2>/dev/null) || got=""
-      [ "$got" = "$want" ] && return 0
+      registry_proc_start "$x" "$dir/$x.json" "$want" >/dev/null && return 0
       return 1   # the nearest registered ancestor is the launching session: a farther one is not
     fi
     n=$((n + 1))
@@ -2933,25 +2972,25 @@ is_session_ancestor() { # is_session_ancestor <session id>
   return 1
 }
 
-# The pid of the live session registered under a session id (nothing if none). A session's id
+# The pid and live start of the session registered under a session id (nothing if none). A session's id
 # changes on /clear (measured 2026-11-23: same pid, new id), so a viewer decides whether the parent
 # is still running by this pid, not by the id recorded at launch.
 session_pid() { # session_pid <session id>
-  local id="$1" dir="${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}/sessions" f p
+  local id="$1" dir="${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}/sessions" f p start
   for f in "$dir"/*.json; do
     [ -f "$f" ] || continue
     p=$(basename "$f" .json)
-    [[ "$p" =~ ^[0-9]+$ ]] || continue
-    if [ "$(jq -r '.sessionId // empty' "$f" 2>/dev/null)" = "$id" ] && kill -0 "$p" 2>/dev/null; then
-      echo "$p"   # a stale file of a crashed session can carry the same id as its live resume: keep looking past dead ones
-      return 0
-    fi
+    [[ "$p" =~ ^[0-9]+$ && "$p" -gt 1 ]] || continue
+    start=$(registry_proc_start "$p" "$f" "$id") || continue
+    kill -0 "$p" 2>/dev/null || continue
+    printf '%s\t%s\n' "$p" "$start"
+    return 0
   done
   return 0
 }
 
 record_launch() {
-  local pid="${1:-}" dir="$MEGAVIBE_HOME/launches" parent="" parent_pid="" parent_cwd="" f p
+  local pid="${1:-}" dir="$MEGAVIBE_HOME/launches" parent="" parent_pid="" parent_cwd="" parent_start="" parent_at at f p
   [[ "$pid" =~ ^[0-9]+$ ]] || return 0
   command -v jq &>/dev/null || return 0
   if [ -n "${LAUNCH_PARENT_SET:-}" ]; then
@@ -2960,18 +2999,48 @@ record_launch() {
     parent="$CLAUDE_CODE_SESSION_ID"
   fi
   [[ "$parent" =~ ^[0-9A-Za-z-]{1,64}$ ]] || parent=""
-  if [ -n "$parent" ]; then parent_pid=$(session_pid "$parent"); fi
-  [[ "$parent_pid" =~ ^[0-9]+$ ]] || parent_pid=""
-  if [ -z "$parent_pid" ] && [ -n "${LAUNCH_PARENT_SET:-}" ] && [ -n "$parent" ] && [[ "${LAUNCH_PPID:-}" =~ ^[0-9]+$ ]] && kill -0 "$LAUNCH_PPID" 2>/dev/null; then
-    parent_pid="$LAUNCH_PPID"; parent_cwd="${LAUNCH_PCWD:-}"
-  fi
-  if [ -n "$parent_pid" ] && [ -z "$parent_cwd" ]; then
-    parent_cwd=$(jq -r '.cwd // empty' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$parent_pid.json" 2>/dev/null) || parent_cwd=""
+  at=$(date +%s) || return 0
+  if ! [[ "${LAUNCH_ORIGINAL_STARTED_AT:-}" =~ ^[1-9][0-9]*$ && "$LAUNCH_ORIGINAL_STARTED_AT" -le "$at" ]]; then
+    LAUNCH_ORIGINAL_STARTED_AT=""
+    # A restart with no original time cannot use the replacement's time to verify a legacy PID.
+    if [[ -z "${MEGAVIBE_RESTART_PICKUP:-}" && ( -z "${LAUNCH_PPID:-}" || -n "${LAUNCH_PARENT_PROC_START:-}" ) ]]; then
+      LAUNCH_ORIGINAL_STARTED_AT="$at"
+    fi
   fi
   if [ -n "$parent" ]; then
+    parent_cwd="${LAUNCH_PCWD:-}"
+    IFS=$'\t' read -r parent_pid parent_start <<< "$(session_pid "$parent")"
+    if [ -z "$parent_pid" ] && [[ "${LAUNCH_PPID:-}" =~ ^[0-9]+$ ]] && [ "$LAUNCH_PPID" -gt 1 ] && kill -0 "$LAUNCH_PPID" 2>/dev/null; then
+      if parent_start=$(registry_proc_start "$LAUNCH_PPID" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$LAUNCH_PPID.json"); then
+        parent_pid="$LAUNCH_PPID"
+      fi
+    fi
+    if [[ -n "$parent_pid" && "$parent_pid" = "${LAUNCH_PPID:-}" ]]; then
+      if [ -n "${LAUNCH_PARENT_PROC_START:-}" ]; then
+        [ "$parent_start" = "$LAUNCH_PARENT_PROC_START" ] || parent_pid=""
+      else
+        # A legacy handoff carries only the PID. Its current process must predate the original child launch.
+        parent_at=""
+        if [[ -n "$LAUNCH_ORIGINAL_STARTED_AT" && -n "$parent_start" ]]; then
+          parent_at=$(LC_ALL=C date -u -j -f '%a %b %e %T %Y' "$parent_start" +%s 2>/dev/null ||
+            LC_ALL=C date -u -d "$parent_start" +%s 2>/dev/null) || parent_at=""
+        fi
+        [[ -n "$parent_at" && "$parent_at" -lt "$LAUNCH_ORIGINAL_STARTED_AT" ]] || parent_pid=""
+      fi
+    fi
+    if [[ -n "$parent_pid" && -z "$parent_cwd" ]]; then
+      parent_cwd=$(jq -r '.cwd // empty' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$parent_pid.json" 2>/dev/null) || parent_cwd=""
+    fi
     # Keep what was resolved while the parent's id was still current: a later re-exec (restart after an
     # update) resolves from these, because the parent may have run /clear in between (new id, same pid).
-    LAUNCH_PARENT_SET=x; LAUNCH_PARENT="$parent"; LAUNCH_PPID="$parent_pid"; LAUNCH_PCWD="$parent_cwd"
+    LAUNCH_PARENT_SET=x; LAUNCH_PARENT="$parent"; LAUNCH_PCWD="$parent_cwd"
+    if [[ -n "$parent_pid" ]]; then
+      LAUNCH_PPID="$parent_pid"
+      LAUNCH_PARENT_PROC_START="$parent_start"
+    else
+      # Carry the original identity through subsequent re-execs even without a live parent match.
+      parent_start="${LAUNCH_PARENT_PROC_START:-}"
+    fi
   fi
   (
     umask 077
@@ -2983,8 +3052,10 @@ record_launch() {
       [[ "$p" =~ ^[0-9]+$ ]] || continue
       kill -0 "$p" 2>/dev/null || rm -f "$f"
     done
-    jq -n --argjson pid "$pid" --arg parent "$parent" --argjson ppid "${parent_pid:-null}" --arg pcwd "$parent_cwd" --argjson at "$(date +%s)" --argjson wrapper "$$" --arg pane "${TMUX_PANE:-}" --arg tmux "${TMUX:-}" \
-      '{wrapperPid: $wrapper, restartProtocol: 2, pane: $pane, socket: ($tmux | split(",")[0]), pid: $pid, launcher: "megavibe", parentSessionId: (if $parent == "" then null else $parent end), parentPid: $ppid, parentCwd: (if $pcwd == "" then null else $pcwd end), startedAt: $at}' \
+    jq -n --argjson pid "$pid" --arg parent "$parent" --argjson ppid "${parent_pid:-null}" --arg pcwd "$parent_cwd" \
+      --arg parentStart "$parent_start" --argjson at "$at" --argjson original "${LAUNCH_ORIGINAL_STARTED_AT:-null}" \
+      --argjson wrapper "$$" --arg pane "${TMUX_PANE:-}" --arg tmux "${TMUX:-}" \
+      '{wrapperPid: $wrapper, restartProtocol: 2, pane: $pane, socket: ($tmux | split(",")[0]), pid: $pid, launcher: "megavibe", parentSessionId: (if $parent == "" then null else $parent end), parentPid: $ppid, parentProcStart: (if $parentStart == "" then null else $parentStart end), parentCwd: (if $pcwd == "" then null else $pcwd end), startedAt: $at, originalStartedAt: $original}' \
       > "$dir/$pid.json.tmp" 2>/dev/null && mv "$dir/$pid.json.tmp" "$dir/$pid.json" 2>/dev/null \
       || rm -f "$dir/$pid.json.tmp"
   ) 2>/dev/null || true
