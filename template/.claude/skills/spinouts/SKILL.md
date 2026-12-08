@@ -122,8 +122,9 @@ waits made cache re-writes plus cache reads about 63% of a day's price-weighted 
   once using the launch guidance in `process-discipline`. Use the same
   log-and-status wrapper in the Bash tool's `run_in_background` call or in
   the tmux launcher script. The subshell keeps `exit`, `cd` and pipelines
-  inside the command from skipping the status:
-  `D=/tmp; rm -f "$D/mv-NAME.rc"; ( set -o pipefail; cmd ) > "$D/mv-NAME.log" 2>&1; echo $? > "$D/mv-NAME.rc"`.
+  inside the command from skipping the status. Capture a nonzero status with
+  `|| rc=$?` so the launcher still writes the status file under `set -e`:
+  `D=/tmp; rm -f "$D/mv-NAME.rc"; rc=0; ( set -o pipefail; cmd ) > "$D/mv-NAME.log" 2>&1 || rc=$?; printf '%s\n' "$rc" > "$D/mv-NAME.rc"`.
   For either launch method, wait and report progress in the same call:
   `D=/tmp; end=$((SECONDS+170)); until [ -s "$D/mv-NAME.rc" ] || [ $SECONDS -ge $end ]; do sleep 5; done; cat "$D/mv-NAME.rc" 2>/dev/null || echo pending; wc -c < "$D/mv-NAME.log"; tail -c 300 "$D/mv-NAME.log"`
   as a Bash call with `timeout: 200000` (`timeout(1)` does not exist on stock
