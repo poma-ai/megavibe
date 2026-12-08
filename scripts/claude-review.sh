@@ -28,7 +28,7 @@
 #    are only in the prompt (the cheapest; no scratch needed).
 #  - Subscription login only: the call runs in an allow-listed minimal environment (no API key, token,
 #    custom header or cloud-provider variable can reach it; proxy and certificate settings are kept), and `claude auth status` must report a
-#    claude.ai login (a saved Console key would bill); if that cannot be checked the script refuses.
+#    claude.ai login (a saved Console key would bill). A failed check is reported and retried once.
 # The `reviewer` role cannot be switched off, so --as-reviewer has no MEGAVIBE_REVIEWERS gate;
 # it selects exec as the default and adds the process rules to the brief.
 set -euo pipefail
@@ -491,12 +491,19 @@ print "$ctl\n";
 CTL=$(perl -e "$POLICY" "$SC" "$TOOLDIR" "$TOOLS") || die "cannot isolate the control directory from worker-writable roots"
 
 # Subscription login only, supervised and interruptible just like the worker.
-"${CLEAN[@]}" perl -e "$SUP" 30 "$PS_BIN" "$CTL/descendants" "$CLAUDE_BIN" auth status > "$CTL/auth.json" 2>/dev/null &
-SUP_PID=$!
-AUTH_RC=0
-wait "$SUP_PID" || AUTH_RC=$?
-SUP_PID=''
-[ "$AUTH_RC" = 0 ] || die "cannot verify the login ('$CLAUDE_BIN auth status' failed); refusing to send anything"
+for attempt in 1 2; do
+  "${CLEAN[@]}" perl -e "$SUP" 30 "$PS_BIN" "$CTL/descendants" "$CLAUDE_BIN" auth status > "$CTL/auth.json" 2> "$CTL/auth.err" &
+  SUP_PID=$!
+  AUTH_RC=0
+  wait "$SUP_PID" || AUTH_RC=$?
+  SUP_PID=''
+  [ "$AUTH_RC" = 0 ] && break
+  AUTH_ERROR="cannot verify the login ('claude auth status' failed, rc=$AUTH_RC)"
+  AUTH_STDERR=$(head -c 400 "$CTL/auth.err" 2>/dev/null) || AUTH_STDERR=''
+  [ -z "$AUTH_STDERR" ] || AUTH_ERROR="$AUTH_ERROR"$'\n'"$AUTH_STDERR"
+  [ "$attempt" = 1 ] || die "$AUTH_ERROR"$'\n'"refusing to send anything"
+  printf '%s: %s\nretrying the login check\n' "$PROG" "$AUTH_ERROR" >&2
+done
 M=$(jq -r 'select(.loggedIn == true) | .authMethod // empty' "$CTL/auth.json" 2>/dev/null) || M=''
 [ "$M" = "claude.ai" ] || die "the login is not a claude.ai subscription login (authMethod='${M:-unknown}'); refusing, because such calls could bill an API key"
 

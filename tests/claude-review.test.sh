@@ -31,7 +31,14 @@ if [ "${1:-}" = auth ]; then
   env | cut -d= -f1 | sort >> "$FAKE_OUTSIDE/auth.envnames"
   case "${FAKE_AUTH:-sub}" in
     apikey) echo '{"loggedIn":true,"authMethod":"apiKey"}' ;;
-    broken) exit 1 ;;
+    broken|transient)
+      echo attempt >> "$FAKE_OUTSIDE/auth.attempts"
+      if [ "$FAKE_AUTH" = broken ] || [ "$(wc -l < "$FAKE_OUTSIDE/auth.attempts")" -eq 1 ]; then
+        echo "fixture login check failed" >&2
+        exit 17
+      fi
+      echo '{"loggedIn":true,"authMethod":"claude.ai"}'
+      ;;
     loggedout) echo '{"loggedIn":false,"authMethod":"claude.ai"}' ;;
     *) echo '{"loggedIn":true,"authMethod":"claude.ai"}' ;;
   esac
@@ -303,6 +310,12 @@ if [ "$REAL_PS" = 0 ]; then
 else
   touch "$T/outside/use-real-ps"
 fi
+
+fk FAKE_AUTH=transient -- "$CR" --prompt p --tools none "$T/a.txt" >"$T/auth.out" 2>"$T/auth.err"; rc=$?
+check "a transient auth failure gets one retry and a review" '[ "$rc" -eq 0 ] && [ "$(wc -l < "$T/outside/auth.attempts")" -eq 2 ] && grep -q "F1 | P2" "$T/auth.out"'
+rm -f "$T/outside/auth.attempts" "$T/outside/worker.pid"
+fk FAKE_AUTH=broken -- "$CR" --prompt p --tools none "$T/a.txt" >"$T/auth.out" 2>"$T/auth.err"; rc=$?
+check "two failed auth checks report status and stderr without starting the worker" '[ "$rc" -eq 2 ] && grep -q "rc=17" "$T/auth.err" && grep -q "fixture login check failed" "$T/auth.err" && [ "$(wc -l < "$T/outside/auth.attempts")" -eq 2 ] && [ ! -e "$T/outside/worker.pid" ]'
 
 fk FAKE_MODE=followup -- "$CR" --prompt p --tools none --out "$T/followup.out" "$T/a.txt" >/dev/null 2>"$T/followup.err"; rc=$?
 if [ "$rc" -ne 0 ]; then cat "$T/followup.err" >&2; fi
