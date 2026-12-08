@@ -1093,26 +1093,15 @@ MEGAVIBE_MERGE='(. * ($mv | del(.attribution)))
     else . end'
 # MV_SETTINGS_MERGE_END
 
-if [ -f "$USER_SETTINGS" ]; then
-  if command -v jq &>/dev/null; then
-    # Backup before mutating — user may have deep customizations (statusLine,
-    # attribution, permissions) that recursive merge could surprise.
-    cp "$USER_SETTINGS" "${USER_SETTINGS}.megavibe-backup"
-    # Merge megavibe defaults (statusLine + attribution) into existing settings
-    # statusLine: jq * recursive merge; attribution: only keys the user has not set
-    # The temp file is private (settings.json may hold secrets in its env block), and the result is
-    # copied OVER the file rather than moved: mv would replace a symlinked settings.json with a regular
-    # file and give it the temp file's mode instead of keeping the user's.
-    (umask 077; jq --argjson mv "$MEGAVIBE_SETTINGS" "$MEGAVIBE_MERGE" "$USER_SETTINGS" > "${USER_SETTINGS}.tmp")
-    cp "${USER_SETTINGS}.tmp" "$USER_SETTINGS"
-    rm -f "${USER_SETTINGS}.tmp"
-    ok "settings.json updated (statusLine + attribution; backup at ${USER_SETTINGS}.megavibe-backup)"
+if [[ -n "$PYTHON" ]] && command -v jq &>/dev/null; then
+  if settings_result=$("$PYTHON" "$SCRIPT_DIR/scripts/project-files.py" merge-user-settings "$USER_SETTINGS" \
+      --value "$MEGAVIBE_SETTINGS" --jq-filter "$MEGAVIBE_MERGE"); then
+    ok "$settings_result"
   else
-    warn "Could not merge settings (jq not available)"
+    warn "Could not merge statusLine and attribution into user settings"
   fi
 else
-  echo "$MEGAVIBE_SETTINGS" | jq . > "$USER_SETTINGS"
-  ok "~/.claude/settings.json created (statusLine + attribution)"
+  warn "Could not merge user settings (Python or jq not available)"
 fi
 
 # ─── 5a. Trash greenlight: ask rules for scripts/trash-empty.sh ─────
@@ -1351,14 +1340,9 @@ clean_legacy_hooks() {
       ' "$f" > "${f}.tmp"; } 2>/dev/null \
      && jq -e . "${f}.tmp" >/dev/null 2>&1 \
      && ! jq -e --slurpfile new "${f}.tmp" '. == $new[0]' "$f" >/dev/null 2>&1; then
-    # Timestamped, because .megavibe-backup is rewritten on every run and so
-    # survives exactly one further setup.sh. This is the only copy of the
-    # removed registrations.
+    # Back up the settings immediately before removing registrations, so
+    # these edits can be recovered independently of the defaults merge.
     stamp=$(date +%Y%m%d-%H%M%S)
-    # If the backup cannot be written, nothing is rewritten. It is the only
-    # copy of the removed registrations — .megavibe-backup is overwritten on
-    # every setup run — so announcing a backup path that does not exist while
-    # discarding the original is the one outcome to rule out.
     if ! cp "$f" "${f}.pre-hookclean-${stamp}" 2>/dev/null; then
       warn "could not back up $(basename "$f") — left untouched, legacy entries still there"
       rm -rf "${f}.tmp" 2>/dev/null || true

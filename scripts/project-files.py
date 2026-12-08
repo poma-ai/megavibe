@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synchronize project settings, record generated files and uninstall them."""
+"""Synchronize settings, record generated project files and uninstall them."""
 import argparse
 from contextlib import contextmanager, nullcontext
 import copy
@@ -38,9 +38,10 @@ def read_bytes_or_missing(path):
 
 
 @contextmanager
-def settings_lock(directory):
+def settings_lock(directory, *, protect=True):
     """Coordinate with init, uninstall and the launcher's settings writer."""
-    protect_metadata(directory)
+    if protect:
+        protect_metadata(directory)
     lock = directory / ".settings.json.lock"
     deadline = time.monotonic() + 5
     # Keep one inode for every writer, including waiters. Unlinking a flock
@@ -70,10 +71,11 @@ def settings_lock(directory):
         yield
 
 
-def write_json(path, value, expected=UNCHECKED):
+def write_json(path, value, expected=UNCHECKED, *, protect=True):
     # Protect staging before it can contain private settings or local paths.
     # The same rule covers interrupted writes and renamed settings targets.
-    protect_metadata(path.parent)
+    if protect:
+        protect_metadata(path.parent)
     content = (json.dumps(value, indent=2) + "\n").encode("utf-8")
     mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
     fd, name = tempfile.mkstemp(prefix=".megavibe-tmp-" + path.name + ".", dir=path.parent)
@@ -271,14 +273,48 @@ def protect_metadata(directory):
             os.fsync(stream.fileno())
 
 
-def backup_settings(path, before):
-    protect_metadata(path.parent)
+def backup_settings(path, before, *, protect=True):
+    if protect:
+        protect_metadata(path.parent)
     fd, backup = tempfile.mkstemp(prefix=path.name + ".megavibe-backup.", dir=path.parent)
     with os.fdopen(fd, "wb") as stream:
         stream.write(before)
         stream.flush()
         os.fsync(stream.fileno())
     return backup
+
+
+def reject_json_constant(value):
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
+def merge_user_settings(original_path, defaults, jq_filter):
+    """Apply setup defaults to one locked snapshot, following dotfile links."""
+    path = original_path.resolve()
+    # Project ignore rules do not belong in a user or dotfiles directory.
+    with settings_lock(path.parent, protect=False):
+        if path.exists() and not path.is_file():
+            raise ValueError("expected a regular settings file")
+        before = read_bytes_or_missing(path)
+        settings = json.loads(before, parse_constant=reject_json_constant) if before is not None else {}
+        if not isinstance(settings, dict):
+            raise ValueError("expected a settings object")
+        result = subprocess.run(
+            ["jq", "-e", "--argjson", "mv", defaults, jq_filter],
+            input=before if before is not None else b"{}", stdout=subprocess.PIPE, check=True,
+        )
+        merged = json.loads(result.stdout)
+        if before is not None and merged == settings:
+            print("settings.json already has statusLine and attribution defaults")
+            return
+        backup = backup_settings(original_path, before, protect=False) if before is not None else None
+        if original_path.resolve() != path:
+            raise ValueError("settings link changed during update; retry")
+        write_json(path, merged, expected=before, protect=False)
+        if backup:
+            print(f"settings.json updated (statusLine + attribution; backup at {backup})")
+        else:
+            print("settings.json created (statusLine + attribution)")
 
 
 def sync_settings(project, template):
@@ -426,13 +462,20 @@ def uninstall(project, apply):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("record", "uninstall", "sync-settings", "set-env", "protect-metadata"))
+    parser.add_argument("action", choices=("record", "uninstall", "sync-settings", "set-env",
+                                          "protect-metadata", "merge-user-settings"))
     parser.add_argument("project", type=Path)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--key")
     parser.add_argument("--value", default="")
+    parser.add_argument("--jq-filter")
     args = parser.parse_args()
     try:
+        if args.action == "merge-user-settings":
+            if not args.jq_filter:
+                parser.error("merge-user-settings requires --jq-filter")
+            merge_user_settings(args.project, args.value, args.jq_filter)
+            return
         if args.action == "set-env":
             if not args.key:
                 parser.error("set-env requires --key")
@@ -450,7 +493,7 @@ def main():
         else:
             with settings_lock((project / ".claude").resolve()) if args.apply else nullcontext():
                 uninstall(project, args.apply)
-    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"project-files: {exc}\n")
 
 

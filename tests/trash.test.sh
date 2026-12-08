@@ -1437,10 +1437,10 @@ STEP5="$T/step5.sh"
 } > "$STEP5"
 check "the extracted step 5 block parses and defines the merge" 'bash -n "$STEP5" && grep -q "^MEGAVIBE_SETTINGS=" "$STEP5"'
 S5="$T/s5"; mkdir -p "$S5/.claude"; printf '%s\n' '{"env":{"SECRET":"x"},"permissions":{"ask":["Bash(rm *)"]}}' > "$S5/.claude/settings.json"; chmod 600 "$S5/.claude/settings.json"
-( umask 022; HOME="$S5" bash "$STEP5" >/dev/null 2>&1 ); rc=$?
+( umask 022; HOME="$S5" SCRIPT_DIR="$REPO" PYTHON=python3 bash "$STEP5" >/dev/null 2>&1 ); rc=$?
 check "step 5 on a 0600 settings.json under umask 022: still 0600, statusLine added, env and permissions kept, no temp left" '[ $rc = 0 ] && [ "$(stat -f %Lp "$S5/.claude/settings.json")" = 600 ] && [ "$(jq -r ".statusLine.type, .env.SECRET, .permissions.ask[0]" "$S5/.claude/settings.json" | tr "\n" " ")" = "command x Bash(rm *) " ] && [ ! -e "$S5/.claude/settings.json.tmp" ]'
 S6="$T/s6"; mkdir -p "$S6/.claude" "$S6/dotfiles"; printf '%s\n' '{"env":{"A":"1"}}' > "$S6/dotfiles/settings.json"; ln -s "$S6/dotfiles/settings.json" "$S6/.claude/settings.json"
-( umask 022; HOME="$S6" bash "$STEP5" >/dev/null 2>&1 )
+( umask 022; HOME="$S6" SCRIPT_DIR="$REPO" PYTHON=python3 bash "$STEP5" >/dev/null 2>&1 )
 check "step 5 on a symlinked settings.json: still a symlink, the target is updated" '[ -L "$S6/.claude/settings.json" ] && [ "$(jq -r ".statusLine.type, .env.A" "$S6/dotfiles/settings.json" | tr "\n" " ")" = "command 1 " ]'
 
 
