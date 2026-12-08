@@ -594,6 +594,8 @@ retro_pipeline_ok() {
   sel=$(grep -o 'select with `[^`]*`' "$skill" | sed 's/^select with `//; s/`$//')
   cmd=$(grep -o 'jq -cR --argjson a[^`]*' "$skill")
   [ -n "$sel" ] && [ -n "$cmd" ] || return 1
+  local long straddle run
+  long=$(printf 'word %.0s' {1..90}); straddle="$(printf 'word %.0s' {1..78})password"; run=$(printf 'a%.0s' {1..60})
   printf '%s\n' \
     '{"type":"user","message":{"content":"plain user text"}}' \
     '{"type":"assistant","message":{"content":[{"type":"text","text":"array text"}]}}' \
@@ -604,10 +606,16 @@ retro_pipeline_ok() {
     '{"type":"user","message":{"content":"curl x\n-ufake2:demo"}}' \
     '{"type":"user","message":{"content":"curl -fsSu fake3:demo https://localhost/"}}' \
     '{"type":"user","message":{"content":"curl\t-ufake4:demo"}}' \
-    '{"type":"user","message":{"content":"password hunter2"}}' > "$f"
+    '{"type":"user","message":{"content":"password hunter2"}}' \
+    '{"type":"user","message":{"content":"curl --proxy-user demo:dummy"}}' \
+    '{"type":"user","message":{"content":"Cookie: sid=demo"}}' \
+    '{"type":"user","message":{"content":[{"type":"tool_result"}]}}' \
+    "{\"type\":\"user\",\"message\":{\"content\":\"$long\"}}" \
+    "{\"type\":\"user\",\"message\":{\"content\":\"$straddle\"}}" \
+    "{\"type\":\"user\",\"message\":{\"content\":\"$run\"}}" > "$f"
   cmd=${cmd//<selector>/$sel}; cmd=${cmd//<start>/0}; cmd=${cmd//<end>/100}; cmd=${cmd//<file>/$f}
   out=$(eval "$cmd")
-  [ "$(printf '%s\n' "$out" | grep -c .)" = 4 ] && grep -q 'plain user text' <<<"$out" && grep -q 'array text' <<<"$out" && grep -q 'tool output' <<<"$out" && ! grep -qE 'fake|hunter2' <<<"$out"
+  [ "$(printf '%s\n' "$out" | grep -c .)" = 6 ] && grep -q 'plain user text' <<<"$out" && grep -q 'array text' <<<"$out" && grep -q 'tool output' <<<"$out" && ! grep -qE 'fake|hunter2|demo|password|aaaa' <<<"$out" && grep -q '\[cut\]' <<<"$out"
 }
 check "retro transcript command runs and filters as documented" retro_pipeline_ok
 
