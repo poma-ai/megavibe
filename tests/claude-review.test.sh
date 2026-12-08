@@ -31,15 +31,29 @@ if [ "${1:-}" = auth ]; then
   env | cut -d= -f1 | sort >> "$FAKE_OUTSIDE/auth.envnames"
   case "${FAKE_AUTH:-sub}" in
     apikey) echo '{"loggedIn":true,"authMethod":"apiKey"}' ;;
-    broken|transient)
+    broken|transient|expired|timeout)
       echo attempt >> "$FAKE_OUTSIDE/auth.attempts"
-      if [ "$FAKE_AUTH" = broken ] || [ "$(wc -l < "$FAKE_OUTSIDE/auth.attempts")" -eq 1 ]; then
-        echo "fixture login check failed" >&2
+      if [ "$FAKE_AUTH" != transient ] || [ "$(wc -l < "$FAKE_OUTSIDE/auth.attempts")" -eq 1 ]; then
+        case "$FAKE_AUTH" in
+          expired) echo "Login expired" >&2 ;;
+          timeout) ;;
+          *) echo "Not logged in" >&2 ;;
+        esac
+        for channel in stderr stdout; do
+          if [ "$channel" = stderr ]; then fd=2; else fd=1; fi
+          printf '%s\n' "oauth_access_token=auth-canary-$channel-oauth" \
+            "Authorization: Bearer auth-canary-$channel-bearer" \
+            "sk-auth-canary-$channel-key" \
+            "{\"token\":\"auth-canary-$channel-json\"}" >&"$fd"
+        done
+        [ "$FAKE_AUTH" != timeout ] || exit 124
         exit 17
       fi
       echo '{"loggedIn":true,"authMethod":"claude.ai"}'
       ;;
     loggedout) echo '{"loggedIn":false,"authMethod":"claude.ai"}' ;;
+    badjson) echo 'oauth_access_token=auth-canary-stdout-invalid' ;;
+    unknown) echo '{"loggedIn":true,"authMethod":"sk-auth-canary-stdout-method"}' ;;
     *) echo '{"loggedIn":true,"authMethod":"claude.ai"}' ;;
   esac
   exit 0
@@ -313,9 +327,34 @@ fi
 
 fk FAKE_AUTH=transient -- "$CR" --prompt p --tools none "$T/a.txt" >"$T/auth.out" 2>"$T/auth.err"; rc=$?
 check "a transient auth failure gets one retry and a review" '[ "$rc" -eq 0 ] && [ "$(wc -l < "$T/outside/auth.attempts")" -eq 2 ] && grep -q "F1 | P2" "$T/auth.out"'
-rm -f "$T/outside/auth.attempts" "$T/outside/worker.pid"
-fk FAKE_AUTH=broken -- "$CR" --prompt p --tools none "$T/a.txt" >"$T/auth.out" 2>"$T/auth.err"; rc=$?
-check "two failed auth checks report status and stderr without starting the worker" '[ "$rc" -eq 2 ] && grep -q "rc=17" "$T/auth.err" && grep -q "fixture login check failed" "$T/auth.err" && [ "$(wc -l < "$T/outside/auth.attempts")" -eq 2 ] && [ ! -e "$T/outside/worker.pid" ]'
+# Search the entire fixture tree, including captured wrapper output, scratch,
+# fake HOME, and the usage ledger. Keep fixture source out of the scan.
+auth_has_no_canaries() {
+  local status=0
+  grep -rFa --exclude=fake-claude "auth-canary-" "$T" >/dev/null || status=$?
+  [ "$status" -eq 1 ]
+}
+check "auth credentials stay out of output and logs after a successful retry" 'auth_has_no_canaries'
+for mode in broken expired timeout; do
+  rm -f "$T/outside/auth.attempts" "$T/outside/worker.pid"
+  case "$mode" in
+    broken) diagnostic="rc=17): not logged in" ;;
+    expired) diagnostic="rc=17): login expired" ;;
+    timeout) diagnostic="rc=124): timed out" ;;
+  esac
+  fk FAKE_AUTH="$mode" -- "$CR" --prompt p --tools none --keep-scratch "$T/a.txt" >"$T/auth.out" 2>"$T/auth.err"; rc=$?
+  check "$mode auth reports a fixed reason and status on both attempts without starting the worker" '[ "$rc" -eq 2 ] && [ "$(grep -Fc "$diagnostic" "$T/auth.err")" -eq 2 ] && [ "$(wc -l < "$T/outside/auth.attempts")" -eq 2 ] && [ ! -e "$T/outside/worker.pid" ]'
+  check "$mode auth keeps credentials out of output and logs" 'auth_has_no_canaries'
+  clean_kept
+done
+for mode in badjson unknown; do
+  case "$mode" in
+    badjson) reason="unparseable output" ;;
+    unknown) reason="subscription login not verified" ;;
+  esac
+  fk FAKE_AUTH="$mode" -- "$CR" --prompt p --tools none "$T/a.txt" >"$T/auth.out" 2>"$T/auth.err"; rc=$?
+  check "$mode auth stdout is refused without disclosing credentials" '[ "$rc" -eq 2 ] && grep -Fq "rc=0): $reason" "$T/auth.err" && [ ! -e "$T/outside/worker.pid" ] && auth_has_no_canaries'
+done
 
 fk FAKE_MODE=followup -- "$CR" --prompt p --tools none --out "$T/followup.out" "$T/a.txt" >/dev/null 2>"$T/followup.err"; rc=$?
 if [ "$rc" -ne 0 ]; then cat "$T/followup.err" >&2; fi

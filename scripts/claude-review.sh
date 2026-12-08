@@ -383,6 +383,7 @@ fi
 
 SC=''; CTL=''; TOOLDIR=''; SUP_PID=''
 cleanup() {
+  if [ -n "$CTL" ]; then rm -f "$CTL/auth.json" "$CTL/auth.err" 2>/dev/null || true; fi
   if [ -n "$CTL" ] && [ -f "$CTL/descendants" ]; then
     "${CLEAN[@]}" perl -e "$SUP" cleanup "$PS_BIN" "$CTL/descendants" || true
   fi
@@ -498,14 +499,31 @@ for attempt in 1 2; do
   wait "$SUP_PID" || AUTH_RC=$?
   SUP_PID=''
   [ "$AUTH_RC" = 0 ] && break
-  AUTH_ERROR="cannot verify the login ('claude auth status' failed, rc=$AUTH_RC)"
-  AUTH_STDERR=$(head -c 400 "$CTL/auth.err" 2>/dev/null) || AUTH_STDERR=''
-  [ -z "$AUTH_STDERR" ] || AUTH_ERROR="$AUTH_ERROR"$'\n'"$AUTH_STDERR"
+  # Auth output can contain credentials. Match diagnostics without copying any output.
+  if [ "$AUTH_RC" = 124 ]; then
+    AUTH_REASON='timed out'
+  elif grep -Eiq 'login (has )?expired|session (has )?expired' "$CTL/auth.err" 2>/dev/null; then
+    AUTH_REASON='login expired'
+  elif grep -Eiq 'not logged in|logged out' "$CTL/auth.err" 2>/dev/null; then
+    AUTH_REASON='not logged in'
+  elif [ "$AUTH_RC" = 127 ] && grep -Eiq 'command not found|no such file or directory' "$CTL/auth.err" 2>/dev/null; then
+    AUTH_REASON='CLI not found'
+  else
+    AUTH_REASON='other error'
+  fi
+  AUTH_ERROR="cannot verify the login ('claude auth status' failed, rc=$AUTH_RC): $AUTH_REASON"
   [ "$attempt" = 1 ] || die "$AUTH_ERROR"$'\n'"refusing to send anything"
   printf '%s: %s\nretrying the login check\n' "$PROG" "$AUTH_ERROR" >&2
 done
-M=$(jq -r 'select(.loggedIn == true) | .authMethod // empty' "$CTL/auth.json" 2>/dev/null) || M=''
-[ "$M" = "claude.ai" ] || die "the login is not a claude.ai subscription login (authMethod='${M:-unknown}'); refusing, because such calls could bill an API key"
+AUTH_REASON=$(jq -rs '
+  if length != 1 or (.[0] | type) != "object" then "unparseable output"
+  elif .[0].loggedIn == false then "not logged in"
+  elif .[0].loggedIn == true and .[0].authMethod == "claude.ai" then "verified"
+  else "subscription login not verified"
+  end
+' "$CTL/auth.json" 2>/dev/null) || AUTH_REASON='unparseable output'
+rm -f "$CTL/auth.json" "$CTL/auth.err"
+[ "$AUTH_REASON" = verified ] || die "cannot verify the login ('claude auth status', rc=$AUTH_RC): $AUTH_REASON; refusing to send anything"
 
 # the request: harness note, the caller's prompt, then the files
 {
