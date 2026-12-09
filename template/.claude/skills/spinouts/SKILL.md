@@ -89,6 +89,8 @@ The **Files** column is the coordination mechanism. Before spawning, verify: **n
 
 5. **Update `.agent/TASKS.md`** — mark completed tasks, note any issues, proceed.
 
+When jobs share a clone, serialize `git worktree add` and `git worktree prune` under the same per-clone lock. Concurrent operations can collide on Git’s lock and exit 128. Use a directory lock acquired with `mkdir` or use `lockf` on macOS, where `flock` is absent by default. In a block that permits command failure, capture `rc=$?` on its own line immediately after the Git command, before any command substitution or lock cleanup can overwrite the status.
+
 ## Batch jobs: split by context size, not by task count
 
 When one job walks many items that are each judged on their own (checking labels, describing charts, auditing documents) and their tool results are bulky (images, PDFs, long logs), do not let one subagent's context grow far past about 400K tokens. Give each batch of items a fresh subagent instead.
@@ -157,6 +159,6 @@ waits made cache re-writes plus cache reads about 63% of a day's price-weighted 
 - Don't spin out tasks that need to import from each other's new code (they'd fail)
 - Don't spin out tasks that both need to update a shared file (index.ts, types.d.ts, package.json)
 - Don't use `isolation: "worktree"` unless you actually need merge-based conflict resolution
-- Don't add file-locking infrastructure — the plan IS the lock table
+- Don't add file-locking infrastructure — the plan IS the lock table (the one exception is the per-clone lock on Git worktree metadata above)
 - Don't spin out if you'll spend more time partitioning than just doing the work sequentially
 - Don't reformat existing TASKS.md rows to match the spinout format — append a new section

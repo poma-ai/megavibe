@@ -33,6 +33,8 @@ its own lifecycle management does that. If you cannot establish the list, say so
 
 **A throwaway tmux server for a test needs `-L`, not `TMUX_TMPDIR`.** Inside tmux, `$TMUX` names the live server's socket and tmux uses it in preference to `TMUX_TMPDIR`, so `export TMUX_TMPDIR=$(mktemp -d); tmux kill-server` kills the LIVE server and every session on it. Use `env -u TMUX tmux -L <name> ...` for every command, with a literal name (not `$$` or another variable: the guard cannot see what it expands to), and stop it only with the same `-L <name>`; `block-dangerous-bash.sh` allows a tmux kill verb only with a literal `-L` name other than `default` that is not the live socket (`-S` is always blocked).
 
+**Codex host checks.** The driver commits linked-worktree changes and runs suites that need `ps` or `tmux` from the host because workspace-write can block those operations. Compare sandbox-only failures against the candidate's intended base (normally main) with the same command and setup, before calling them regressions. See `delegation` for checker preflight.
+
 ## Backgrounded work gets a heartbeat
 
 `run_in_background` and an async `Agent` return at once and promise a
@@ -41,7 +43,9 @@ a loop, never completes — so the notification never comes, and from the main
 thread a crashloop is indistinguishable from progress. A completion event is not monitoring.
 
 The moment you start one, arm a `Monitor` heartbeat on its output file and do
-not end the turn "waiting":
+not end the turn "waiting". Put the task ID (or its output path) literally in
+the Monitor command (replace `<id>` below): the Stop hook matches the
+heartbeat to the running task by it.
 
 ```bash
 f="<output file>"; last=0; while sleep 240; do s=$(wc -c <"$f" 2>/dev/null | tr -d ' ' || echo 0); printf 'bg <id>: %s bytes (+%s) | %s\n' "$s" "$((s-last))" "$(tail -c 200 "$f" 2>/dev/null | tr '\n' ' ')"; last=$s; done
@@ -52,14 +56,17 @@ Read it against what the task *is*, not as a verdict: a build or test run at
 `+0` for two beats is hung, while a server idling at `+0` is healthy; a file
 that keeps growing with the same lines repeating is a crashloop; a subagent
 transcript whose last tool names repeat for many beats is a loop. Read the
-output before acting, then act — kill it, fix it, `SendMessage` or `TaskStop`
-the agent — instead of waiting one more interval. When the completion
-notification arrives, `TaskStop` the heartbeat. There is no exemption for
+output before acting, then act — fix it, `SendMessage` or `TaskStop` the
+agent by id (the Bash guard blocks `pkill` and `killall`) — instead of waiting
+one more interval. When the completion notification arrives, `TaskStop` the
+heartbeat by its id. There is no exemption for
 "short" tasks: a thirty-second task that hangs is the same silence, and the
 heartbeat costs one notification if the task finishes first. If `Monitor` is
 not in your tool set, `ToolSearch "select:Monitor"`; if it is unavailable
 altogether, run the same loop with a fixed beat count through
 `run_in_background` and let its completion be the wake-up.
+
+**Start background Codex with closed stdin.** Use `codex exec "<prompt>" </dev/null` in the background Bash call or tmux launcher so Codex cannot stall waiting for additional input.
 
 **A Codex job is watched through its rollout, not its output file.** Its stdout is usually redirected, so the task's `.output` file is empty, and `-o FILE` holds only the final message. The progress log is `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`; `~/.megavibe/scripts/codex-progress.sh --cwd <its -C dir> --brief` prints its size, idle time and last assistant message, and `watch-background.sh` builds the heartbeat loop from it for a background command that starts Codex. Rollout bytes at +0 are a reason to read the idle seconds and the last message, not proof of a hang (reasoning gaps of minutes occur): hung is idle past about 10 minutes or a dead process. Detail: the `delegation` skill, "Watching a Codex job".
 
