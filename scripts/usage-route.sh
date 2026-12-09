@@ -392,10 +392,11 @@ emit_forecast() {
       end ) as $forecast
     | if $burst == 1 then $forecast
       else
-        # A credit can be partial. Only accepted readings establish its balance
-        # and freshness; neither the mark nor rejected pre-credit values do.
+        # A credit can be partial. The decision validates freshness and remembers
+        # accepted sessions even after their refresh rows leave the pace history.
+        # Neither the mark nor rejected pre-credit values establish a balance.
         ($w != null and ($w.stale | not)
-          and ($mkw == null or (($rowsB | length) > 0 and $now - ($rowsB | last | .t) <= $stale))
+          and ($mkw == null or ($decision.mx.sd.mk == $mkw and (($decision.mx.sd.fl // {}) | length) > 0))
           and $reset > $now and $reset <= $now + 605400) as $fresh
         | (if $fresh then ([($target - $w.used), 0] | max) else null end) as $points
         | (if $fresh then ($reset - $now) / 86400 else null end) as $days
