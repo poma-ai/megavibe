@@ -11,8 +11,8 @@ set -u
 # $MEGAVIBE_LAUNCH_VERSION. When they differ, this process is stale.
 #
 # This fires on Stop — the turn boundary, a harmless phase between commands —
-# and prints one line, once per session. It never blocks and never forces an
-# exit: the restart stays a /megavibe-restart the human chooses to run.
+# and prints a bounded inventory, once per update and session. It never blocks
+# or forces an exit: the restart stays a /megavibe-restart the human chooses to run.
 #
 # Triggered by: Stop. Exit 0 always.
 
@@ -32,16 +32,36 @@ NEWVER=$(cat "$APPLIED" 2>/dev/null || echo "")
 [ "$NEWVER" != "$LAUNCH" ] || exit 0   # already current
 
 INPUT=$(cat 2>/dev/null || echo "")
-SID=$(printf '%s' "$INPUT" | jq -r '.session_id // "default"' 2>/dev/null | tr -cd 'A-Za-z0-9._-' | cut -c1-64)
-[ -n "$SID" ] || SID=default
-
-# Once per session: the flag is keyed by session AND the version we nudged
-# toward, so a second, newer update in the same session nudges again.
+SID=$(printf '%s' "$INPUT" | jq -ers '
+  select(length == 1) | .[0] | select(type == "object") |
+  select(.hook_event_name == "Stop" and (.stop_hook_active // false) == false and
+    (.agent_id // "") == "" and ((.transcript_path // "" | contains("/subagents/agent-")) | not)) |
+  .session_id | strings | select(test("\\A[A-Za-z0-9-]{1,64}\\z"))
+  ' 2>/dev/null) || exit 0
+# Version text also becomes a filename component.
+case "$NEWVER" in ''|*[!A-Za-z0-9._-]*) exit 0 ;; esac
 FLAG="$MV_HOME/.restart-nudged.${SID}.${NEWVER}"
 [ -e "$FLAG" ] && exit 0
-# If we can't record that we nudged, stay silent rather than nag every turn.
-: > "$FLAG" 2>/dev/null || exit 0
-
-MSG="megavibe updated since this session started — its hooks, agents and style prompt are the older ones. Run /megavibe-restart to update and resume this conversation with the new ones (it sets a marker, then has you /exit; the wrapper relaunches with --continue). A bare /exit will NOT do it. Nothing forces this; finish what you are doing first."
-jq -nc --arg m "$MSG" '{systemMessage: $m}'
+# Unknown is never empty: do not fall back to a possibly stale saved snapshot.
+COUNT=$(printf '%s' "$INPUT" | jq -er '
+  .background_tasks | select(type == "array") |
+  select(all(.[]; type == "object" and (.id | type == "string" and length > 0) and
+    (.status | type == "string" and length > 0))) |
+  map(select(.status == "running")) | length
+  ' 2>/dev/null) || exit 0
+TASKS=$(printf '%s' "$INPUT" | bash "$(dirname "$0")/watch-background.sh" --inventory 2>/dev/null) || exit 0
+[ -n "$TASKS" ] || exit 0
+if [ "$COUNT" -gt 0 ]; then
+  FLAG="$FLAG.busy"
+  [ -e "$FLAG" ] && exit 0
+  OFFER="Megavibe updated. The restart offer will wait for these tasks to finish."
+else
+  OFFER="Megavibe updated since this session started. Run /megavibe-restart to update and resume this conversation. Finish any work you still need first."
+fi
+JSON=$(printf '%s\n\n%s' "$TASKS" "$OFFER" | jq -Rs '{systemMessage: .}' 2>/dev/null) || exit 0
+# Claim only after rendering a deliverable message; failures can retry later.
+(set -o noclobber; : > "$FLAG") 2>/dev/null || exit 0
+# A closed output pipe must not kill the hook or consume an undelivered notice.
+trap 'rm -f "$FLAG"; exit 0' PIPE
+printf '%s\n' "$JSON" 2>/dev/null || rm -f "$FLAG"
 exit 0

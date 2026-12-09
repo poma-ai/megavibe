@@ -739,7 +739,24 @@ Restart files are owner-only. Do not put credentials in authored notes.
 Before Claude offers a restart or says the session is at rest, it lists the
 running background tasks it started in that session, identifies those that end
 with it, and names the tmux jobs that keep running. If it cannot establish the
-list, it reports that uncertainty.
+list, it reports that uncertainty. The update offer comes from the main session’s
+Stop hook, after a valid current inventory reports zero running tasks. While
+busy it lists the tasks and leaves the offer pending; a missing or malformed
+inventory leaves it quiet. The background watcher also leads with that live
+inventory before listing overdue tasks. Both previews show at most eight IDs
+per list, with counts and paths under `.agent/LOGS/` for the full lists; command
+and description text is omitted. Heartbeat matching scans whole task IDs and
+output paths in running commands, including quoted paths, and excludes a task’s
+own command as evidence that it is watched. Coverage matching has a 2 s deadline;
+beyond it coverage is reported unknown, with the live inventory and no blocking
+reminder. Several thousand tracked tasks are a known limit that can exceed this
+deadline.
+
+`scripts/restart.sh tasks [SESSION_ID] [full|--full]` shows a bounded preview of
+that session’s last recorded restart or background-task snapshot, with its path.
+Even `full` keeps output bounded; read the named file for every record. Missing
+or unreadable evidence (including missing jq) is reported as unknown. These
+saved observations do not authorize an automatic restart offer.
 
 Process observation runs only during an explicit capture, never on ordinary
 Stop hooks. Restart-specific task metadata is retained only while this session
