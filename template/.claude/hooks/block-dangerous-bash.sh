@@ -1657,16 +1657,60 @@ _RD_LOCAL=0; _RD_REMOTE=0; _RD_TRANSPORT=0
 _rd_local_script_has_transport() {
   # For a direct shell invocation, check the literal script for transport words
   # before starting Python. Never evaluate or source the command or the script.
-  local script pattern='^[[:blank:]]*([^[:blank:]]*/)?(sh|bash|zsh|dash|ksh)[[:blank:]]+(--[[:blank:]]+)?([[:alnum:]_./-]+)([[:blank:]]|$)'
-  [[ $COMMAND =~ $pattern ]] || return 1
-  script=${BASH_REMATCH[4]}
-  [[ $script != -* ]] || return 1
+  local script word='' quote='' ch next started=0 i skip=0
+  local -a words=()
+  # Decode literal words only. No eval, expansion, globbing or execution. The full
+  # parser below decides which shell input actually runs (notably -c, -s and -n).
+  for ((i=0; i<${#COMMAND}; i++)); do
+    ch=${COMMAND:i:1}
+    if [[ $quote == "'" ]]; then
+      if [[ $ch == "'" ]]; then quote=''; else word+=$ch; fi
+    elif [[ $ch == '\' && $quote != "'" ]]; then
+      ((i++)); next=${COMMAND:i:1}
+      [[ -n $next ]] || return 1
+      if [[ $quote == '"' && $next != [\$\`\"\\] ]]; then word+='\'; fi
+      word+=$next; started=1
+    elif [[ -n $quote ]]; then
+      if [[ $ch == '"' ]]; then quote=''; else word+=$ch; fi
+    else
+      case $ch in
+        "'"|'"') quote=$ch; started=1 ;;
+        ' '|$'\t'|$'\n')
+          if [[ $started == 1 ]]; then words+=("$word"); word=''; started=0; fi ;;
+        ';'|'&'|'|'|'<'|'>') break ;;
+        *) word+=$ch; started=1 ;;
+      esac
+    fi
+  done
+  [[ -z $quote ]] || return 1
+  [[ $started == 0 ]] || words+=("$word")
+  [[ ${#words[@]} -gt 0 ]] || return 1
+  case ${words[0]##*/} in
+    sh|bash|zsh|dash|ksh)
+      for ((i=1; i<${#words[@]}; i++)); do
+        word=${words[i]}
+        if [[ $skip == 1 ]]; then skip=0; continue; fi
+        case $word in
+          --) ((i++)); break ;;
+          --rcfile|--init-file) skip=1 ;;
+          --*) ;;
+          [-+]*[oO]) skip=1 ;;
+          [-+]*) ;;
+          *) break ;;
+        esac
+      done
+      script=${words[i]:-} ;;
+    *)
+      [[ ${words[0]} == */* ]] || return 1
+      script=${words[0]} ;;
+  esac
+  [[ -n $script && $script != *[\$\`\*\?\[]* ]] || return 1
   [[ $script == /* ]] || script="${_TRASH_CWD:-.}/$script"
   [ -f "$script" ] && LC_ALL=C grep -Eiq 'ssh|sftp|lftp|rsync|tmux|mosh|screen' "$script"
 }
 case $_TE in
   *ssh*|*sftp*|*lftp*|*rsync*|*tmux*|*mosh*|*screen*) _RD_REMOTE=1; _RD_TRANSPORT=1 ;;
-  *sh*) _rd_local_script_has_transport && _RD_REMOTE=1 ;;
+  *sh*|*/*) _rd_local_script_has_transport && _RD_REMOTE=1 ;;
 esac
 _rd_remote_ask() {    # $1: the lines "host<TAB>what<TAB>paths"; prints the ask decision and ends the hook
   local why="Remote delete: no Trash on the other side, nothing here can be restored."$'\n' host what paths
@@ -2421,7 +2465,7 @@ def remote_script_path(word):
     return ("/" in word or word.startswith("~")) and os.path.dirname(word) not in SYSTEM_COMMAND_DIRS
 
 
-def remote_command_start(w, inspect_paths=False):
+def remote_command_start(w, inspect_paths=False, bypass_functions=None):
     """Shared command resolution for remote parsing and its backstop; LOCAL keeps its resolver."""
     i = 0
     while i < len(w):
@@ -2431,6 +2475,8 @@ def remote_command_start(w, inspect_paths=False):
         if b not in REMOTE_WRAPPER_VAL: return i
         start = i
         if b == "runuser" and not any(a in ("-u", "--user") or a.startswith(("-u", "--user=")) for a in w[i + 1:]): return i
+        if bypass_functions is not None and b in ("command", "builtin"):
+            bypass_functions[0] = True
         vals = REMOTE_WRAPPER_VAL[b]
         i += 1
         terminated = False
@@ -2453,6 +2499,11 @@ def remote_command_start(w, inspect_paths=False):
     return None
 
 
+class ShellWord(str):
+    """Keep a leading escape after shlex removes its spelling."""
+    bypass_functions = True
+
+
 def segs(text, bodies=None):
     """The simple commands of a shell text, in order: (words, the operator before it, [(redirection, target)]).
     A newline ends a command only outside quotes: inside a quoted word it belongs to the text that
@@ -2463,6 +2514,9 @@ def segs(text, bodies=None):
     inq = quoted_mask(t)
     # both only outside quotes: inside a quoted word they belong to the text that word carries
     def piece(k, c):
+        if (c == "\\" and not inq[k] and k + 1 < len(t) and re.match(r"[A-Za-z_./]", t[k + 1])
+                and (k == 0 or t[k - 1].isspace() or t[k - 1] in ";(&|")):
+            return "\x07" + c
         if c == "\n" and not inq[k]: return " ; "
         if c in ";()" and k and t[k - 1] == "\\" and not inq[k]: return " " + ESC[c] + " "
         return c
@@ -2481,7 +2535,7 @@ def segs(text, bodies=None):
                 b = bodies.get(tok) or bodies.get(tok.lstrip("-")) or [""]      # <<-EOF arrives as << and -EOF
                 red.append(("<<body", b.pop(0) if len(b) > 1 else b[0]))
             else:
-                red.append((op, back(tok)))
+                red.append((op, back(tok).lstrip("\x07")))
             op = None
             if tok.endswith("(") and set(tok) <= PUNCT:       # < <(cmd): unreadable input, and cmd is a command of its own
                 out.append((cur, pre, red)); cur, red, pre = [], [], "("
@@ -2496,7 +2550,8 @@ def segs(text, bodies=None):
                 else:
                     pre = (pre + " " + tok).strip()
             continue
-        cur.append(back(tok))
+        word = back(tok)
+        cur.append(ShellWord(word[1:]) if word.startswith("\x07") else word)
     if cur or red: out.append((cur, pre, red))
     return out
 
@@ -2562,7 +2617,7 @@ def read_local(path, cwd):
         return None
 
 
-def stdin_texts(ss, k, cwd, pcwd=Ellipsis):
+def stdin_texts(ss, k, cwd, pcwd=Ellipsis, inherited=()):
     """What seg k reads on stdin: [(label, text or None when unreadable)]. pcwd: the directory of the
     command before the pipe, when it differs (a cd inside a subshell)."""
     out = []
@@ -2574,6 +2629,7 @@ def stdin_texts(ss, k, cwd, pcwd=Ellipsis):
             elif op == "<<<": out.append(("a here-string", tgt))
             elif op == "<": out.append(("the file " + tgt, read_local(tgt, cwd)))
     from_redirs(red)
+    if not out and not piped(pre): out.extend(inherited)
     if piped(pre) and k > 0:
         pw, _, pred = ss[k - 1]
         i = remote_command_start(pw)
@@ -3034,12 +3090,13 @@ def function_words(words, positional):
                 yield word
 
 
-def remote_findings(text, cwd, depth=0, segments=None, positional=(), aliases=None, functions=None):
+def remote_findings(text, cwd, depth=0, segments=None, positional=(), aliases=None, functions=None, inherited_stdin=()):
     """Deletes this LOCAL shell text runs on a remote host: [(host, what, paths)]."""
     out = []
-    if depth > 3: return out
+    if depth > 3:
+        return [("?", "the guard reached its recursion limit; this prompt is INCOMPLETE", [text or ORIG])]
     code, bodies = heredocs(text)
-    ss = segs(code, bodies) if segments is None else segments
+    ss = segs(code, bodies) if segments is None else list(segments)
     if ss is None:
         if re.search(r"(?<![\w.-])(ssh|sftp|lftp)(?![\w.-])", text) and (re.search(RM_WORD, text) or shell_text_reasons(text)):
             out.append(("?", "ssh, sftp or lftp next to a delete, in a command the guard cannot parse; the command", [text]))
@@ -3067,7 +3124,10 @@ def remote_findings(text, cwd, depth=0, segments=None, positional=(), aliases=No
         pcwd = cwds[k - 1] if k else cwd      # the command before a `) |` ran in the subshell's directory
         if segments is not None:
             w = list(function_words(w, positional))
-        i = remote_command_start(w)
+            red = [(op, next(function_words([target], positional), "")) for op, target in red]
+            ss[k] = (w, pre, red)
+        bypass_functions = [False]
+        i = remote_command_start(w, bypass_functions=bypass_functions)
         if i is None: continue
         expanded = set()
         for _ in range(4):
@@ -3075,7 +3135,7 @@ def remote_findings(text, cwd, depth=0, segments=None, positional=(), aliases=No
             if name not in aliases or name in expanded: break
             expanded.add(name)
             w = w[:i] + aliases[name] + w[i + 1:]
-            i = remote_command_start(w)
+            i = remote_command_start(w, bypass_functions=bypass_functions)
             if i is None: break
         if i is None: continue
         b = os.path.basename(w[i])
@@ -3093,8 +3153,9 @@ def remote_findings(text, cwd, depth=0, segments=None, positional=(), aliases=No
             if "-a" in args: aliases.clear()
             for a in args: aliases.pop(a, None)
             continue
-        if w[i] in functions:
-            out += remote_findings("", cwd, depth + 1, functions[w[i]], args, aliases, functions)
+        if w[i] in functions and not bypass_functions[0] and not getattr(w[i], "bypass_functions", False):
+            inputs = stdin_texts(ss, k, cwd, pcwd, inherited_stdin)
+            out += remote_findings("", cwd, depth + 1, functions[w[i]], args, aliases, functions, inputs)
             continue
         if b in ("cd", "pushd", "popd") and cwd is not REMOTE_FILE:
             # a relative script path after this is read from where the shell then is; when that
@@ -3139,7 +3200,7 @@ def remote_findings(text, cwd, depth=0, segments=None, positional=(), aliases=No
                     readers.append(pb)
             if not payload.strip(): readers.append("sh")
             if readers and b != "mosh":
-                for label, t in stdin_texts(ss, k, cwd, pcwd):
+                for label, t in stdin_texts(ss, k, cwd, pcwd, inherited_stdin):
                     if t is None:
                         got.append((host, "a script the guard cannot read is sent to a remote shell (" + label + "); pass a literal file path (no cd before it) or put the commands in the call", []))
                         continue
@@ -3188,7 +3249,7 @@ def remote_findings(text, cwd, depth=0, segments=None, positional=(), aliases=No
                 else: pos.append(args[j]); j += 1
             host = pos[0] if pos else "?"
             context = []
-            for label, t in batch + stdin_texts(ss, k, cwd, pcwd):
+            for label, t in batch + stdin_texts(ss, k, cwd, pcwd, inherited_stdin):
                 if t is None:
                     out.append((host, b + " commands the guard cannot read (" + label + ")", [])); continue
                 context.append(label + ":\n" + t)
@@ -3219,11 +3280,14 @@ def remote_findings(text, cwd, depth=0, segments=None, positional=(), aliases=No
             if kind == "command":
                 out += remote_findings(source, cwd, depth + 1)
             elif kind == "stdin":
-                for _, t in stdin_texts(ss, k, cwd, pcwd):
+                for _, t in stdin_texts(ss, k, cwd, pcwd, inherited_stdin):
                     if t: out += remote_findings(t, cwd, depth + 1)
             elif kind == "file" and cwd is not REMOTE_FILE:
                 t = read_local(source, cwd)
                 if t: out += remote_findings(t, cwd, depth + 1)
+        elif "/" in w[i] and cwd is not REMOTE_FILE:
+            t = read_local(w[i], cwd)
+            if t: out += remote_findings(t, cwd, depth + 1)
     return out
 
 

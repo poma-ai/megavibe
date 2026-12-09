@@ -40,6 +40,58 @@ blocks() { run "$2"; if [ "$RC" = 2 ]; then ok; else bad "$1 (rc=$RC)"; fi; }
 # stops: asked about, or blocked by the local guard (a shell word outside the quotes): never a silent pass
 stops() { run "$2"; if [ "$RC" = 2 ] || [ -n "$WHY" ]; then ok; else bad "$1 (rc=$RC, passed silently)"; fi; }
 
+# Function dispatch, inherited stdin and literal local script invocation regressions.
+for PREFIX in 'command' 'command -p' 'builtin command' 'builtin command -p' 'builtin' ''; do
+  case "$PREFIX" in
+    '') EXEC='\ssh' ;;
+    *) EXEC="$PREFIX ssh" ;;
+  esac
+  asks "external ssh bypasses same-name function ($EXEC)" \
+    "ssh() { $EXEC \"\$@\"; }; ssh host.example 'rm -rf build out'" "host.example" "build out"
+  passes "external ssh listing ($EXEC)" \
+    "ssh() { $EXEC \"\$@\"; }; ssh host.example ls"
+done
+asks "absolute ssh bypasses same-name function" \
+  'ssh() { /usr/bin/ssh "$@"; }; ssh host.example "rm -rf build out"' "host.example" "build out"
+asks "recursive function fails closed" \
+  'remote() { remote; }; remote; ssh host.example ls' "recursion limit" "INCOMPLETE"
+passes "unused recursive function" 'remote() { remote; }; ssh host.example ls'
+asks "function inherits caller stdin" \
+  'remote() { ssh host.example bash -s; }; remote < del.sh' "del.sh" "releases/old"
+asks "nested function inherits caller stdin" \
+  'remote() { relay; }; relay() { ssh host.example bash -s; }; remote < del.sh' "del.sh" "releases/old"
+asks "function argument selects stdin file" \
+  'remote() { ssh host.example bash -s < "$1"; }; remote del.sh' "del.sh" "releases/old"
+asks "function argument forwards stdin file" \
+  'remote() { relay < "$1"; }; relay() { ssh host.example bash -s; }; remote del.sh' "del.sh" "releases/old"
+asks "function stdin opened before body cd" \
+  'remote() { cd missing-dir; ssh host.example bash -s; }; remote < del.sh' "del.sh" "releases/old"
+asks "function inherits unreadable stdin" \
+  'remote() { ssh host.example bash -s; }; remote < missing.sh' "cannot read"
+passes "function inherits harmless stdin" \
+  'remote() { ssh host.example bash -s; }; remote < plain.sh'
+passes "body redirection overrides caller stdin" \
+  'remote() { ssh host.example bash -s < plain.sh; }; remote < del.sh'
+passes "function stdin sent to a non-shell" \
+  'remote() { ssh host.example cat; }; remote < del.sh'
+for SHELL_CMD in bash sh zsh dash; do
+  for INVOCATION in '-e ./run.sh' '"./run.sh"' "'./run.sh'" '-ex "./run.sh"' \
+                    '-eu ./run.sh' '-o pipefail ./run.sh' '--norc ./run.sh' './r\un.sh'; do
+    asks "local script input ($SHELL_CMD $INVOCATION)" "$SHELL_CMD $INVOCATION" "host.example" "build out"
+  done
+  passes "local syntax check ($SHELL_CMD)" "$SHELL_CMD -n \"./run.sh\""
+  passes "harmless local script with options ($SHELL_CMD)" "$SHELL_CMD -ex './list.sh'"
+done
+for INVOCATION in './run.sh' '"./run.sh"' "'./run.sh'" './r\un.sh'; do
+  asks "direct local script ($INVOCATION)" "$INVOCATION" "host.example" "build out"
+done
+cp "$T/cwd/run.sh" "$T/cwd/run task.sh"
+asks "double-quoted local script with spaces" 'bash -e "./run task.sh"' "host.example" "build out"
+asks "single-quoted local script with spaces" "bash './run task.sh'" "host.example" "build out"
+asks "escaped local script with spaces" 'bash ./run\ task.sh' "host.example" "build out"
+passes "quoted script text is not executed" 'echo "bash -e ./run.sh"'
+# End invocation regressions.
+
 # 1. A purge with an appended path, a staging copy, and a single file.
 asks "purge plus an appended rm names both" \
   "ssh -o BatchMode=yes -o ConnectTimeout=15 user@host.example 'cd /srv/app && before=\$(ls errors | wc -l) && find errors -maxdepth 1 -type f -name \"sql-*.log\" -mtime +90 -print0 | xargs -0 -r rm -f && echo \"errors: \$before -> \$(ls errors | wc -l)\"; ls -la errors/.htaccess | cut -c1-60; rm -f /archive-today.tar.gz 2>/dev/null; ls /Downloads | wc -l'" \
