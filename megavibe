@@ -1771,7 +1771,7 @@ fi
 # ─── Usage subcommand ────────────────────────────────────────────────
 #
 # megavibe usage probe run|status: the Codex usage probe (scripts/usage-probe.sh); the PA's node runs it, see README.
-# megavibe usage forecast: the recent-pace forecast for both subscriptions (usage-route.sh forecast).
+# megavibe usage forecast: elapsed-window forecasts and actual budgets for both subscriptions (usage-route.sh forecast).
 # megavibe usage sprint: the end-of-window sprint state for both subscriptions (usage-route.sh sprint), then the advice.
 # megavibe usage redeemed claude|codex [HH:MM|epoch]: record that a reset credit was redeemed (usage-route.sh redeemed).
 if [ "${1:-}" = "usage" ]; then

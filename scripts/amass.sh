@@ -371,7 +371,7 @@ resolve_providers() {
   esac
 }
 
-# Effective projected end-of-window usage of one provider, from usage-route.sh pace:
+# Legacy batch-split projection (not ordinary allocation), from usage-route.sh pace:
 # provider|used|elapsed_pct|linear_proj|recent_pts_per_day|recent_proj|remaining_days.
 # recent_proj, else linear_proj, else used, else unknown; clamped to [10, 1000]. A probe that fails,
 # blocks or prints nothing means unknown, never an error. Sets PV (number or empty) and PS (source).
@@ -893,7 +893,7 @@ cmd_dedupe() {
     *' '*) [ "$MODEL_SET" = 0 ] || die "--model cannot name both models of a mixed run: use --claude-model and --codex-model" ;;
   esac
   if [ "$PROVS" = 'claude codex' ]; then
-    # the provider with the LOWER projected usage has the headroom; ties go to claude
+    # legacy batch heuristic: prefer the LOWER projection; ties go to claude
     both_proj
     DP=$(LC_ALL=C awk -v a="$EC" -v b="$EX" 'BEGIN{if (a == "" || b == "") {print "claude"; exit} print (b + 0 < a + 0) ? "codex" : "claude"}')
     printf 'dedupe: provider %s (projections claude %s, codex %s; the lower one has the headroom, a tie goes to claude)\n' "$DP" "$(proj_text "$PC" "$SC")" "$(proj_text "$PX" "$SX")"

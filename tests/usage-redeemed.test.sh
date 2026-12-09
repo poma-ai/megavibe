@@ -16,6 +16,31 @@ check() { if eval "$2"; then PASS=$((PASS+1)); echo "PASS $1"; else FAIL=$((FAIL
 fld() { printf '%s' "$1" | cut -d'|' -f"$2"; }
 used() { fld "$(bash "$R" status --peek)" 2; }
 
+# A mark records a credit, not its resulting balance; unchanged old readings
+# cannot establish either usage or freshness. All epochs here are artificial.
+export MEGAVIBE_NOW=2000000040 MEGAVIBE_CODEX_HOME="$T/empty-codex"
+printf '%s\n' '{"t":1999978439,"sid":"a","sd":{"p":99,"r":2000302440}}' > "$MEGAVIBE_USAGE_FILE"
+printf '%s\n' '{"t":1999998240,"st":{"a":99}}' > "$MEGAVIBE_USAGE_MARKS"
+for scenario in mark-only unchanged; do
+  if [ "$scenario" = unchanged ]; then
+    printf '%s\n' '{"t":2000000040,"sid":"a","sd":{"p":99,"r":2000302440}}' >> "$MEGAVIBE_USAGE_FILE"
+  fi
+  fc=$(bash "$R" forecast)
+  check "$scenario: no accepted reading means unknown usage and no budget" '[ -z "$(fld "$fc" 2)" ] && [ -z "$(fld "$fc" 9)" ] && [ -z "$(fld "$fc" 11)" ] && [ "$(fld "$fc" 13)" = unavailable ]'
+  check "$scenario: balance never recommends unknown capacity" '[ "$(bash "$R" balance)" = "-|" ]'
+done
+printf '%s\n' '{"t":2000000040,"sid":"a","sd":{"p":25,"r":2000302440}}' >> "$MEGAVIBE_USAGE_FILE"
+fc=$(bash "$R" forecast)
+check 'accepted partial-credit reading supplies the actual fresh budget' '[ "$(fld "$fc" 2)" = 25 ] && [ "$(fld "$fc" 9)" = 70 ] && [ "$(fld "$fc" 13)" = fresh ]'
+check 'balance still recommends accepted fresh capacity' '[ "$(bash "$R" balance | cut -d"|" -f1)" = claude ]'
+# A later rejected reading must not freshen an accepted reading that has aged out.
+printf '%s\n' '{"t":1999998240,"st":{"a":99,"b":99}}' > "$MEGAVIBE_USAGE_MARKS"
+printf '%s\n' '{"t":2000021641,"sid":"b","sd":{"p":99,"r":2000302440}}' >> "$MEGAVIBE_USAGE_FILE"
+MEGAVIBE_NOW=2000021641 bash "$R" forecast > "$T/aged-forecast"
+fc=$(cat "$T/aged-forecast")
+check 'accepted post-credit reading must also be fresh' '[ -z "$(fld "$fc" 9)" ] && [ "$(fld "$fc" 13)" = unavailable ]'
+rm -f "$MEGAVIBE_USAGE_FILE" "$MEGAVIBE_USAGE_MARKS"
+
 # --- the command
 export MEGAVIBE_NOW=1900000000
 out=$(bash "$R" redeemed)
@@ -138,7 +163,7 @@ RS=$RS0
 { rows 31:98:a; for i in $(seq 0 59); do printf '{"t":%s,"sid":"a","sd":{"p":%s,"r":%s}}\n' "$((NOW - 1800 + i * 30))" "$((i / 12))" "$RS"; done; } > "$MEGAVIBE_USAGE_FILE"; rm -f "$MEGAVIBE_USAGE_STATE"
 printf '{"t":%s,"st":{"a":98}}\n' "$((NOW - 1860))" > "$MEGAVIBE_USAGE_MARKS"
 fcw=$(bash "$R" forecast)
-check 'week fallback: the pace counts from the mark' '[ "$(fld "$fcw" 7)" = week ] && awk -v p="$(fld "$fcw" 3)" "BEGIN { exit !(p > 1) }"'
+check 'elapsed-window pace counts from the mark' '[ "$(fld "$fcw" 7)" = elapsed-window ] && awk -v p="$(fld "$fcw" 3)" "BEGIN { exit !(p > 1) }"'
 
 # --- Codex: rows are the sessions' own answers (rollouts), counted as they are; the mark records the peak
 CH="$T/codexhome"; mkdir -p "$CH/sessions/2026/12/05"
@@ -169,11 +194,16 @@ check 'trace, both marks recorded by the command: used is the current 12' '[ "$(
 # replay: at every row after the second credit the used percent never exceeds the highest real reading so far
 # (state written at every step, as the advisory hook and launches do, from the remembered peak before the credit)
 printf '{"band":"over","since":2099839000,"pend":0,"calm":0,"mx":{"fh":null,"sd":{"r":2100000000,"p":92}}}\n' > "$T/replay-state.json"
+first_accepted=$(jq -s --argjson mark "$M2" '[.[] | select(.t > $mark and .sd.p <= 12) | .t] | min' "$REPO/tests/fixtures/usage-two-credits.jsonl")
 ok=1; for t in $(jq -r "select(.t > $M2) | .t" "$REPO/tests/fixtures/usage-two-credits.jsonl" | awk 'NR % 3 == 1'); do
   jq -c "select(.t <= $t)" "$REPO/tests/fixtures/usage-two-credits.jsonl" > "$T/replay.jsonl"
   MEGAVIBE_NOW=$t MEGAVIBE_USAGE_FILE="$T/replay.jsonl" MEGAVIBE_USAGE_STATE="$T/replay-state.json" bash "$R" status >/dev/null
   u=$(MEGAVIBE_NOW=$t MEGAVIBE_USAGE_FILE="$T/replay.jsonl" MEGAVIBE_USAGE_STATE="$T/replay-state.json" bash "$R" status --peek | cut -d'|' -f2)
-  [ "${u:-99}" -le 12 ] || { ok=0; echo "  at $t used $u"; }
+  if [ "$t" -lt "$first_accepted" ]; then
+    [ -z "$u" ] || { ok=0; echo "  before an accepted reading, usage must be unknown"; }
+  else
+    [ "${u:-99}" -le 12 ] || { ok=0; echo "  at $t used $u"; }
+  fi
 done
 check 'trace replay with state written at every step: no stale or in-flight reading lifts used after the credit' '[ "$ok" = 1 ]'
 fc=$(bash "$R" forecast)
@@ -195,8 +225,8 @@ check 'the mark records both sessions' 'jq -e ".st == {\"aaaaaaaa-000\": 98, \"b
 sl aaaaaaaa 0; sl bbbbbbbb 98; sl aaaaaaaa 1
 check 'after the credit the stale session is no use' '[ "$(MEGAVIBE_USAGE_FILE="$SLU" bash "$R" status --peek | cut -d"|" -f2)" = 1 ]'
 
-# --- generated traces (tests/usage-redeemed-property.py): used against the true level, and no marks byte for byte
-# what origin/main prints when that ref is available; PROPERTY_TRACES sets how many
+# --- generated traces: accepted use against the true level, unmarked use against the retained peak,
+# and origin/main compatibility where its shorter tail retains that peak; PROPERTY_TRACES sets how many
 MAINR=""; git -C "$REPO" show origin/main:scripts/usage-route.sh > "$T/main-router.sh" 2>/dev/null && MAINR="$T/main-router.sh"
 pr=0; python3 "$REPO/tests/usage-redeemed-property.py" "$R" "${MAINR:--}" "${PROPERTY_TRACES:-3}" > "$T/property.out" 2>&1 || pr=$?
 check "generated traces: $(tail -n 1 "$T/property.out")" '[ "$pr" = 0 ]'
