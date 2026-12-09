@@ -22,6 +22,8 @@ export PATH="$T/bin:$PATH"
 printf 'cd /srv/app\nrm -rf releases/old\n' > "$T/cwd/del.sh"
 printf 'cd /srv/app\ngit pull\nls releases\n' > "$T/cwd/plain.sh"
 printf 'rm /upload/old.zip\nbye\n' > "$T/cwd/batch.txt"
+printf '%s\n' "ssh host.example 'rm -rf build out'" > "$T/cwd/run.sh"
+printf '%s\n' 'ssh host.example ls' > "$T/cwd/list.sh"
 
 run() {   # run <command text>: sets RC, OUT (stdout), WHY (the ask reason, empty if none)
   OUT=$(jq -n --arg c "$1" --arg d "$T/cwd" '{tool_name:"Bash",cwd:$d,tool_input:{command:$c}}' | bash "$HOOK" 2>/dev/null); RC=$?
@@ -38,7 +40,7 @@ blocks() { run "$2"; if [ "$RC" = 2 ]; then ok; else bad "$1 (rc=$RC)"; fi; }
 # stops: asked about, or blocked by the local guard (a shell word outside the quotes): never a silent pass
 stops() { run "$2"; if [ "$RC" = 2 ] || [ -n "$WHY" ]; then ok; else bad "$1 (rc=$RC, passed silently)"; fi; }
 
-# 1. The 2026-11-15 shapes: an approved purge with an appended path, a staging copy, one file.
+# 1. A purge with an appended path, a staging copy, and a single file.
 asks "purge plus an appended rm names both" \
   "ssh -o BatchMode=yes -o ConnectTimeout=15 user@host.example 'cd /srv/app && before=\$(ls errors | wc -l) && find errors -maxdepth 1 -type f -name \"sql-*.log\" -mtime +90 -print0 | xargs -0 -r rm -f && echo \"errors: \$before -> \$(ls errors | wc -l)\"; ls -la errors/.htaccess | cut -c1-60; rm -f /archive-today.tar.gz 2>/dev/null; ls /Downloads | wc -l'" \
   "user@host.example" "find errors" "/archive-today.tar.gz"
@@ -297,7 +299,8 @@ asks "flock in front of the delete" "ssh host.example 'flock /var/lock/clean.loc
 asks "a local find that runs ssh for each match" "find /srv/old -name '*.log' -exec ssh host.example rm -f {} \\;" "on host.example"
 asks "a dollar-quoted remote command" "ssh host.example \$'rm -rf /srv/old'" "/srv/old"
 passes "git clean dry run on the remote side" "ssh host.example 'cd /srv/app && git clean -nd'"
-passes "flock around a harmless command" "ssh host.example 'flock /var/lock/x.lock ./deploy.sh'"
+passes "flock around a harmless command" "ssh host.example 'flock /var/lock/x.lock ls'"
+asks "flock around an unreadable remote script" "ssh host.example 'flock /var/lock/x.lock ./deploy.sh'" "Unreadable remote script" "./deploy.sh"
 
 asks "lftp glob with an option" "lftp -e 'glob -a rm /upload/old.zip; bye' ftp.example" "/upload/old.zip"
 asks "an rsync option value that starts with a dash" "rsync -a --delete --exclude -notes build/ host.example:/srv/app/" "/srv/app/"
@@ -611,10 +614,12 @@ for MANAGER in npm pnpm yarn; do
     passes "$MANAGER $VERB removes a package" "ssh host '$MANAGER $VERB --save-dev @types/node'"
   done
 done
-for RUNNER in 'yarn run jest' 'corepack yarn run jest' 'bin/rails test' 'rails test' rake 'mix test' 'dotnet test' 'dotnet run'; do
+for RUNNER in 'yarn run jest' 'corepack yarn run jest' 'rails test' rake 'mix test' 'dotnet test' 'dotnet run'; do
   passes "$RUNNER treats filters as data" "ssh host '$RUNNER --filter unlink ./tests'"
   asks "$RUNNER does not hide a following delete" "ssh host '$RUNNER --filter unlink ./tests; rm /srv/x'" "/srv/x"
 done
+asks "a path to a remote test runner needs review" "ssh host 'bin/rails test --filter unlink ./tests'" "Unreadable remote script" "bin/rails"
+asks "a remote test runner does not hide a following delete" "ssh host 'bin/rails test --filter unlink ./tests; rm /srv/x'" "rm: /srv/x"
 for MANAGER in docker 'docker compose' docker-compose podman-compose podman nerdctl; do
   passes "$MANAGER keeps docker rm behavior" "ssh host '$MANAGER rm -f /app'"
   passes "wrapped $MANAGER keeps docker rm behavior" "ssh host 'sudo $MANAGER rm -f app'"
@@ -722,6 +727,115 @@ for OPT in '' '-o BatchMode=yes -o ConnectTimeout=15'; do
   printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecisionReason' > "$T/actual-reason"
   if [ "$RC" = 0 ] && cmp -s "$T/expected-reason" "$T/actual-reason"; then ok; else bad "unchanged SSH reason ($OPT)"; fi
 done
+
+# Remote deletes through shells, scripts and pane input.
+asks "two paths after cd" "ssh host.example 'cd dir && rm -rf build out'" "build out"
+asks "variable operand" 'ssh host.example "rm -rf $DIR"' '$DIR'
+asks "ssh with a tty" "ssh -t host.example 'rm -rf build out'" "build out"
+asks "ssh option terminator after the host" "ssh host.example -- rm -rf build out" "build out"
+asks "ssh through a shell alias" $'shopt -s expand_aliases\nalias remote=\'ssh host.example\'\nremote "rm -rf build out"' "host.example" "build out"
+asks "ssh through a shell function" 'remote() { ssh host.example "$@"; }; remote "rm -rf build out"' "host.example" "build out"
+passes "unused shell function" "remote() { ssh host.example 'rm -rf build out'; }; ls"
+asks "ssh reading a redirected script" "ssh host.example bash -s < del.sh" "del.sh" "releases/old"
+asks "ssh through sudo" "ssh host.example sudo rm -rf build out" "build out"
+asks "remote glob after cd" "ssh host.example 'cd dir; rm -r *'" "rm: *"
+asks "remote rm with an option terminator" "ssh host.example 'rm -rf -- build out'" "build out"
+asks "remote find executing rm" "ssh host.example 'find build -type f -exec rm {} +'" "find -exec rm"
+asks "rsync removing remote files absent from an empty source" "rsync -a --delete empty/ host.example:dir/" "host.example:dir/"
+asks "tmux send-keys" "tmux send-keys -t sess 'rm -rf build out' Enter" "on ?" "pane may hold a remote shell" "build out"
+asks "tmux hex input contains a delete" "tmux send-keys -t s -H 72 6d 20 2d 72 66 20 2f 73 72 76 2f 67 6f 6e 65 0d" "pane may hold a remote shell" "rm: /srv/gone"
+passes "tmux hex input contains a listing" "tmux send-keys -H -t s 6C 73 0a"
+asks "tmux invalid hex input" "tmux send-keys -H -t s 6c nope 0d" "cannot decode" "pane may hold a remote shell"
+asks "tmux send alias with a global option" 'tmux -L sock send -t sess "rm -rf build out" C-m' "on ?" "build out"
+asks "tmux literal input" "tmux send-keys -l -t sess 'rm -rf build out'" "on ?" "build out"
+asks "tmux split keys" "tmux send-keys -t sess 'rm' Space '-rf' Space build Space out Enter" "on ?" "build out"
+asks "tmux quoted path" "tmux send-keys -t sess 'rm -rf \"build output\" out' Enter" "'build output' out"
+for KEY in C-c C-u Escape M-x S-Up BSpace Up F1 KPEnter; do
+  asks "tmux key $KEY before a delete" "tmux send-keys -t sess $KEY 'rm -rf x' Enter" "rm: x"
+  passes "tmux key $KEY before a listing" "tmux send-keys -t sess $KEY ls Enter"
+done
+for VERB in new-window new-session split-window run-shell respawn-pane display-popup; do
+  asks "tmux $VERB launches a remote delete" "tmux $VERB \"ssh host.example 'rm -rf a b'\"" "host.example" "rm: a b"
+  passes "tmux $VERB launches a remote listing" "tmux $VERB 'ssh host.example ls'"
+done
+asks "tmux launch options" "tmux -L sock new-window -t sess -n task -c /tmp \"ssh host.example 'rm -rf a b'\"" "host.example" "rm: a b"
+asks "mosh remote delete" "mosh host.example -- rm -rf a b" "host.example" "rm: a b"
+passes "mosh remote listing" "mosh host.example -- ls"
+asks "screen stuff delete" $'screen -X stuff \'rm -rf x\n\'' "rm: x"
+passes "screen stuff listing" $'screen -X stuff \'ls\n\''
+passes "tmux listing command" "tmux send-keys -t sess ls Enter"
+passes "tmux typing a deletion as data" "tmux send-keys -t sess 'echo rm -rf build out' Enter"
+passes "tmux typing a script path without a deleting command" "tmux send-keys -t sess 'bash /tmp/task.sh' Enter"
+passes "scp script upload" "scp del.sh host.example:/tmp/task.sh"
+passes "redirected script upload" "cat del.sh | ssh host.example 'cat > /tmp/task.sh'"
+asks "run a script stored on the remote host" "ssh host.example bash /tmp/task.sh" "Unreadable remote script" "cannot read" "/tmp/task.sh"
+asks "run a remote relative script" "ssh host.example ./deploy.sh" "Unreadable remote script" "./deploy.sh" "Review the script on the destination host"
+asks "run a remote absolute script" "ssh host.example /tmp/task.sh" "Unreadable remote script" "/tmp/task.sh"
+asks "run a remote script after cd" "ssh host.example 'cd /srv && ./deploy.sh'" "Unreadable remote script" "./deploy.sh"
+asks "run a remote home-relative script" 'ssh host.example "~/bin/clean"' "Unreadable remote script" "~/bin/clean"
+asks "run a remote application script" "ssh host.example /srv/app/run.sh" "Unreadable remote script" "/srv/app/run.sh"
+asks "execute the uploaded script directly" "scp del.sh host.example:/tmp/task.sh && ssh host.example /tmp/task.sh" "Unreadable remote script" "/tmp/task.sh"
+asks "run the uploaded script in the same call" "scp del.sh host.example:/tmp/task.sh && ssh host.example bash /tmp/task.sh" "/tmp/task.sh"
+passes "remote syntax check of a script file" "ssh host.example bash -n /tmp/task.sh"
+asks "ssh reading a heredoc script" "ssh host.example 'bash -s' <<EOF
+rm -rf build out
+EOF" "heredoc" "build out"
+asks "execute a local script with an ssh delete" "bash ./run.sh" "host.example" "build out"
+passes "execute a local script with an ssh listing" "bash ./list.sh"
+passes "local syntax check of the ssh script" "bash -n ./run.sh"
+passes "ssh listing" "ssh host.example ls"
+passes "ssh uptime" "ssh host.example uptime"
+passes "ssh service status" "ssh host.example systemctl status x"
+for COMMAND in '/bin/ls /srv' /usr/bin/uptime '/usr/bin/systemctl status nginx' \
+               '/bin/bash -n /srv/check.sh' '/bin/cat /etc/config' '/bin/df /srv' \
+               '/usr/bin/du /srv' '/bin/echo unlink /srv/data'; do
+  passes "ssh absolute command $COMMAND" "ssh host.example $COMMAND"
+done
+asks "ssh absolute rm reports a delete" "ssh host.example /bin/rm -rf x" "Remote delete" "rm: x"
+asks "ssh absolute shell running an unreadable script" "ssh host.example /bin/bash /srv/check.sh" "Unreadable remote script" "/srv/check.sh"
+# Standard directories use basename semantics, independent of a command-name list.
+asks "local wrapper path retains remote inspection" "/tmp/sudo ssh host.example rm -rf x" "Remote delete" "rm: x"
+for PREFIX in '' 'sudo -u root ' 'env CHECK=1 ' 'sudo env CHECK=1 '; do
+  for COMMAND in /usr/bin/id /usr/bin/pwd /bin/hostname date uname true; do
+    passes "remote everyday command ${PREFIX}${COMMAND}" "ssh host.example ${PREFIX}${COMMAND}"
+  done
+  for DIR in /bin /usr/bin /usr/sbin /sbin /usr/local/bin /usr/local/sbin /opt/homebrew/bin; do
+    passes "remote standard directory ${PREFIX}${DIR}" "ssh host.example ${PREFIX}${DIR}/id"
+    asks "remote standard delete ${PREFIX}${DIR}" "ssh host.example ${PREFIX}${DIR}/rm -rf x" "Remote delete" "rm: x"
+  done
+  for COMMAND in ./x bin/task '~/x' /tmp/x /srv/x /home/example/task \
+                 ./ls bin/ls /tmp/ls /srv/id /usr/bin/custom/task /usr/bin-extra/id \
+                 /tmp/rm /tmp/bash /tmp/sudo /tmp/env; do
+    asks "remote non-system path ${PREFIX}${COMMAND}" "ssh host.example ${PREFIX}${COMMAND}" \
+      "Unreadable remote script" "$COMMAND"
+  done
+done
+# Known gap: aliases defined inside a remote shell payload are not followed.
+passes "known gap: alias defined in a remote bash payload" \
+  $'ssh host.example "bash -O expand_aliases -c \'alias zap=\\"rm -rf /srv/x\\"\nzap\'"'
+for CALL in \
+  'f() { ssh host.example "$1"; }; f "COMMAND"' \
+  'f() { ssh host.example "$*"; }; f COMMAND' \
+  'f() { ssh "$1" "$2"; }; f host.example "COMMAND"' \
+  'f() { ssh "$1" "${@:2}"; }; f host.example COMMAND' \
+  'g() { ssh host.example "COMMAND"; }; f() { g; }; f' \
+  'f() { g; }; g() { ssh host.example "COMMAND"; }; f' \
+  'alias remote="ssh host.example"; f() { remote "$9"; }; f 1 2 3 4 5 6 7 8 "COMMAND"'; do
+  asks "function expansion ($CALL)" "${CALL/COMMAND/rm -rf a b}" "host.example" "rm: a b"
+  passes "non-deleting function expansion ($CALL)" "${CALL/COMMAND/ls}"
+done
+passes "ordinary local rm" "rm -rf build out"
+
+# An ordinary shell invocation should not start the Python delete scanner.
+mkdir -p "$T/trackpy"
+printf '#!/bin/bash\n: > "$0.called"\n' > "$T/trackpy/python3"
+chmod +x "$T/trackpy/python3"
+PATH="$T/trackpy:$PATH" run "bash plain.sh"
+if [ "$RC" = 0 ] && [ -z "$OUT" ] && [ ! -e "$T/trackpy/python3.called" ]; then
+  ok
+else
+  bad "ordinary shell script stays on the fast path"
+fi
 
 # 7. Without python3: a crude ask instead of silence.
 mkdir -p "$T/nopy"
