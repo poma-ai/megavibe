@@ -2,6 +2,15 @@
 # DO NOT use set -e — a hook must never fail the turn.
 set -u
 
+# Wall-time budget for the entire coverage pass, including jq and state reads.
+# Test override: integer seconds, clamped to 0..10; invalid input uses 2.
+BG_MATCH_DEADLINE_SECS=2
+case "${MEGAVIBE_BG_MATCH_DEADLINE_SECS:-}" in
+  [0-9]|[0-9][0-9]) BG_MATCH_DEADLINE_SECS=$((10#${MEGAVIBE_BG_MATCH_DEADLINE_SECS})) ;;
+esac
+[ "$BG_MATCH_DEADLINE_SECS" -le 10 ] || BG_MATCH_DEADLINE_SECS=10
+# Zero deliberately skips matching (useful for deterministic timeout tests).
+
 # Megavibe — a background task nobody is watching is a task that can crashloop
 # forever.
 #
@@ -55,13 +64,6 @@ set -u
 command -v jq &>/dev/null || exit 0
 BG_OFF=0; [ "${MEGAVIBE_BG_WATCH:-1}" = "0" ] && BG_OFF=1   # opts out of the background-task checks only; the scratch check at Stop follows MEGAVIBE_DISK_WATCH
 
-CHECK_SECS="${MEGAVIBE_BG_CHECK_SECS:-300}"
-case "$CHECK_SECS" in ''|*[!0-9]*) CHECK_SECS=300 ;; esac
-[ "$CHECK_SECS" -ge 60 ] || CHECK_SECS=60
-[ "$CHECK_SECS" -le 600 ] || CHECK_SECS=600
-BEAT_SECS=$((CHECK_SECS - 60))
-[ "$BEAT_SECS" -ge 30 ] || BEAT_SECS=30
-
 INPUT=$(cat 2>/dev/null || echo "")
 [ -n "$INPUT" ] || exit 0
 
@@ -70,39 +72,84 @@ INPUT=$(cat 2>/dev/null || echo "")
   IFS= read -r -d "" TOOL
   IFS= read -r -d "" SID
   IFS= read -r -d "" STOP_ACTIVE
-} < <(printf '%s' "$INPUT" | jq -j '
-  [ (.hook_event_name // ""), (.tool_name // ""), (.session_id | strings | select(test("\\A[A-Za-z0-9-]{1,64}\\z"))) // "",
-    (.stop_hook_active // false | tostring)
+  IFS= read -r -d "" AGENT_CONTEXT
+  IFS= read -r -d "" VALID_INVENTORY
+} < <(printf '%s' "$INPUT" | jq -sj '
+  # Exactly one object: a stream must never mix inventories from two sessions.
+  select(length == 1) | .[0] | objects |
+  select(.hook_event_name == "Stop" or .hook_event_name == "PostToolUse") |
+  [ .hook_event_name, (.tool_name | if . == "Bash" or . == "Agent" then . else "" end), (.session_id | strings | select(test("\\A[A-Za-z0-9-]{1,64}\\z"))) // "",
+    (.stop_hook_active == true | tostring),
+    ((.agent_id // "") != "" or ((.transcript_path // "") | contains("/subagents/agent-")) | tostring),
+    (.background_tasks | type == "array" and all(.[];
+      type == "object" and (.id | type == "string" and length > 0) and
+      (.status | type == "string" and length > 0)) | tostring)
   ] | map(. + "\u0000") | join("")' 2>/dev/null) || true
 EVENT="${EVENT:-}"; TOOL="${TOOL:-}"; STOP_ACTIVE="${STOP_ACTIVE:-false}"
 
 [ -n "${SID:-}" ] || exit 0
 mkdir -p ".agent/LOGS" 2>/dev/null || true
+# Both Stop reminders read this invocation, never an old snapshot or a sibling.
+# Only identifiers are persisted here; commands and descriptions stay out.
+inventory() (
+  [ "${VALID_INVENTORY:-false}" = true ] && [ "$AGENT_CONTEXT" = false ] || return 1
+  local report=".agent/LOGS/.background-inventory.$SID.json" tmp rendered
+  [ ! -L "$report" ] && { [ ! -e "$report" ] || [ -f "$report" ]; } || return 1
+  tmp=$(mktemp "$report.tmp.XXXXXX" 2>/dev/null) || return 1
+  trap 'rm -f "$tmp"' EXIT
+  printf '%s' "$INPUT" | jq '
+    [.background_tasks[] | select(.status == "running") |
+      {id: (.id | gsub("[^A-Za-z0-9_-]"; "?"))}]
+    ' > "$tmp" 2>/dev/null || return 1
+  # Render our own observation before publishing; another Stop may replace it.
+  rendered=$(jq -r --arg file "$report" '
+    "Harness background tasks (\(length) running in this session; expected to end with it):",
+    (.[:8][] | "- \(.id | .[:128])"),
+    "Full inventory: \($file). Separately started tmux jobs may keep running; name those before restarting."
+    ' "$tmp" 2>/dev/null) || return 1
+  mv -f "$tmp" "$report" 2>/dev/null || return 1
+  printf '%s\n' "$rendered"
+)
+if [ "${1:-}" = --inventory ]; then
+  [ "$EVENT" = Stop ] || exit 0
+  inventory || true
+  exit 0
+fi
+# Inventory-only calls must not depend on heartbeat configuration.
+CHECK_SECS="${MEGAVIBE_BG_CHECK_SECS:-300}"
+case "$CHECK_SECS" in ''|*[!0-9]*) CHECK_SECS=300 ;; esac
+[ "$CHECK_SECS" -ge 60 ] || CHECK_SECS=60
+[ "$CHECK_SECS" -le 600 ] || CHECK_SECS=600
+BEAT_SECS=$((CHECK_SECS - 60))
+[ "$BEAT_SECS" -ge 30 ] || BEAT_SECS=30
+
 STATE=".agent/LOGS/.bg-tasks.${SID}.jsonl"
 # Retain only task identifiers, times and local output paths, never commands,
 # descriptions or environment. Process observation happens only at capture.
 RESTART_STATE=".agent/LOGS/.restart-tasks.$SID.json"
+previous_tasks() {
+  jq -ces 'select(length == 1) | .[0] | arrays | map(select(type == "object"))' "$RESTART_STATE" 2>/dev/null || echo '[]'
+}
+recorded_tasks() {
+  jq -sc 'map(select(type == "object"))' "$STATE" 2>/dev/null || echo '[]'
+}
 RESTART_ACTIVE=0
 # With no request this costs only shell tests: no extra JSON or process work.
 if [ -n "${MEGAVIBE_RESTART_MARKER:-}" ] && [ -f "$MEGAVIBE_RESTART_MARKER" ] &&
    [ -f "${MEGAVIBE_HOME:-$HOME/.megavibe}/scripts/restart.sh" ]; then
   bash "${MEGAVIBE_HOME:-$HOME/.megavibe}/scripts/restart.sh" active "$SID" >/dev/null 2>&1 && RESTART_ACTIVE=1
 fi
-if [ "$RESTART_ACTIVE" = 1 ] && [ "$EVENT" = Stop ] && printf '%s' "$INPUT" | jq -e '
-  (.agent_id // "") == "" and ((.transcript_path // "" | contains("/subagents/agent-")) | not)
-  ' >/dev/null 2>&1; then
-  if printf '%s' "$INPUT" | jq -e '.background_tasks | type == "array"' >/dev/null 2>&1; then
-    OLD=$(cat "$RESTART_STATE" 2>/dev/null || echo '[]')
-    TIMES=$(jq -s '.' "$STATE" 2>/dev/null) || TIMES='[]'
-    (umask 077; printf '%s' "$INPUT" | jq --argjson old "$OLD" --argjson times "$TIMES" '
-      [.background_tasks[] | select(.status == "running") | . as $r |
-       (($old + $times | map(select(.id == $r.id)) | .[-1]) // {}) + $r |
-       {id: (.id | tostring | gsub("[^A-Za-z0-9_-]"; "?") | .[:128]),
-        started: ((.started // .startTime) | if type == "number" then . else null end),
-        path: ((.path // .outputFile // "") | if startswith("/") and
-          (test("(?i)key|token|secret|password|auth|bearer|://") | not) then .[:256] else "[omitted]" end)}]
-      ' > "$RESTART_STATE.tmp.$$" 2>/dev/null && mv "$RESTART_STATE.tmp.$$" "$RESTART_STATE")
-  fi
+if [ "$RESTART_ACTIVE" = 1 ] && [ "$EVENT" = Stop ] &&
+   [ "$AGENT_CONTEXT" = false ] && [ "${VALID_INVENTORY:-false}" = true ]; then
+  (umask 077; printf '%s' "$INPUT" | jq --slurpfile old <(previous_tasks) --slurpfile times <(recorded_tasks) '
+    (reduce ($old[0] + $times[0])[] as $r ({}; .[$r.id | tostring] = $r)) as $known |
+    [.background_tasks[] | select(.status == "running") | . as $r |
+     ($known[$r.id] // {}) + $r |
+     {id: (.id | gsub("[^A-Za-z0-9_-]"; "?") | .[:128]),
+      started: ((.started // .startTime) | if type == "number" then . else null end),
+      path: ((.path // .outputFile // "") | if type == "string" and startswith("/") and
+        (test("(?i)key|token|secret|password|auth|bearer|://|[[:cntrl:]]") | not) then .[:256] else "[omitted]" end)}]
+    ' > "$RESTART_STATE.tmp.$$" 2>/dev/null && mv "$RESTART_STATE.tmp.$$" "$RESTART_STATE") 2>/dev/null
 fi
 NOW=$(date +%s 2>/dev/null | tr -cd '0-9'); NOW="${NOW:-0}"
 [ "$NOW" -gt 0 ] || exit 0
@@ -206,11 +253,11 @@ print(job, scratch)
     case $CODEXJOB$CSCRATCH in [01][01]) ;; *) CODEXJOB=0; CSCRATCH=0 ;; esac
   fi
 
-  # A subagent's calls carry an agent_id. It has no Monitor tool and its cache
+  # A subagent's calls carry an agent_id or a subagent transcript path.
+  # It has no Monitor tool and its cache
   # expires after 5 minutes, so it gets the 170 s wait-slice rule (the spinouts skill)
   # instead of a heartbeat, and its task is not recorded for the parent's Stop check.
-  AGENT_ID=$(printf '%s' "$INPUT" | jq -r '.agent_id // ""' 2>/dev/null || echo "")
-  if [ -n "$AGENT_ID" ]; then
+  if [ "$AGENT_CONTEXT" = true ]; then
     MSG="Background $KIND task $ID started${OUT:+. Output: $OUT}. Do not arm a Monitor (a subagent may not have one, and a long wait spends its 5 minute cache) and do not wait longer than 170 s in one tool call (your prompt cache expires after 5 minutes). Wait in slices: one Bash call with timeout 200000 that loops until the job's rc file is non-empty or SECONDS passes 170, then prints the rc, the log's byte count and its tail. Judge the log against what the job is (a build or test run that has not grown for two slices is hung, a server idling is healthy, repeating lines are a crashloop) and act on it. If the job has no rc file (or is an agent), check the output file's size and tail instead of an rc. If you would wait more than about 35 minutes in total, report the command, its log path and its rc path to the parent and stop."
     [ "$CODEXJOB" = 1 ] && MSG="$MSG This is a Codex job: its log and rc file show start-up errors and the exit status, but its progress is in its rollout. In each slice also run ~/.megavibe/scripts/codex-progress.sh --path --since $((NOW - 120)) once to find the job's rollout (exit 3 lists several: pick yours), then ~/.megavibe/scripts/codex-progress.sh --file <rollout> --brief for idle seconds and its last message. Unchanged bytes are a reason to look, not proof of a hang."
     jq -nc --arg m "$MSG" '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $m}}'
@@ -222,14 +269,13 @@ print(job, scratch)
 
   # Keep new tasks visible even when the previous Stop registry was empty.
   if [ "$RESTART_ACTIVE" = 1 ]; then
-  OLD=$(cat "$RESTART_STATE" 2>/dev/null || echo '[]')
-  (umask 077; jq -n --argjson old "$OLD" --arg id "$ID" --arg p "$OUT" --argjson t "$NOW" '
+  (umask 077; jq -n --slurpfile old <(previous_tasks) --arg id "$ID" --arg p "$OUT" --argjson t "$NOW" '
     def safe:
       {id: (.id | tostring | gsub("[^A-Za-z0-9_-]"; "?") | .[:128]),
        started: (.started | if type == "number" then . else null end),
-       path: ((.path // "") | if startswith("/") and
+       path: ((.path // "") | if type == "string" and startswith("/") and
          (test("(?i)key|token|secret|password|auth|bearer|://") | not) then .[:256] else "[omitted]" end)};
-    ($old | map(select(.id != $id) | safe)) + [({id:$id, started:$t, path:$p} | safe)]
+    ($old[0] | map(select(.id != $id) | safe)) + [({id:$id, started:$t, path:$p} | safe)]
     ' > "$RESTART_STATE.tmp.$$" 2>/dev/null && mv "$RESTART_STATE.tmp.$$" "$RESTART_STATE")
   fi
 
@@ -278,11 +324,7 @@ fi
 [ "$STOP_ACTIVE" = "true" ] && exit 0
 # A named main session can carry agent_type. The agent ID and transcript
 # identify agent context when the harness routes it through Stop.
-STOP_AGENT=$(printf '%s' "$INPUT" | jq -r '.agent_id // ""') || exit 0
-[ -z "$STOP_AGENT" ] || exit 0
-case "$(printf '%s' "$INPUT" | jq -r '.transcript_path // ""')" in
-  */"$SID"/subagents/agent-*.jsonl) exit 0 ;;
-esac
+[ "$AGENT_CONTEXT" = false ] || exit 0
 
 # The session's own scratch over its budget (default 2 GB, MEGAVIBE_SCRATCH_BUDGET_GB; 0 off; opt out
 # with MEGAVIBE_DISK_WATCH=0): refuse "done" once, the way an unwatched task does. The block repeats only
@@ -355,62 +397,209 @@ if [ "${MEGAVIBE_DISK_WATCH:-1}" != "0" ] && [ -x "$DW" ] &&
 fi
 
 [ "$BG_OFF" = 1 ] && emit_stop ""
-REG=$(printf '%s' "$INPUT" | jq -c '.background_tasks // [] | map(select(type=="object"))' 2>/dev/null || echo "[]")
-[ "$REG" != "[]" ] || { : > "$STATE" 2>/dev/null; emit_stop ""; }
+[ "${VALID_INVENTORY:-false}" = true ] || emit_stop ""
+# A heartbeat covers a task when another running command contains its ID or
+# output path (including substrings). Build one Aho-Corasick reference index,
+# then scan each command once. Two distinct owners per node suffice to exclude
+# self references, without enumerating every task/command or substring match.
+# Known limit: matching cost grows with the number of tracked tasks times the
+# size of heartbeat text; above several thousand tracked tasks it can exceed
+# the deadline, in which case coverage is reported unknown.
+matching_pass() (
+  # The supervisor gives this entire pipeline one process group. Keep nested
+  # pipelines and process substitutions in it, including a slow recorded_tasks jq.
+  set +m
+  set -o pipefail
+  printf '%s' "$INPUT" | jq -r --slurpfile st <(recorded_tasks) '
+  [.background_tasks[] | select(.status == "running")] as $live |
+  ($live | map({key: .id, value: true}) | from_entries) as $ids |
+  ($st[0] | map(select((.id | type) == "string" and $ids[.id] == true)) |
+    group_by(.id) | map({id: .[0].id, kind: .[0].kind,
+      path: (max_by(.started).path // ""),
+      started: (map(.started) | min), nudged: (map(.nudged) | max)})) as $base |
+  (["M", ($live | map(.command // "" | if type == "string" then utf8bytelength else 0 end) | max // 0)] | @tsv),
+  ($base[] | ["R", .id, .path, .started, .nudged, tojson] | @tsv),
+  "B",
+  ($live[] | ["C", .id, (.command // "" | if type == "string" then . else "" end)] | @tsv),
+  "E"
+  ' 2>/dev/null | LC_ALL=C awk -F "\t" -v now="$NOW" -v secs="$CHECK_SECS" '
+  # Decode jq @tsv without interpreting literal backslash sequences twice.
+  function decode(s,    out,pos,c) {
+    out = ""
+    while ((pos = index(s, "\\"))) {
+      out = out substr(s,1,pos-1)
+      c = substr(s,pos+1,1)
+      if (c == "n") c = "\n"
+      else if (c == "r") c = "\r"
+      else if (c == "t") c = "\t"
+      out = out c; s = substr(s,pos+2)
+    }
+    return out s
+  }
+  function remember(a,b,node,owner) {
+    if (owner == "" || a[node] == owner || b[node] == owner) return
+    if (a[node] == "") a[node] = owner
+    else if (b[node] == "") b[node] = owner
+  }
+  function insert(s,owner,    node,i,c,key,child,chars,size) {
+    if (length(s) > maxcommand) return 0
+    node = 0; size = split(s,chars,"")
+    if (size && (!shortest || size < shortest)) shortest = size
+    for (i = 1; i <= size; i++) {
+      c = chars[i]; alphabet[c] = 1; key = node SUBSEP c
+      if (!(key in edge)) {
+        child = ++nodes; edge[key] = child
+        letter[child] = c; sibling[child] = first[node]; first[node] = child
+      }
+      node = edge[key]
+    }
+    if (s != "") remember(target1,target2,node,owner)
+    return node
+  }
+  $1 == "M" { maxcommand = $2 }
+  $1 == "R" {
+    n++; id[n] = "id:" decode($2); path = decode($3)
+    start[n] = $4; nudged[n] = $5; row[n] = decode($6)
+    idnode[n] = insert(decode($2),id[n])
+    pathnode[n] = insert(path,id[n])
+  }
+  $1 == "B" {
+    # Breadth-first failure links also carry at most two target owners, so
+    # recognizing a watcher costs O(1) at each command byte, even with overlap.
+    for (child = first[0]; child; child = sibling[child]) {
+      queue[++tail] = child
+      roots[letter[child]] = child
+    }
+    # No reference crosses a character outside this alphabet. Native splitting
+    # skips shell boilerplate and spans shorter than any possible reference.
+    separators = "[^"
+    for (c in alphabet) {
+      if (index("\\]^[-", c)) separators = separators "\\"
+      separators = separators c
+    }
+    separators = separators "]+"
+    for (head = 1; head <= tail; head++) {
+      node = queue[head]; f = failure[node] + 0
+      if (f && target1[f] != "") {
+        remember(target1,target2,node,target1[f])
+        remember(target1,target2,node,target2[f])
+      }
+      for (child = first[node]; child; child = sibling[child]) {
+        c = letter[child]; f = failure[node] + 0
+        while (f && !((f SUBSEP c) in edge)) f = failure[f] + 0
+        failure[child] = edge[f SUBSEP c] + 0
+        queue[++tail] = child
+      }
+    }
+  }
+  $1 == "C" {
+    if (!nodes) next
+    owner = "id:" decode($2); cmd = decode($3); node = 0
+    spans = split(cmd,parts,separators)
+    for (part = 1; part <= spans; part++) {
+      if (length(parts[part]) < shortest) continue
+      node = 0; size = split(parts[part],chars,"")
+      for (i = 1; i <= size; i++) {
+        c = chars[i]
+        while (node && !(child = edge[node SUBSEP c])) node = failure[node] + 0
+        node = (node ? child : roots[c])
+        if (node && target1[node] != "" && visited[node] != owner) {
+          visited[node] = owner
+          remember(seen1,seen2,node,owner)
+          if (!watchers[owner] && ((target1[node] != "" && target1[node] != owner) ||
+              (target2[node] != "" && target2[node] != owner))) watchers[owner] = 1
+        }
+      }
+    }
+  }
+  $1 == "E" { complete = 1 }
+  END {
+    if (!complete) exit 1
+    # Propagate occurrences to suffixes once, instead of walking all matched
+    # references at every byte. Coverage is then two constant-time lookups.
+    for (head = tail; head >= 1; head--) {
+      node = queue[head]; f = failure[node] + 0
+      if (f && seen1[node] != "") {
+        remember(seen1,seen2,f,seen1[node]); remember(seen1,seen2,f,seen2[node])
+      }
+    }
+    printf "{\"rows\":["
+    for (i = 1; i <= n; i++) {
+      a = idnode[i]; b = pathnode[i]; owner = id[i]
+      covered = other(a,owner) || (b && other(b,owner))
+      age = now - start[i]
+      due = !covered && !watchers[owner] && age >= secs && now - nudged[i] >= secs
+      printf "%s%s,\"age\":%.0f,\"due\":%s}", (i > 1 ? "," : ""),
+        substr(row[i],1,length(row[i])-1), age, (due ? "true" : "false")
+    }
+    print "]}"
+  }
+  function other(node,owner) {
+    return node && ((seen1[node] != "" && seen1[node] != owner) ||
+           (seen2[node] != "" && seen2[node] != owner))
+  }
+  ' 2>/dev/null
+)
+# Bash 3.2 job control supplies process groups without GNU timeout or setsid.
+# Kill the whole group, not only awk: slow jq/state reads must share the budget.
+RESULT=$(
+  [ "$BG_MATCH_DEADLINE_SECS" -gt 0 ] || exit 124
+  set -m
+  matching_pass &
+  match_pid=$!
+  (sleep "$BG_MATCH_DEADLINE_SECS"; kill -KILL -- "-$match_pid") &
+  deadline_pid=$!
+  wait "$match_pid"
+  match_rc=$?
+  kill -KILL -- "-$deadline_pid" 2>/dev/null || true
+  wait "$deadline_pid" 2>/dev/null || true
+  exit "$match_rc"
+) 2>/dev/null
+MATCH_RC=$?
+if [ "$MATCH_RC" -eq 124 ] || [ "$MATCH_RC" -eq 137 ]; then
+  LIVE_LIST=$(inventory) || LIVE_LIST="Live inventory could not be read."
+  # A timeout never blocks Stop, consumes a nudge, or publishes partial coverage.
+  SCR_NOTICE="${SCR_NOTICE}${SCR_NOTICE:+
+}${SCR_REASON}${SCR_REASON:+
+}Heartbeat coverage UNKNOWN: heartbeat coverage could not be checked in time (${BG_MATCH_DEADLINE_SECS}s deadline).
+$LIVE_LIST"
+  SCR_REASON=""
+  emit_stop ""
+fi
+[ "$MATCH_RC" -eq 0 ] && [ -n "$RESULT" ] || emit_stop ""
 
-# Join the registry's running tasks with what this session recorded. A task
-# the registry no longer lists is over; a running task this file never saw
-# (started before the hook was installed, or in a session that shares the
-# checkout) is not ours to judge. A running task is COVERED when another
-# running task's command names its id or its output path — that is what an
-# armed heartbeat looks like from here, and it stops being true the moment
-# the heartbeat exits, times out or is stopped.
-STATE_JSON=$(jq -sc 'map(select(type=="object"))' "$STATE" 2>/dev/null || echo "[]")
-RESULT=$(jq -nc --argjson reg "$REG" --argjson st "$STATE_JSON" --argjson now "$NOW" --argjson secs "$CHECK_SECS" '
-  ($reg | map(select(.status == "running"))) as $live
-  | ($live | map(.id)) as $ids
-  # One row per id. A task re-registered under the same id (the harness
-  # adopts one after a worker restart) must keep the earliest start and the
-  # latest nudge, and the freshest path.
-  | ($st | map(select(.id as $i | $ids | index($i)))
-        | group_by(.id)
-        | map({id: .[0].id, kind: .[0].kind,
-               path: (max_by(.started).path),
-               started: (map(.started) | min),
-               nudged: (map(.nudged) | max)})) as $base
-  | ($live | map({key: .id, value: (.command // "")}) | from_entries) as $cmd
-  | ($live | map(.command // "")) as $cmds
-  | ($base | map(
-       . as $r
-       # Covered: the command of some running task names this one. That is what an
-       # armed heartbeat looks like from here.
-       | .covered = ([$cmds[] | select(. != "" and (contains($r.id) or ($r.path != "" and contains($r.path))))] | length > 0)
-       # A watcher: the command of this task names another watched task — the
-       # documented fallback runs the heartbeat through run_in_background, and
-       # a watcher does not need a watcher.
-       | .watcher = ([$base[] | select(.id != $r.id) | . as $o
-                       | ($cmd[$r.id] // "") | select(. != "" and (contains($o.id) or ($o.path != "" and contains($o.path))))] | length > 0)
-       | .age = ($now - .started)
-       | .due = ((.covered | not) and (.watcher | not) and .age >= $secs and ($now - .nudged) >= $secs))) as $rows
-  | {rows: $rows, due: ($rows | map(select(.due)))}' 2>/dev/null) || exit 0
-[ -n "$RESULT" ] || emit_stop ""
-
-DUE=$(printf '%s' "$RESULT" | jq -c '.due' 2>/dev/null || echo "[]")
-if [ "$DUE" = "[]" ]; then
+if ! printf '%s' "$RESULT" | jq -e 'any(.rows[]; .due)' >/dev/null 2>&1; then
   printf '%s' "$RESULT" | jq -c '.rows[] | {id, path, kind, started, nudged}' > "$STATE.tmp.$$" 2>/dev/null \
     && mv -f "$STATE.tmp.$$" "$STATE" 2>/dev/null
   rm -f "$STATE.tmp.$$" 2>/dev/null
   emit_stop ""
 fi
 
+LIVE_LIST=$(inventory) || emit_stop ""
+REPORT=".agent/LOGS/.background-reminder.$SID.txt"
+[ ! -L "$REPORT" ] && { [ ! -e "$REPORT" ] || [ -f "$REPORT" ]; } || emit_stop ""
+due_report() {
+  printf '%s' "$RESULT" | jq -r --argjson limit "$1" '
+    [.rows[] | select(.due)] |
+    "Need a heartbeat (\(length)):",
+    ((if $limit == 0 then . else .[:$limit] end)[] |
+      "- \(.kind | tostring | .[:16]) task \(.id | gsub("[^A-Za-z0-9_-]"; "?") | .[:128]), \(.age / 60 | floor) min, no heartbeat" +
+      (if (.path | type == "string" and startswith("/") and
+        (test("(?i)key|token|secret|password|auth|bearer|://|[[:cntrl:]]") | not))
+       then " — output: \(.path | .[:96])" else "" end))'
+}
+LIST=$(due_report 8 2>/dev/null) || emit_stop ""
+(report_tmp=$(mktemp "$REPORT.tmp.XXXXXX") || exit 1
+ trap 'rm -f "$report_tmp"' EXIT
+ due_report 0 > "$report_tmp" && mv -f "$report_tmp" "$REPORT") 2>/dev/null || emit_stop ""
 # Record the nudge before emitting it, so a crash between the two costs a
 # nudge rather than repeating one.
 printf '%s' "$RESULT" | jq -c --argjson now "$NOW" '.rows[] | if .due then .nudged = $now else . end | {id, path, kind, started, nudged}' > "$STATE.tmp.$$" 2>/dev/null \
   && mv -f "$STATE.tmp.$$" "$STATE" 2>/dev/null
 rm -f "$STATE.tmp.$$" 2>/dev/null
 
-LIST=$(printf '%s' "$DUE" | jq -r '.[] | "- \(.kind) task \(.id), \(.age / 60 | floor) min, no heartbeat" + (if .path != "" then " — output: \(.path)" else "" end)' 2>/dev/null)
-REASON="Background tasks are running with no completion notification and no heartbeat watching them:
+REASON="$LIVE_LIST
 $LIST
+Full heartbeat list: $REPORT
 For each: read the output now (tail -c 2000 for a bash task; for a subagent, wc -l and the last entry's tool names — never the whole transcript). Judge it against what the task is: a build at +0 growth is hung, an idle server at +0 is fine, repeating restart or traceback lines are a crashloop — act on that, do not keep waiting. Then arm a Monitor heartbeat on each (every ${BEAT_SECS}s: byte or entry delta plus tail) so the next check does not depend on you remembering, and report in one line per task. Silence is not success. (MEGAVIBE_BG_WATCH=0 switches this check off; MEGAVIBE_BG_CHECK_SECS sets the interval, 60–600.)"
 emit_stop "$REASON"
