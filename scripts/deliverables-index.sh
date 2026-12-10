@@ -39,18 +39,22 @@ set -euo pipefail
 unset CDPATH   # a user CDPATH would make `cd -P relative/path` jump to another tree
 REGISTRY="${MEGAVIBE_HOME:-${HOME:-}/.megavibe}/state/projects.list"
 
-project_root() {  # physical root of the most specific megavibe project holding $1: the nearest directory up
-  local d top="" main="" common          # that has a megavibe-deliverables/ folder; a linked worktree counts as its main checkout
+main_checkout() {  # physical main worktree of the git checkout rooted at $1 (first `git worktree list` entry), else empty
+  local m
+  m=$(git -C "$1" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p') || m=""
+  [ -n "$m" ] && cd -P -- "$m" 2>/dev/null && pwd || true
+}
+
+project_root() {  # physical root of the most specific megavibe project holding $1: the nearest directory up that has
+  local d main    # a megavibe-deliverables/ folder; the root of a linked worktree counts as its main checkout
   if [ -d "$1" ]; then d=$(cd -P -- "$1" 2>/dev/null && pwd) || return 1
   else d=$(cd -P -- "$(dirname -- "$1")" 2>/dev/null && pwd) || return 1; fi
-  if top=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null) && [ -n "$top" ]; then
-    top=$(cd -P -- "$top" 2>/dev/null && pwd) || top=""
-    common=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=""
-    case "$common" in */.git) main=$(cd -P -- "${common%/.git}" 2>/dev/null && pwd) || main="" ;; esac
-  fi
   while :; do
-    if [ -n "$top" ] && [ "$d" -ef "$top" ] && [ -n "$main" ] && ! [ "$main" -ef "$top" ] && [ -d "$main/megavibe-deliverables" ]; then
-      printf '%s\n' "$main"; return 0    # the worktree root: its main checkout's folder, even when it has one of its own
+    if [ -e "$d/.git" ]; then   # a checkout root (main, linked or nested repo): only a linked one maps elsewhere
+      main=$(main_checkout "$d")
+      if [ -n "$main" ] && ! [ "$main" -ef "$d" ] && [ -d "$main/megavibe-deliverables" ]; then
+        printf '%s\n' "$main"; return 0
+      fi
     fi
     [ -d "$d/megavibe-deliverables" ] && { printf '%s\n' "$d"; return 0; }
     [ "$d" = / ] && return 1
@@ -102,8 +106,8 @@ case "${1:-}" in
         R=$(project_root "$T") || { echo "error: $2 is not inside a megavibe project (no megavibe-deliverables/ folder above it); a folder outside every project is the user's choice: record it as the canonical destination, do not create one" >&2; exit 1; }
         TD=$( [ -d "$T" ] && echo "$T" || dirname -- "$T")
         TOP=$(git -C "$TD" rev-parse --show-toplevel 2>/dev/null) && TOP=$(cd -P -- "$TOP" && pwd) || TOP=""
-        MC=$(git -C "$TD" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || MC=""
-        ! [ "${MC%/.git}" -ef "$R" ] || TOP=""   # a linked worktree resolved to its own main checkout is no fallback
+        MC=""; [ -z "$TOP" ] || MC=$(main_checkout "$TOP")
+        ! [ "$MC" -ef "$R" ] || TOP=""   # a linked worktree resolved to its own main checkout is no fallback
         case "$TOP" in "$R"/*) echo "note: the repository $TOP has no megavibe-deliverables/ folder; this is the folder of the area around it" >&2 ;; *) area_note "$R" ;; esac
         cd -P -- "$R/megavibe-deliverables" && pwd; exit 0 ;;
     esac
@@ -150,8 +154,10 @@ case "${1:-}" in
         }
         return n
       }
-      { body = body tolower($0) "\n"
-        if (title == "" && ($0 ~ /^#+[ \t]/ || tolower($0) ~ /<title>|<h1/)) title = tolower($0)
+      { sub(/\r$/, "")   # CRLF files
+        body = body tolower($0) "\n"
+        if (pend) { title = title " " tolower($0); pend = 0 }   # <title> text on the next line
+        if (title == "" && ($0 ~ /^ ? ? ?#+[ \t]/ || tolower($0) ~ /<title>|<h1/)) { title = tolower($0); if (tolower($0) ~ /<title>[ \t]*$/) pend = 1 }
         if (NR == 1 && $0 ~ /^---[ \t]*$/) fm = 1
         else if (fm && $0 ~ /^(---|\.\.\.)[ \t]*$/) fm = 0
         else if (fm && title == "" && tolower($0) ~ /^title:/) title = tolower($0)   # YAML front matter

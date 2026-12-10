@@ -76,7 +76,8 @@ expect "worktree inside its main checkout: main folder" "$(bash "$DI" where "$T/
 grep -vxF -e "$A" -e "$A/core" -e "$A/zeta-area" -e "$T/zeta" -e "$T/other/zeta-area" "$REG" > "$REG.tmp"; mv "$REG.tmp" "$REG"
 
 # the original subcommands still work and still need the folder
-( cd "$T/src/alpha" && printf x > megavibe-deliverables/2026-01-01-a.md && expect "unsent unchanged" "$(bash "$DI" unsent)" "2026-01-01-a.md" )
+printf x > "$T/src/alpha/megavibe-deliverables/2026-01-01-a.md"
+expect "unsent unchanged" "$(cd "$T/src/alpha" && bash "$DI" unsent)" "2026-01-01-a.md"
 
 # --- check ---
 D="$T/src/alpha/megavibe-deliverables"
@@ -137,6 +138,16 @@ mkdir -p "$T/case/Repo/megavibe-deliverables"; ( cd "$T/case/Repo" && git init -
 if [ -d "$T/case/repo/wt" ]; then [ "$(bash "$DI" where "$T/case/repo/wt" 2>/dev/null)" -ef "$T/case/Repo/megavibe-deliverables" ] && ok "where: case-variant spelling of a worktree maps to main" || bad "where: case-variant worktree"; fi
 grep -vxF -e "$T/ar/it's" "$REG" > "$REG.tmp"; mv "$REG.tmp" "$REG"
 for f in "$D"/2026-01-1[7-9]-*.md "$D"/2026-01-20-*.md "$KD/2026-01-15-k.md" "$T/ar/kit/kit/megavibe-deliverables/2026-01-15-k.md" "$T/a/dup/megavibe-deliverables/2026-01-16-dup.md"; do mv "$f" "$T/"; done
+# (a --separate-git-dir main checkout is not covered: git records no path for it, so its worktrees resolve to themselves)
+( cd "$T/src/alpha" && git worktree add -q "$T/src/beta/wt2" -b w4 ); mkdir -p "$T/src/beta/wt2/inner/sub"; ( cd "$T/src/beta/wt2/inner" && git init -q )
+[ "$(bash "$DI" where "$T/src/beta/wt2/inner/sub" 2>/dev/null)" -ef "$T/src/alpha/megavibe-deliverables" ] && ok "where: repo nested in a folderless worktree inside another project maps to the worktree's main" || bad "nested repo in worktree: $(bash "$DI" where "$T/src/beta/wt2/inner/sub" 2>&1)"
+printf '  # Xy review\n' > "$D/2026-01-21-p.md"
+expect "check: indented heading" "$(bash "$DI" check "$D/2026-01-21-p.md" | grep -c 'its title names')" 1
+printf '<html><title>\nXy review</title>\n' > "$D/2026-01-22-p.html"
+expect "check: <title> text on the next line" "$(bash "$DI" check "$D/2026-01-22-p.html" | grep -c 'its title names')" 1
+printf -- '---\r\ntitle: Xy review\r\n---\r\nbody\r\n' > "$D/2026-01-23-p.md"
+expect "check: CRLF front matter" "$(bash "$DI" check "$D/2026-01-23-p.md" | grep -c 'its title names')" 1
+for f in "$D"/2026-01-2[1-3]-*; do mv "$f" "$T/"; done
 mkdir -p "$T/gnu"; printf '#!/bin/bash\ncase "$1" in -c) exec /usr/bin/stat -f "%%d:%%i" "$3" ;; -f) echo fs:1 ;; esac\n' > "$T/gnu/stat"; chmod +x "$T/gnu/stat"
 expect "GNU stat (-f is filesystem status): distinct roots stay distinct" "$(PATH="$T/gnu:$PATH" bash "$DI" projects | wc -l | tr -d ' ')" "$(bash "$DI" projects | wc -l | tr -d ' ')"
 expect "HOME unset: index still works" "$(cd "$T/src/alpha" && env -u HOME bash "$DI" index >/dev/null 2>&1; echo $?)" 0
@@ -176,5 +187,8 @@ expect "hook: single registered project, silent" "$(run_hook "$D/2026-01-02-beta
 rm -f "$REG"
 (cd "$T/src/beta" && mkdir -p .agent && printf '{"source":"startup","session_id":"s2"}' | bash "$REPO/template/.claude/hooks/on-session-start.sh" >/dev/null 2>&1 || true)
 expect "session start registers" "$(cat "$REG" 2>/dev/null)" "$T/src/beta"
+rm -f "$REG"; mkdir -p "$T/rs/scripts"; printf '#!/bin/bash\nexit 0\n' > "$T/rs/scripts/restart.sh"
+(cd "$T/src/beta" && printf '{"source":"startup","session_id":"s3"}' | MEGAVIBE_HOME="$T/rs" MEGAVIBE_RESTART_PICKUP=1 bash "$REPO/template/.claude/hooks/on-session-start.sh" >/dev/null 2>&1 || true)
+expect "session start registers before a restart pick-up ends the hook" "$(cat "$T/rs/state/projects.list" 2>/dev/null)" "$T/src/beta"
 
 [ "$fail" = 0 ] && echo "PASS deliverables-where" || { echo "FAILED deliverables-where"; exit 1; }

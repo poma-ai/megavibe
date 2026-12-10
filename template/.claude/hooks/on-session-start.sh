@@ -24,6 +24,13 @@ command -v jq &>/dev/null || exit 0
 INPUT=$(cat)
 SOURCE=$(echo "$INPUT" | jq -r '.source // ""')
 
+# Register this project for `deliverables-index.sh where NAME` (one line, appended once, local file).
+# Before the restart pick-up, which can end this hook early on startup.
+DI_HELPER="$HOME/.megavibe/scripts/deliverables-index.sh"
+if [ "$SOURCE" = startup ] && [ -d megavibe-deliverables ] && [ -f "$DI_HELPER" ] && command -v perl >/dev/null 2>&1; then
+  perl -e 'alarm shift; exec @ARGV' 3 bash "$DI_HELPER" register . >/dev/null 2>&1 || true
+fi
+
 # Restart pick-up precedes the fresh-project gate and also runs on resume.
 case "$SOURCE" in
   startup|resume)
@@ -46,12 +53,6 @@ STAMP_HELPER="$HOME/.megavibe/scripts/scratch-own.sh"
 if [ -x "$STAMP_HELPER" ] && command -v perl >/dev/null 2>&1 &&
    STAMP_SID=$(printf '%s' "$INPUT" | jq -er '.session_id | strings | select(test("\\A[A-Za-z0-9-]+\\z"))' 2>/dev/null); then
   perl -e 'alarm shift; exec @ARGV' 3 "$STAMP_HELPER" stamp "$STAMP_SID" >/dev/null 2>&1 || true
-fi
-
-# Register this project for `deliverables-index.sh where NAME` (one line, appended once, local file).
-DI_HELPER="$HOME/.megavibe/scripts/deliverables-index.sh"
-if [ -d megavibe-deliverables ] && [ -f "$DI_HELPER" ] && command -v perl >/dev/null 2>&1; then
-  perl -e 'alarm shift; exec @ARGV' 3 bash "$DI_HELPER" register . >/dev/null 2>&1 || true
 fi
 
 # NOTE: Context-watcher spawn moved to start-context-watcher.sh — that hook
