@@ -159,7 +159,7 @@ case "${1:-}" in
       { sub(/\r$/, ""); if (NR == 1) sub(/^\357\273\277/, "")   # CRLF files, a UTF-8 BOM
         body = body tolower($0) "\n"
         if (pend) { title = title " " tolower($0); pend = 0 }   # <title> text on the next line
-        if (title == "" && ($0 ~ /^ ? ? ?#+[ \t]/ || tolower($0) ~ /<title>|<h1/)) { title = tolower($0); if (tolower($0) ~ /<title>[ \t]*$/) pend = 1 }
+        if (title == "" && ($0 ~ /^ ? ? ?#+[ \t]/ || tolower($0) ~ /<title[ \t>]|<h1/)) { title = tolower($0); if (tolower($0) ~ /<title[^>]*>[ \t]*$/) pend = 1 }
         if (NR == 1 && $0 ~ /^---[ \t]*$/) fm = 1
         else if (fm && $0 ~ /^(---|\.\.\.)[ \t]*$/) fm = 0
         else if (fm && title == "" && tolower($0) ~ /^title:/) title = tolower($0)   # YAML front matter

@@ -90,7 +90,7 @@ printf '# Update\nbeta beta beta beta beta\n' > "$D/2026-01-04-text.md"
 expect "check: text, 5 mentions" "$(bash "$DI" check "$D/2026-01-04-text.md" | grep -c 'its text names')" 1
 printf '# Update\nalpha uses beta beta beta beta beta\n' > "$D/2026-01-05-mixed.md"
 expect "check: own name mentioned -> quiet" "$(bash "$DI" check "$D/2026-01-05-mixed.md")" ""
-printf '# Alphabet soup\nbetamax alphabeta betas\n' > "$D/2026-01-06-words.md"
+printf '# Alphabet soup\nbetamax alphabeta betas betamax betabeta betax\n' > "$D/2026-01-06-words.md"
 expect "check: whole words only" "$(bash "$DI" check "$D/2026-01-06-words.md")" ""
 printf '# Own\nalpha\n' > "$D/2026-01-07-alpha.md"
 expect "check: own project quiet" "$(bash "$DI" check "$D/2026-01-07-alpha.md")" ""
@@ -155,6 +155,9 @@ case "$(bash "$DI" where "$T/AreaB/wt" 2>&1 >/dev/null)" in *"area around it"*) 
 printf '\357\273\277# Xy review\n' > "$D/2026-01-24-p.md"
 expect "check: heading after a UTF-8 BOM" "$(bash "$DI" check "$D/2026-01-24-p.md" | grep -c 'its title names')" 1
 mv "$D/2026-01-24-p.md" "$T/"
+printf '<html><title lang="en">Xy investor update</title>\n' > "$D/2026-01-25-p.html"
+expect "check: <title> with attributes" "$(bash "$DI" check "$D/2026-01-25-p.html" | grep -c 'its title names')" 1
+mv "$D/2026-01-25-p.html" "$T/"
 mkdir -p "$T/gnu"; printf '#!/bin/bash\ncase "$1" in -c) exec /usr/bin/stat -f "%%d:%%i" "$3" ;; -f) echo fs:1 ;; esac\n' > "$T/gnu/stat"; chmod +x "$T/gnu/stat"
 expect "GNU stat (-f is filesystem status): distinct roots stay distinct" "$(PATH="$T/gnu:$PATH" bash "$DI" projects | wc -l | tr -d ' ')" "$(bash "$DI" projects | wc -l | tr -d ' ')"
 expect "HOME unset: index still works" "$(cd "$T/src/alpha" && env -u HOME bash "$DI" index >/dev/null 2>&1; echo $?)" 0
