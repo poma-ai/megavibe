@@ -70,6 +70,9 @@ expect "nested name unaffected by an unrelated project" "$(bash "$DI" where zeta
 mkdir -p "$T/other/zeta-area/megavibe-deliverables"; bash "$DI" register "$T/other/zeta-area"
 bash "$DI" where zeta-area >/dev/null 2>&1 && bad "tie must fail" || ok "tie between equally specific matches refused"
 case "$(bash "$DI" where zeta-area 2>&1 >/dev/null)" in *"equally specific"*) ok "tie says why" ;; *) bad "tie text" ;; esac
+( cd "$T/src/alpha" && git worktree add -q "$T/src/alpha/.wt/inner" -b inner )
+expect "worktree inside its main checkout: no fallback note" "$(bash "$DI" where "$T/src/alpha/.wt/inner" 2>&1 >/dev/null)" ""
+expect "worktree inside its main checkout: main folder" "$(bash "$DI" where "$T/src/alpha/.wt/inner" 2>/dev/null)" "$T/src/alpha/megavibe-deliverables"
 grep -vxF -e "$A" -e "$A/core" -e "$A/zeta-area" -e "$T/zeta" -e "$T/other/zeta-area" "$REG" > "$REG.tmp"; mv "$REG.tmp" "$REG"
 
 # the original subcommands still work and still need the folder

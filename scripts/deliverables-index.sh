@@ -86,7 +86,10 @@ case "${1:-}" in
         T="$2"; case "$T" in "~"|"~/"*) T="$HOME${T#\~}" ;; esac
         [ -e "$T" ] || { echo "error: no such path: $2" >&2; exit 1; }
         R=$(project_root "$T") || { echo "error: $2 is not inside a megavibe project (no megavibe-deliverables/ folder above it); a folder outside every project is the user's choice: record it as the canonical destination, do not create one" >&2; exit 1; }
-        TOP=$(git -C "$( [ -d "$T" ] && echo "$T" || dirname -- "$T")" rev-parse --show-toplevel 2>/dev/null) && TOP=$(cd -P -- "$TOP" && pwd) || TOP=""
+        TD=$( [ -d "$T" ] && echo "$T" || dirname -- "$T")
+        TOP=$(git -C "$TD" rev-parse --show-toplevel 2>/dev/null) && TOP=$(cd -P -- "$TOP" && pwd) || TOP=""
+        MC=$(git -C "$TD" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || MC=""
+        [ "${MC%/.git}" != "$R" ] || TOP=""   # a linked worktree resolved to its own main checkout is no fallback
         case "$TOP" in "$R"/*) echo "note: the repository $TOP has no megavibe-deliverables/ folder; this is the folder of the area around it" >&2 ;; *) area_note "$R" ;; esac
         cd -P -- "$R/megavibe-deliverables" && pwd; exit 0 ;;
     esac
