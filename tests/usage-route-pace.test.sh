@@ -6,14 +6,14 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/usage-route-pace.XXXXXX") || exit 2
 trap 'rm -rf "$T"' EXIT
 PASS=0; FAIL=0
 check() { if eval "$2"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); printf 'FAIL: %s\n' "$1"; fi; }
-NOW=1793109600; WEEK=604800; RESET=$((NOW + 520128))
+NOW=2000000040; WEEK=604800; RESET=$((NOW + 520128))
 mkdir -p "$T/home" "$T/mv/usage" "$T/codex/sessions/x" "$T/bin"
 export HOME="$T/home" MEGAVIBE_HOME="$T/mv" MEGAVIBE_NOW=$NOW
 export MEGAVIBE_USAGE_FILE="$T/mv/usage/claude.jsonl" MEGAVIBE_USAGE_STATE="$T/mv/usage/state.json"
 export MEGAVIBE_CODEX_HOME="$T/codex" MEGAVIBE_CODEX_STATE="$T/mv/usage/codex-state.json"
 export MEGAVIBE_USER_SETTINGS="$T/settings.json"
 export MEGAVIBE_ROUTER_PROVIDER=claude
-row() { printf '{"t":%s,"sd":{"p":%s,"r":%s}}\n' "$1" "$2" "$3"; }
+row() { printf '{"t":%s,"sid":"fixture-session","sd":{"p":%s,"r":%s}}\n' "$1" "$2" "$3"; }
 route() { /bin/bash "$REPO/scripts/usage-route.sh" "$@"; }
 pace() { route pace; }
 field() { printf '%s\n' "$o" | cut -d'|' -f"$1"; }
@@ -98,37 +98,36 @@ rm "$T/codex/sessions/x/rollout-1.jsonl"
 o=$(MEGAVIBE_ROUTER_PROVIDER=codex pace)
 check 'Codex empty file list under bash 3.2: no crash' '[ "$o" = "codex||||||" ]'
 
-# A busy statusline can append more than the status reader's 50-row slice in six hours.
+# A busy statusline can append many heartbeats in six hours.
 { row "$((NOW - 21600))" 94 "$((NOW + WEEK / 2))"; for i in $(seq 59 -1 0); do row "$((NOW - i))" 95 "$((NOW + WEEK / 2))"; done; } > "$MEGAVIBE_USAGE_FILE"
 codex "$NOW" 9 "$RESET" > "$T/codex/sessions/x/rollout-1.jsonl"
 o=$(pace)
 check 'pace sees six-hour baseline beyond last 50 samples' 'near "$(field 5)" 4 && near "$(field 6)" 109'
 o=$(route balance --peek)
-check 'balance preference unchanged, both absolute estimates beside advice' '[[ "$o" == codex\|* ]] && [[ "$o" == *"Claude"*"~190%"*"recent estimate ~109%"*"Codex"*"[linear estimate ~64%]"*"Lean optional work"* ]]'
-# The effective projection (router projection, else straight-line estimate, else used) decides the preference:
-# a subscription that is early in its window but already on a high straight line is no place to send work.
+check 'balance preference uses actual budget with a secondary forecast' '[[ "$o" == codex\|* ]] && [[ "$o" == *"Claude"*"points/day before reserve"*"forecast ~190%"*"Codex"*"forecast ~64.2%"*"Lean optional work"* ]]'
+# High early forecasts do not veto a fresh actual budget.
 codex "$NOW" 33 "$((NOW + 556416))" > "$T/codex/sessions/x/rollout-1.jsonl"
 o=$(route balance --peek)
-check 'Codex 8 percent into its window and already 33 percent used (linear estimate ~383%): no advice to lean on Codex' '[ "$o" = "-|" ]'
+check 'Codex early with a high forecast: actual room remains eligible' '[[ "$o" == codex\|* ]]'
 codex "$NOW" 4 "$((NOW + 556416))" > "$T/codex/sessions/x/rollout-1.jsonl"
 o=$(route balance --peek)
-check 'Codex early in its window with a low straight line (~49%): still leans on Codex, estimate shown' '[[ "$o" == codex\|* ]] && [[ "$o" == *"[linear estimate ~49%]"* ]]'
+check 'Codex early with actual room: budget and flagged forecast shown' '[[ "$o" == codex\|* ]] && [[ "$o" == *"unreliable-early-window"* ]]'
 codex "$NOW" 9 "$RESET" > "$T/codex/sessions/x/rollout-1.jsonl"
-# Claude side of the same rule: Codex over, Claude early in its window on a high straight line: no lean on Claude
+# The same actual-budget rule applies to Claude.
 row "$NOW" 33 "$((NOW + 556416))" > "$MEGAVIBE_USAGE_FILE"
 codex "$NOW" 95 "$((NOW + WEEK / 2))" > "$T/codex/sessions/x/rollout-1.jsonl"
 o=$(route balance --peek)
-check 'Claude 8 percent in and 33 percent used, Codex over: no advice to lean on Claude' '[ "$o" = "-|" ]'
-# both early, nobody hot, a gap of 30 points between the straight lines: the lower line gets the work
+check 'Claude early with actual room, Codex at target: prefer Claude' '[[ "$o" == claude\|* ]]'
+# Equal reset times: the side with more actual points left gets the work.
 row "$NOW" 5 "$((NOW + WEEK * 90 / 100))" > "$MEGAVIBE_USAGE_FILE"
 codex "$NOW" 2 "$((NOW + WEEK * 90 / 100))" > "$T/codex/sessions/x/rollout-1.jsonl"
 o=$(route balance --peek)
-check 'both early and nobody hot: the preference follows the straight lines (50 against 20)' '[[ "$o" == codex\|* ]]'
-# under 5 percent of the window on both sides there is no projection and no straight line: a gap in used percent alone is no basis
+check 'both early: preference follows actual remaining points/day' '[[ "$o" == codex\|* ]]'
+# Even before a linear projection is available, actual budgets can be compared.
 row "$NOW" 30 "$((NOW + WEEK * 97 / 100))" > "$MEGAVIBE_USAGE_FILE"
 codex "$NOW" 2 "$((NOW + WEEK * 97 / 100))" > "$T/codex/sessions/x/rollout-1.jsonl"
 o=$(route balance --peek)
-check 'both under 5 percent elapsed, 30 against 2 points used since the window began: the forecast follows the pace, the lower side gets the work' '[[ "$o" == codex\|* ]]'
+check 'both under 5 percent elapsed: actual budget steers allocation' '[[ "$o" == codex\|* ]]'
 # restore the fixtures the following checks expect
 { row "$((NOW - 21600))" 94 "$((NOW + WEEK / 2))"; for i in $(seq 59 -1 0); do row "$((NOW - i))" 95 "$((NOW + WEEK / 2))"; done; } > "$MEGAVIBE_USAGE_FILE"
 codex "$NOW" 9 "$RESET" > "$T/codex/sessions/x/rollout-1.jsonl"
@@ -148,15 +147,16 @@ tick_usage() {
     /bin/bash "$REPO/scripts/tick.sh" --no-mark fixture/repo | grep '^usage:'
 }
 expected_balance() {
-  printf 'codex|usage balance: Claude 95%% used (recent-pace forecast ~109%% by week end) (linear estimate ~190%% by week end)%s; Codex 9%% used (recent-pace forecast ~64%% by week end) [linear estimate ~64%%] (one is running hot). Lean optional work (digests, exploration, second opinions) on Codex; the review floor does not move.' "$1"
+  printf 'codex|usage balance: Claude 95%% used; 0.00 points to 95%%, 3.50 days left, 0.00 points/day before reserve; forecast ~190%% [estimate; advisory only]; Codex 9%% used; 86.00 points to 95%%, 6.02 days left, 14.29 points/day before reserve; forecast ~64.2%% [unreliable-early-window; advisory only]. Lean optional work (digests, exploration, second opinions) on Codex for equal task costs; check cost and reserve in each window. The review floor does not move.'
 }
 expected_tick() {
-  printf 'usage: Claude 95%% used (recent-pace forecast ~109%% by week end, spare -14 pts to 95%%) (linear estimate ~190%% by week end)%s, resets in 3d [over] | Codex 9%% used (recent-pace forecast ~64%% by week end, spare 30 pts to 95%%) [linear estimate ~64%%], resets in 6d | lean optional work on codex' "$1"
+  printf 'usage: Claude 95%% used; 0.00 points to 95%%, 3.50 days left, 0.00 points/day before reserve (forecast ~190%% [estimate; advisory only]) (linear estimate ~190%% by week end)%s, resets in 3d [over] | Codex 9%% used; 86.00 points to 95%%, 6.02 days left, 14.29 points/day before reserve (forecast ~64.2%% [unreliable-early-window; advisory only]) [linear estimate ~64%%], resets in 6d | lean optional work on codex' "$1"
 }
+
 o=$(pace)
 check 'exact high linear, low recent pace record' '[ "$o" = "claude|95|50|190|4|109|3.5" ]'
 o=$(route balance --peek)
-check 'balance exact recent estimate with burn rate' '[ "$o" = "$(expected_balance " (recent estimate ~109% at 4 pts/day)")" ]'
+check 'balance exact actual budget and secondary forecast' '[ "$o" = "$(expected_balance " (recent estimate ~109% at 4 pts/day)")" ]'
 o=$(tick_usage)
 check 'tick exact recent estimate with burn rate' '[ "$o" = "$(expected_tick " (recent estimate ~109% at 4 pts/day)")" ]'
 
@@ -211,9 +211,9 @@ for stage in raw status band reason decision history row stream; do
     o=$(PACE_FAULT_STAGE=$stage PACE_FAULT_MODE=$fault route status-pace --peek); rc=$?
     check "$stage $fault: exact combined no-data record, exit zero" '[ "$rc" = 0 ] && [ "$o" = "normal||||||claude||||||" ]'
     o=$(PACE_FAULT_STAGE=$stage PACE_FAULT_MODE=$fault route balance --peek)
-    check "$stage $fault: balance gives no advice" '[ "$o" = "-|" ]'
+    check "$stage $fault: balance never invents Claude capacity" '[[ "$o" == codex\|* ]]'
     o=$(PACE_FAULT_STAGE=$stage PACE_FAULT_MODE=$fault tick_usage)
-    check "$stage $fault: tick no reading, no false reset or lean advice" '[ "$o" = "usage: Claude: no reading | Codex 9% used (recent-pace forecast ~64% by week end, spare 30 pts to 95%) [linear estimate ~64%], resets in 6d" ]'
+    check "$stage $fault: tick no Claude reading, valid Codex budget" '[[ "$o" == "usage: Claude: no reading | Codex 9% used; 86.00 points"*" | lean optional work on codex" ]]'
   done
 done
 # With Codex hot, a shifted Claude record used to invent spare Claude capacity.
@@ -227,7 +227,7 @@ for fault in fail empty partial; do
   o=$(PACE_FAULT_STAGE=pace PACE_FAULT_MODE=$fault route status-pace --peek); rc=$?
   check "pace $fault: valid status and seven empty pace fields" '[ "$rc" = 0 ] && [ "$o" = "over|95|190|302400|0|7d 95% used, resets in 3d|claude||||||" ]'
   o=$(PACE_FAULT_STAGE=pace PACE_FAULT_MODE=$fault route balance --peek)
-  check "pace $fault: balance retains status and advice" '[ "$o" = "$(expected_balance "")" ]'
+  check "pace $fault: balance retains the independent actual budget" '[ "$o" = "$(expected_balance "")" ]'
   o=$(PACE_FAULT_STAGE=pace PACE_FAULT_MODE=$fault tick_usage)
   check "pace $fault: tick retains status and reset" '[ "$o" = "$(expected_tick "")" ]'
   o=$(PACE_FAULT_STAGE=pace PACE_FAULT_MODE=$fault pace); rc=$?
@@ -239,7 +239,7 @@ while IFS=';' read -r rate projection suffix; do
   export PACE_FAULT_STAGE=pace PACE_FAULT_MODE=record
   export PACE_FAULT_RECORD="claude|95|50|190|$rate|$projection|3.5"
   o=$(LC_ALL=de_DE route balance --peek)
-  check "balance exact rate '$rate' under de_DE" '[ "$o" = "$(expected_balance "$suffix")" ]'
+  check "balance unaffected by displayed recent rate '$rate' under de_DE" '[ "$o" = "$(expected_balance "$suffix")" ]'
   o=$(LC_ALL=de_DE tick_usage)
   check "tick exact rate '$rate' under de_DE" '[ "$o" = "$(expected_tick "$suffix")" ]'
 done <<'EOF'
@@ -290,10 +290,10 @@ check 'delayed-window status byte-identical' '[ "$o" = "over|95|110|86400|0|7d 9
 o=$(pace)
 check 'delayed-window pace uses status window, one sample has no recent estimate' '[ "$o" = "claude|95|85.714|110.833|||1" ]'
 o=$(route balance --peek)
-check 'balance never borrows the linear or recent estimate from another window (the forecast sums only the selected window and the ones before it)' '[[ "$o" == codex\|*"Claude 95% used (recent-pace forecast ~110% by week end) (linear estimate ~110% by week end); Codex"* ]]'
+check 'balance uses the selected window actual budget' '[[ "$o" == codex\|*"Claude 95% used; 0.00 points"*"forecast ~110.8%"*"Codex"* ]]'
 o=$(MEGAVIBE_TICK_CONF="$T/no.conf" MEGAVIBE_GH="$T/bin/gh" MEGAVIBE_CLAUDE_CREDENTIALS="$T/credentials.json" TICK_LINEAR=0 /bin/bash "$REPO/scripts/tick.sh" --no-mark fixture/repo)
 usage=$(printf '%s\n' "$o" | grep '^usage:')
-check 'tick uses one window for used, linear, recent and remaining' '[[ "$usage" == "usage: Claude 95% used (recent-pace forecast ~110% by week end, spare -15 pts to 95%) (linear estimate ~110% by week end), resets in 24h [over] | Codex"* ]]'
+check 'tick uses one window for used, linear, recent and remaining' '[[ "$usage" == "usage: Claude 95% used; 0.00 points"*"forecast ~110.8%"*"(linear estimate ~110% by week end), resets in 24h [over] | Codex"* ]]'
 
 # Interleaving a different live window must not discard the selected window's baseline.
 { row "$((NOW - 21600))" 90 "$((NOW + 86400))"; row "$((NOW - 18000))" 8 "$((NOW + 6 * 86400))"; row "$((NOW - 10800))" 95 "$((NOW + 86400))"; row "$NOW" 20 "$((NOW + 6 * 86400))"; row "$((NOW - 14400))" 92 "$((NOW + 86400))"; } > "$MEGAVIBE_USAGE_FILE"
@@ -302,10 +302,10 @@ check 'two interleaved windows: sort only selected samples and extrapolate from 
 o=$(route status --peek)
 check 'interleaved status byte-identical' '[ "$o" = "over|95|110|86400|0|7d 95% used, resets in 24h" ]'
 
-# Combined display must preserve the raw 50-line status slice, including trailing blanks.
+# Both displays use the retained snapshot, including its trailing blank lines.
 { row "$NOW" 95 "$((NOW + 86400))"; for i in $(seq 1 50); do printf '\n'; done; } > "$MEGAVIBE_USAGE_FILE"
 o=$(route status-pace --peek)
-check 'combined snapshot respects trailing blank lines in status slice' '[ "$(printf "%s\n" "$o" | cut -d"|" -f1-6)" = "$(route status --peek)" ]'
+check 'combined snapshot agrees with status despite trailing blank lines' '[ "$(printf "%s\n" "$o" | cut -d"|" -f1-6)" = "$(route status --peek)" ]'
 
 # Byte-for-byte snapshots from the pre-change script, reproducing the existing early fixtures.
 while IFS=';' read -r rem used prev expected; do

@@ -15,9 +15,9 @@ import tempfile
 import unittest
 
 REPO = Path(sys.argv.pop())
-NOW = 1800000000
+NOW = 3000000000
 RESET = NOW + 48 * 3600
-BASE = b"claude|40|1|88|7|1.15|6h+24h|56\n"
+BASE = b"claude|40|0.333|56|39|1.15|elapsed-window|56|55|2|27.5|estimate|fresh||missing\n"
 
 
 class CreditDisplay(unittest.TestCase):
@@ -37,7 +37,7 @@ class CreditDisplay(unittest.TestCase):
                         MEGAVIBE_CODEX_HOME=str(self.root / "codex"),
                         MEGAVIBE_CODEX_STATE=str(self.root / "codex-route.json"),
                         MEGAVIBE_USER_SETTINGS=str(self.root / "settings.json"))
-        self.rows = [dict(t=NOW-h*3600, sd=dict(p=p, r=RESET))
+        self.rows = [dict(t=NOW-h*3600, sid="fixture-session", sd=dict(p=p, r=RESET))
                      for h, p in ((30, 10), (25, 16), (7, 34), (6, 34), (2, 38), (0, 40))]
         self.write_rows()
         tripwires = self.root / "bin"
@@ -107,14 +107,14 @@ class CreditDisplay(unittest.TestCase):
         self.assertEqual(self.run_route(provider="codex"), BASE.replace(b"claude", b"codex"))
         self.credit("second", hours=2, provider="codex")
         before = self.snapshot()
-        for provider, hours, projection in (("claude", 1, 41), ("codex", 2, 42)):
+        for provider, hours, projection in (("claude", 1, 40.3), ("codex", 2, 40.7)):
             with self.subTest(provider=provider):
                 raw, text = self.run_route(provider=provider).decode().splitlines()
                 self.assertEqual(raw + "\n", BASE.decode().replace("claude", provider))
                 self.assertTrue(text.startswith(provider.capitalize() + " credit-deadline forecast:"))
                 self.assertIn(f"~{projection}% by ", text)
-                self.assertIn(f"(in {hours:.1f} h) at 1 pts/h", text)
-                self.assertIn("99% point in 59.0 h (after credit deadline and week end)", text)
+                self.assertIn(f"(in {hours:.1f} h) at 0.333 pts/h", text)
+                self.assertIn("99% point in 177.2 h (after credit deadline and week end)", text)
                 stamp = dt.datetime.fromtimestamp(NOW + hours * 3600, dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
                 self.assertIn(stamp, text)
         self.assertEqual(self.snapshot(), before)
@@ -144,7 +144,7 @@ class CreditDisplay(unittest.TestCase):
             # Reminder receipts do not dismiss a credit.
             self.record("receipt", id=provider + "-sooner", reason="pressure")
             text = self.run_route(provider=provider).decode()
-            self.assertIn("forecast: ~41% by ", text)
+            self.assertIn("forecast: ~40.3% by ", text)
             self.assertIn("(in 1.0 h)", text)
             self.assertEqual(len(text.splitlines()), 2)
 
@@ -180,9 +180,9 @@ class CreditDisplay(unittest.TestCase):
         self.ledger = self.root / "mv/personal/quota-resets"
         self.ledger.parent.mkdir(parents=True)
         self.credit()
-        self.assertIn(b"credit-deadline forecast: ~42%", self.run_route())
+        self.assertIn(b"credit-deadline forecast: ~40.7%", self.run_route())
         self.env["MEGAVIBE_QUOTA_DIR"] = "~/mv/personal/quota-resets"
-        self.assertIn(b"credit-deadline forecast: ~42%", self.run_route())
+        self.assertIn(b"credit-deadline forecast: ~40.7%", self.run_route())
 
     def test_absent_state_does_not_require_python(self):
         stub = self.root / "bin/python3"
@@ -192,22 +192,22 @@ class CreditDisplay(unittest.TestCase):
 
     def test_zero_pace_and_already_at_99(self):
         self.credit()
-        for used, expected in ((40, b"not reached at current pace"), (99, b"already reached")):
+        for used, expected in ((0, b"not reached at current pace"), (99, b"already reached")):
             for row in self.rows:
                 row["sd"]["p"] = used
             self.write_rows()
             self.write_codex()
-            if used == 40:
+            if used == 0:
                 self.credit("second", provider="codex")
             for provider in ("claude", "codex"):
                 self.assertIn(b"99% point " + expected, self.run_route(provider=provider))
 
     def test_99_point_before_deadline_and_between_deadline_and_week_end(self):
-        self.credit(hours=2)
-        for extra, expected in ((58, b"99% point in 1.0 h\n"),
-                                (57, b"99% point in 2.0 h\n"),
-                                (56, b"99% point in 3.0 h (after credit deadline)")):
-            self.rows = [dict(t=NOW-h*3600, sd=dict(p=p+extra, r=RESET))
+        self.credit(hours=3)
+        for extra, expected in ((58, b"99% point in 1.2 h\n"),
+                                (57, b"99% point in 2.5 h\n"),
+                                (56, b"99% point in 3.8 h (after credit deadline)")):
+            self.rows = [dict(t=NOW-h*3600, sid="fixture-session", sd=dict(p=p+extra, r=RESET))
                          for h, p in ((30, 10), (25, 16), (7, 34), (6, 34), (2, 38), (0, 40))]
             self.write_rows()
             self.assertIn(expected, self.run_route())
@@ -218,11 +218,11 @@ class CreditDisplay(unittest.TestCase):
         self.rows[-1]["t"] -= 1
         self.write_rows()
         text = self.run_route()
-        self.assertTrue(text.startswith(b"claude|34||||||\n"))
+        self.assertTrue(text.startswith(b"claude|34||||||||||unavailable|unavailable||missing\n"))
         self.assertIn(b"credit-deadline forecast: unknown", text)
         self.assertIn(b"99% point unknown", text)
         self.usage.unlink()
-        self.assertEqual(self.run_route(), b"claude|||||||\n")
+        self.assertEqual(self.run_route(), b"claude|||||||||||unavailable|unavailable||missing\n")
 
     def test_installed_forecast_command(self):
         install = self.root / "mv"
