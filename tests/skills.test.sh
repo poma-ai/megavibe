@@ -613,13 +613,17 @@ retro_pipeline_ok() {
     "{\"type\":\"user\",\"message\":{\"content\":\"curl '--user=demo5:x'\"}}" \
     "{\"type\":\"user\",\"message\":{\"content\":\"curl '-udemo6:x'\"}}" \
     '{"type":"user","message":{"content":"curl --cert client.pem:demo2 --proxy-pass demo3"}}' \
+    '{"type":"user","message":{"content":"rg --count README.md"}}' \
+    '{"type":"user","message":{"content":"git status --untracked-files=no"}}' \
+    '{"type":"user","message":{"content":"python report.py --output /var/log/report.json"}}' \
+    '{"type":"user","message":{"content":"npm test --quiet"}}' \
     '{"type":"user","message":{"content":[{"type":"tool_result"}]}}' \
     "{\"type\":\"user\",\"message\":{\"content\":\"$long\"}}" \
     "{\"type\":\"user\",\"message\":{\"content\":\"$straddle\"}}" \
     "{\"type\":\"user\",\"message\":{\"content\":\"$run\"}}" > "$f"
   cmd=${cmd//<selector>/$sel}; cmd=${cmd//<start>/0}; cmd=${cmd//<end>/100}; cmd=${cmd//<file>/$f}
   out=$(eval "$cmd")
-  [ "$(printf '%s\n' "$out" | grep -c .)" = 6 ] && grep -q 'plain user text' <<<"$out" && grep -q 'array text' <<<"$out" && grep -q 'tool output' <<<"$out" && ! grep -qE 'fake|hunter2|demo|password|aaaa' <<<"$out" && grep -q '\[cut\]' <<<"$out"
+  [ "$(printf '%s\n' "$out" | grep -c .)" = 10 ] && grep -q 'plain user text' <<<"$out" && grep -q -- '--count' <<<"$out" && grep -q -- '--untracked-files' <<<"$out" && grep -q -- '--output' <<<"$out" && grep -q -- '--quiet' <<<"$out" && grep -q 'array text' <<<"$out" && grep -q 'tool output' <<<"$out" && ! grep -qE 'fake|hunter2|demo|password|aaaa' <<<"$out" && grep -q '\[cut\]' <<<"$out"
 }
 check "retro transcript command runs and filters as documented" retro_pipeline_ok
 
