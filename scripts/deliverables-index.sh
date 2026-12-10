@@ -46,15 +46,15 @@ main_checkout() {  # physical main worktree of the git checkout rooted at $1 (fi
 }
 
 project_root() {  # physical root of the most specific megavibe project holding $1: the nearest directory up that has
-  local d main    # a megavibe-deliverables/ folder; the root of a linked worktree counts as its main checkout
+  local d main jumped=""   # a megavibe-deliverables/ folder; the root of a linked worktree counts as its main checkout
   if [ -d "$1" ]; then d=$(cd -P -- "$1" 2>/dev/null && pwd) || return 1
   else d=$(cd -P -- "$(dirname -- "$1")" 2>/dev/null && pwd) || return 1; fi
   while :; do
-    if [ -e "$d/.git" ]; then   # a checkout root (main, linked or nested repo): only a linked one maps elsewhere
+    if [ -z "$jumped" ] && [ -e "$d/.git" ]; then   # a checkout root (main, linked or nested repo): only a linked one maps elsewhere
       main=$(main_checkout "$d")
       if [ -n "$main" ] && ! [ "$main" -ef "$d" ]; then   # a linked worktree
         [ -d "$main/megavibe-deliverables" ] && { printf '%s\n' "$main"; return 0; }
-        [ -d "$d/megavibe-deliverables" ] || { d=$main; continue; }   # folderless both: go on from the main checkout's place
+        [ -d "$d/megavibe-deliverables" ] || { d=$main; jumped=1; continue; }   # at most one jump: no cycle   # folderless both: go on from the main checkout's place
       fi
     fi
     [ -d "$d/megavibe-deliverables" ] && { printf '%s\n' "$d"; return 0; }
