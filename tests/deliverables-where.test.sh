@@ -1,0 +1,101 @@
+#!/bin/bash
+# deliverables-index.sh where / register / projects / check, and the after-edit.sh note.
+set -euo pipefail
+REPO=$(cd "$(dirname "$0")/.." && pwd -P)
+T=$(mktemp -d "${TMPDIR:-/tmp}/deliverables-where.XXXXXX")
+trap 'rm -rf "$T"' EXIT
+T=$(cd -P "$T" && pwd)
+export HOME="$T/home" GIT_CONFIG_NOSYSTEM=1
+unset MEGAVIBE_HOME MEGAVIBE_DELIVERABLES_DIR
+export GIT_AUTHOR_NAME=Fixture GIT_COMMITTER_NAME=Fixture
+export GIT_AUTHOR_EMAIL="fixture$(printf '\100')example.invalid" GIT_COMMITTER_EMAIL="fixture$(printf '\100')example.invalid"
+DI="$REPO/scripts/deliverables-index.sh"
+REG="$HOME/.megavibe/state/projects.list"
+fail=0
+ok()   { printf 'ok   %s\n' "$1"; }
+bad()  { printf 'FAIL %s\n' "$1"; fail=1; }
+expect() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: got [$2] want [$3]"; fi; }
+
+mkdir -p "$HOME" "$T/src/alpha/megavibe-deliverables" "$T/src/beta/megavibe-deliverables/sub" "$T/src/Gamma-Two/megavibe-deliverables" \
+  "$T/a/dup/megavibe-deliverables" "$T/b/dup/megavibe-deliverables" "$T/src/plain" "$T/docs"
+( cd "$T/src/alpha" && git init -q && printf 'megavibe-deliverables\n' > .gitignore && git add .gitignore && git -c commit.gpgsign=false commit -qm init && git worktree add -q "$T/wt-alpha" -b wt )
+ln -s "$T/src/alpha/megavibe-deliverables" "$T/wt-alpha/megavibe-deliverables"
+
+# --- registry starts empty: a single-project user sees nothing ---
+expect "projects empty" "$(bash "$DI" projects)" ""
+out=$(bash "$DI" where alpha 2>&1) && bad "unknown name must fail" || ok "unknown name refused"
+case "$out" in *"no registered project named alpha"*) ok "refusal names the problem" ;; *) bad "refusal text: $out" ;; esac
+
+# --- register: idempotent, a worktree maps to its main checkout, outside-project refused ---
+( cd "$T/src/alpha" && bash "$DI" register )
+( cd "$T/src/alpha" && bash "$DI" register . )
+bash "$DI" register "$T/wt-alpha"
+expect "register idempotent, worktree -> main" "$(cat "$REG")" "$T/src/alpha"
+bash "$DI" register "$T/src/beta/megavibe-deliverables/sub"
+bash "$DI" register "$T/src/Gamma-Two"
+bash "$DI" register "$T/a/dup"; bash "$DI" register "$T/b/dup"
+bash "$DI" register "$T/src/plain" 2>/dev/null && bad "register outside a project must fail" || ok "register outside a project refused"
+bash "$DI" register "$T/docs" 2>/dev/null && bad "documents folder must not register" || ok "documents folder not registered"
+expect "registry lines" "$(wc -l < "$REG" | tr -d ' ')" 5
+
+# --- where ---
+expect "where name" "$(bash "$DI" where alpha)" "$T/src/alpha/megavibe-deliverables"
+expect "where name, case ignored" "$(bash "$DI" where gamma-two)" "$T/src/Gamma-Two/megavibe-deliverables"
+expect "where path" "$(bash "$DI" where "$T/src/beta/megavibe-deliverables/sub")" "$T/src/beta/megavibe-deliverables"
+expect "where worktree path -> main" "$(bash "$DI" where "$T/wt-alpha")" "$T/src/alpha/megavibe-deliverables"
+expect "where relative path" "$(cd "$T/src" && bash "$DI" where ./beta)" "$T/src/beta/megavibe-deliverables"
+out=$(bash "$DI" where dup 2>&1 >/dev/null) && bad "ambiguous must fail" || ok "ambiguous refused"
+case "$out" in *"$T/a/dup"*"$T/b/dup"*) ok "ambiguous lists candidates" ;; *) bad "ambiguous text: $out" ;; esac
+expect "ambiguous prints nothing on stdout" "$(bash "$DI" where dup 2>/dev/null || true)" ""
+bash "$DI" where "$T/docs" >/dev/null 2>&1 && bad "outside path must fail" || ok "outside path refused"
+bash "$DI" where "$T/nope/x" >/dev/null 2>&1 && bad "missing path must fail" || ok "missing path refused"
+mv "$T/src/Gamma-Two" "$T/src/gone"
+bash "$DI" where gamma-two >/dev/null 2>&1 && bad "moved project must not resolve" || ok "moved project not resolved"
+mv "$T/src/gone" "$T/src/Gamma-Two"
+# the original subcommands still work and still need the folder
+( cd "$T/src/alpha" && printf x > megavibe-deliverables/2026-01-01-a.md && expect "unsent unchanged" "$(bash "$DI" unsent)" "2026-01-01-a.md" )
+
+# --- check ---
+D="$T/src/alpha/megavibe-deliverables"
+printf '# Notes\nnothing here\n' > "$D/2026-01-02-beta-deck.md"
+expect "check: file name" "$(bash "$DI" check "$D/2026-01-02-beta-deck.md" | grep -c 'its file name names the registered project beta')" 1
+printf '# Beta investor update\nbody\n' > "$D/2026-01-03-update.md"
+expect "check: title" "$(bash "$DI" check "$D/2026-01-03-update.md" | grep -c 'its title names the registered project beta')" 1
+printf '# Update\nbeta beta beta beta beta\n' > "$D/2026-01-04-text.md"
+expect "check: text, 5 mentions" "$(bash "$DI" check "$D/2026-01-04-text.md" | grep -c 'its text names')" 1
+printf '# Update\nalpha uses beta beta beta beta beta\n' > "$D/2026-01-05-mixed.md"
+expect "check: own name mentioned -> quiet" "$(bash "$DI" check "$D/2026-01-05-mixed.md")" ""
+printf '# Alphabet soup\nbetamax alphabeta betas\n' > "$D/2026-01-06-words.md"
+expect "check: whole words only" "$(bash "$DI" check "$D/2026-01-06-words.md")" ""
+printf '# Own\nalpha\n' > "$D/2026-01-07-alpha.md"
+expect "check: own project quiet" "$(bash "$DI" check "$D/2026-01-07-alpha.md")" ""
+expect "check: via worktree link, own name from main" "$(bash "$DI" check "$T/wt-alpha/megavibe-deliverables/2026-01-07-alpha.md")" ""
+mkdir -p "$D/2026-01-08-gamma-two-pack"; printf x > "$D/2026-01-08-gamma-two-pack/NOTE.md"
+expect "check: subfolder name" "$(bash "$DI" check "$D/2026-01-08-gamma-two-pack/NOTE.md" | grep -c 'Gamma-Two')" 1
+expect "check: outside a deliverables folder" "$(bash "$DI" check "$T/src/alpha/.gitignore")" ""
+printf '# Beta\n' > "$T/src/beta/megavibe-deliverables/2026-01-09-beta.md"
+expect "check: right folder quiet" "$(bash "$DI" check "$T/src/beta/megavibe-deliverables/2026-01-09-beta.md")" ""
+
+# --- after-edit.sh: note once per file per session, verify.sh still runs; silent for a single project ---
+mkdir -p "$HOME/.megavibe/scripts" "$T/src/alpha/.agent" "$T/src/alpha/.claude"
+cp "$DI" "$HOME/.megavibe/scripts/deliverables-index.sh"
+HOOK="$REPO/template/.claude/hooks/after-edit.sh"
+run_hook() { (cd "$T/src/alpha" && jq -n --arg f "$1" '{session_id:"s1",tool_input:{file_path:$f}}' | bash "$HOOK"); }
+o=$(run_hook "$D/2026-01-02-beta-deck.md")
+expect "hook: note emitted" "$(printf '%s' "$o" | jq -r '.hookSpecificOutput.additionalContext' | grep -c 'registered project beta')" 1
+expect "hook: second edit quiet" "$(run_hook "$D/2026-01-02-beta-deck.md")" ""
+expect "hook: unrelated file quiet" "$(run_hook "$D/2026-01-07-alpha.md")" ""
+printf '#!/bin/bash\necho verify-ran; exit 1\n' > "$T/src/alpha/.claude/verify.sh"; chmod +x "$T/src/alpha/.claude/verify.sh"
+o=$(run_hook "$D/2026-01-03-update.md")
+ctx=$(printf '%s' "$o" | jq -r '.hookSpecificOutput.additionalContext')
+case "$ctx" in *"registered project beta"*"verify-ran"*) ok "hook: note and verify failure combined" ;; *) bad "hook combined: $ctx" ;; esac
+mv "$REG" "$REG.bak"; bash "$DI" register "$T/src/alpha"
+rm -f "$T/src/alpha/.agent/LOGS/.deliverables-warned.s1"; rm -f "$T/src/alpha/.claude/verify.sh"
+expect "hook: single registered project, silent" "$(run_hook "$D/2026-01-02-beta-deck.md")" ""
+
+# --- on-session-start.sh registers the project ---
+rm -f "$REG"
+(cd "$T/src/beta" && mkdir -p .agent && printf '{"source":"startup","session_id":"s2"}' | bash "$REPO/template/.claude/hooks/on-session-start.sh" >/dev/null 2>&1 || true)
+expect "session start registers" "$(cat "$REG" 2>/dev/null)" "$T/src/beta"
+
+[ "$fail" = 0 ] && echo "PASS deliverables-where" || { echo "FAILED deliverables-where"; exit 1; }

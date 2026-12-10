@@ -48,6 +48,12 @@ if [ -x "$STAMP_HELPER" ] && command -v perl >/dev/null 2>&1 &&
   perl -e 'alarm shift; exec @ARGV' 3 "$STAMP_HELPER" stamp "$STAMP_SID" >/dev/null 2>&1 || true
 fi
 
+# Register this project for `deliverables-index.sh where NAME` (one line, appended once, local file).
+DI_HELPER="$HOME/.megavibe/scripts/deliverables-index.sh"
+if [ -d megavibe-deliverables ] && [ -f "$DI_HELPER" ] && command -v perl >/dev/null 2>&1; then
+  perl -e 'alarm shift; exec @ARGV' 3 bash "$DI_HELPER" register . >/dev/null 2>&1 || true
+fi
+
 # NOTE: Context-watcher spawn moved to start-context-watcher.sh — that hook
 # registers for SessionStart with matchers `startup` AND `resume`, so the
 # watcher comes up on /megavibe-restart and `claude --continue` too. This

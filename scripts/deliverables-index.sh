@@ -11,12 +11,130 @@
 #   deliverables-index.sh index                    rebuild INDEX.md
 #   deliverables-index.sh --dir DIR ...            folder (default ./megavibe-deliverables, or $MEGAVIBE_DELIVERABLES_DIR)
 #
+# Which project's folder (work about project B done from a session opened in project A):
+#   deliverables-index.sh where NAME|PATH          print the megavibe-deliverables/ folder of a registered project
+#                                                  (NAME: its directory name, case ignored) or of the project holding
+#                                                  PATH; exit 1, printing nothing on stdout, for an unknown or
+#                                                  ambiguous name or a path outside any megavibe project
+#   deliverables-index.sh projects                 list registered projects: name<TAB>root
+#   deliverables-index.sh register [PATH]          record the project holding PATH (default .) in the registry
+#   deliverables-index.sh check FILE               print a warning when FILE, inside one project's folder, names
+#                                                  another registered project in its file name, its title, or
+#                                                  (5+ times, with no mention of its own project) its text
+#
+# The registry is $MEGAVIBE_HOME/state/projects.list (default ~/.megavibe), one physical project root per line,
+# appended by `register` (on-session-start.sh runs it in every project that has a megavibe-deliverables/ folder).
+# A linked git worktree registers and resolves to its main checkout. A folder outside every project (a documents
+# folder the user names) is never registered or guessed: record it as the canonical destination instead.
+#
 # Entries are the folder's top-level files and directories, minus STATUS.md, README.md,
 # INDEX.md and dot files. The ledger is DIR/.mirror (one `name<TAB>state` line per call,
 # the last line for a name wins). INDEX.md lines: `name | date | size | state`.
 # Only the folder is ever written. Names with control characters are skipped with a note
 # on stderr; a state is cut to one line of 200 printable characters.
 set -euo pipefail
+
+REGISTRY="${MEGAVIBE_HOME:-$HOME/.megavibe}/state/projects.list"
+
+project_root() {  # physical root of the megavibe project holding $1 (a linked worktree maps to its main checkout)
+  local d top common
+  if [ -d "$1" ]; then d=$(cd -P -- "$1" 2>/dev/null && pwd) || return 1
+  else d=$(cd -P -- "$(dirname -- "$1")" 2>/dev/null && pwd) || return 1; fi
+  if top=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null) && [ -n "$top" ]; then
+    common=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=""
+    case "$common" in */.git) top=${common%/.git} ;; esac
+    top=$(cd -P -- "$top" 2>/dev/null && pwd) || return 1
+    [ -d "$top/megavibe-deliverables" ] && { printf '%s\n' "$top"; return 0; }
+  fi
+  while :; do   # not in git (or the checkout has no folder): the nearest directory up that has one
+    [ -d "$d/megavibe-deliverables" ] && { printf '%s\n' "$d"; return 0; }
+    [ "$d" = / ] && return 1
+    d=$(dirname -- "$d")
+  done
+}
+
+registered() {  # name<TAB>root for each registered root that still has a folder, first occurrence of a root wins
+  [ -f "$REGISTRY" ] || return 0
+  local r
+  awk '!seen[$0]++' "$REGISTRY" | while IFS= read -r r; do
+    case "$r" in /*) ;; *) continue ;; esac
+    case "$r" in *[[:cntrl:]]*) continue ;; esac
+    [ -d "$r/megavibe-deliverables" ] || continue
+    printf '%s\t%s\n' "${r##*/}" "$r"
+  done
+}
+
+case "${1:-}" in
+  where)
+    [ $# -eq 2 ] && [ -n "$2" ] || { echo "usage: deliverables-index.sh where NAME|PATH" >&2; exit 2; }
+    case "$2" in
+      */*|.|..|~*)
+        T="$2"; case "$T" in "~"|"~/"*) T="$HOME${T#\~}" ;; esac
+        [ -e "$T" ] || { echo "error: no such path: $2" >&2; exit 1; }
+        R=$(project_root "$T") || { echo "error: $2 is not inside a megavibe project (no megavibe-deliverables/ folder above it); a folder outside every project is the user's choice: record it as the canonical destination, do not create one" >&2; exit 1; }
+        cd -P -- "$R/megavibe-deliverables" && pwd; exit 0 ;;
+    esac
+    WANT=$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')
+    HITS=$(registered | awk -F'\t' -v w="$WANT" 'tolower($1) == w { print $2 }')
+    N=$(printf '%s' "$HITS" | grep -c . || true)
+    if [ "$N" = 1 ]; then cd -P -- "$HITS/megavibe-deliverables" && pwd; exit 0; fi
+    if [ "$N" = 0 ]; then
+      echo "error: no registered project named $2 (a project registers when a megavibe session starts in it, or with: deliverables-index.sh register PATH). Registered:" >&2
+      registered | cut -f1 | LC_ALL=C sort -u | sed 's/^/  /' >&2
+    else
+      echo "error: $N registered projects are named $2; pass the path instead:" >&2
+      printf '%s\n' "$HITS" | sed 's/^/  /' >&2
+    fi
+    exit 1 ;;
+  projects) registered; exit 0 ;;
+  register)
+    [ $# -le 2 ] || { echo "usage: deliverables-index.sh register [PATH]" >&2; exit 2; }
+    R=$(project_root "${2:-.}") || { echo "error: ${2:-.} is not inside a megavibe project" >&2; exit 1; }
+    case "$R" in *[[:cntrl:]]*) echo "error: a project path with control characters is not registered" >&2; exit 1 ;; esac
+    mkdir -p "$(dirname -- "$REGISTRY")"
+    [ ! -L "$REGISTRY" ] || { echo "error: $REGISTRY is a symlink: refusing to write through it" >&2; exit 1; }
+    grep -Fxq -- "$R" "$REGISTRY" 2>/dev/null || printf '%s\n' "$R" >> "$REGISTRY"
+    exit 0 ;;
+  check)
+    [ $# -eq 2 ] || { echo "usage: deliverables-index.sh check FILE" >&2; exit 2; }
+    F="$2"
+    FD=$(cd -P -- "$(dirname -- "$F")" 2>/dev/null && pwd) || exit 0
+    case "$FD/" in */megavibe-deliverables/*) ;; *) exit 0 ;; esac
+    case "$FD" in */megavibe-deliverables) OWNDIR=${FD%/megavibe-deliverables} ;; *) OWNDIR=${FD%%/megavibe-deliverables/*} ;; esac
+    REL="${FD#"$OWNDIR"/megavibe-deliverables}/${F##*/}"
+    if R=$(project_root "$OWNDIR"); then OWNDIR=$R; fi   # a worktree's own folder counts as its main checkout's
+    OWN=$(printf '%s' "${OWNDIR##*/}" | tr '[:upper:]' '[:lower:]')
+    OTHERS=$(registered | awk -F'\t' -v own="$OWN" -v od="$OWNDIR" 'length($1) >= 3 && tolower($1) != own && $2 != od')
+    [ -n "$OTHERS" ] || exit 0
+    TEXT=""; [ -f "$F" ] && [ ! -L "$F" ] && TEXT=$(head -c 65536 -- "$F" 2>/dev/null | LC_ALL=C tr -d '\000' || true)
+    printf '%s\n' "$TEXT" | OTHERS="$OTHERS" OWN="$OWN" REL="$REL" LC_ALL=C awk '
+      function count(hay, w,   n, i, p, a, b) {   # whole-word occurrences of w in hay (both lower case)
+        n = 0; p = 1
+        while ((i = index(substr(hay, p), w)) > 0) {
+          a = substr(hay, p + i - 2, 1); b = substr(hay, p + i - 1 + length(w), 1)
+          if ((p + i - 1 == 1 || a !~ /[a-z0-9]/) && b !~ /[a-z0-9]/) n++
+          p = p + i - 1 + length(w)
+        }
+        return n
+      }
+      { body = body tolower($0) "\n"
+        if (title == "" && ($0 ~ /^#+[ \t]/ || tolower($0) ~ /<title>|<h1/)) title = tolower($0) }
+      END {
+        name = tolower(ENVIRON["REL"]); own = ENVIRON["OWN"]
+        k = split(ENVIRON["OTHERS"], rows, "\n")
+        for (j = 1; j <= k; j++) {
+          split(rows[j], f, "\t"); w = tolower(f[1]); if (w == "" || done[w]++) continue
+          why = ""
+          if (count(name, w)) why = "file name"
+          else if (count(title, w)) why = "title"
+          else if (count(body, w) >= 5 && count(body, own) == 0) why = "text"
+          if (why != "") printf "%s\t%s\t%s\n", f[1], why, f[2]
+        }
+      }' | while IFS="$(printf '\t')" read -r N WHY ROOT; do
+        printf 'megavibe-deliverables%s is in %s, but its %s names the registered project %s. If the work is about %s, it belongs in %s/megavibe-deliverables/ (deliverables-index.sh where %s), with at most a pointer here; if it belongs here, carry on.\n' "$REL" "${OWNDIR##*/}" "$WHY" "$N" "$N" "$ROOT" "$N"
+      done
+    exit 0 ;;
+esac
 
 DIR="${MEGAVIBE_DELIVERABLES_DIR:-megavibe-deliverables}"
 if [ "${1:-}" = "--dir" ]; then [ $# -ge 2 ] || { echo "error: --dir needs a value" >&2; exit 2; }; DIR="$2"; shift 2; fi

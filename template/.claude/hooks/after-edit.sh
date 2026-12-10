@@ -27,14 +27,39 @@ set -u
 
 VERIFY_SCRIPT=".claude/verify.sh"
 
-# No verify script = no-op
-[ -x "$VERIFY_SCRIPT" ] || exit 0
-
 # Require jq for extracting the file path
 command -v jq &>/dev/null || exit 0
 
 INPUT=$(cat)
 FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // empty')
+
+# A deliverable written here whose name, title or text is about ANOTHER registered project
+# (deliverables-index.sh check) gets one note per file per session. Silent with one project.
+DI_HELPER="$HOME/.megavibe/scripts/deliverables-index.sh"
+DI_OUT=""
+case "$FILE_PATH" in
+  */megavibe-deliverables/*)
+    if [ -f "$DI_HELPER" ] && command -v perl >/dev/null 2>&1; then
+      DI_SID=$(printf '%s' "$INPUT" | jq -r '.session_id // "default"' | cut -c1-12)
+      case "$DI_SID" in ''|.|..|*[!A-Za-z0-9._-]*) DI_SID=default ;; esac
+      DI_SEEN=".agent/LOGS/.deliverables-warned.$DI_SID"
+      if ! grep -Fxq -- "$FILE_PATH" "$DI_SEEN" 2>/dev/null; then
+        DI_OUT=$(perl -e 'alarm shift; exec @ARGV' 3 bash "$DI_HELPER" check "$FILE_PATH" 2>/dev/null | head -c 2000) || DI_OUT=""
+        if [ -n "$DI_OUT" ]; then
+          mkdir -p .agent/LOGS 2>/dev/null && printf '%s\n' "$FILE_PATH" >> "$DI_SEEN" 2>/dev/null
+        fi
+      fi
+    fi ;;
+esac
+
+di_note() {   # the note alone, when verify.sh has nothing to add
+  [ -n "$DI_OUT" ] || return 0
+  jq -n --arg ctx "$DI_OUT" --arg msg "megavibe: this deliverable may belong to another project" \
+    '{systemMessage: $msg, hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $ctx}}' 2>/dev/null || true
+}
+
+# No verify script = no-op
+[ -x "$VERIFY_SCRIPT" ] || { di_note; exit 0; }
 
 # A PostToolUse hook's plain stdout and its stderr on exit 0 reach neither the
 # model nor, by default, the user, so a failing verify.sh used to go unseen.
@@ -43,8 +68,12 @@ FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // empty')
 if [ -n "$FILE_PATH" ]; then
   if ! VOUT=$("$VERIFY_SCRIPT" "$FILE_PATH" 2>&1); then
     VOUT=$(printf '%s' "$VOUT" | tail -c 4000)
-    jq -n --arg ctx "verify.sh failed for ${FILE_PATH}. Fix this before moving on. Output (last 4000 bytes):
+    jq -n --arg ctx "${DI_OUT:+$DI_OUT
+
+}verify.sh failed for ${FILE_PATH}. Fix this before moving on. Output (last 4000 bytes):
 ${VOUT}" --arg msg "megavibe: verify.sh failed for ${FILE_PATH}" \
       '{systemMessage: $msg, hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $ctx}}' 2>/dev/null || true
+  else
+    di_note
   fi
 fi
