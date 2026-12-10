@@ -60,6 +60,13 @@ explains() {
 }
 f_start() { F_PASS=$PASS; F_FAIL=$FAIL; }
 f_result() { printf '%s: %s passed, %s failed\n' "$1" "$((PASS - F_PASS))" "$((FAIL - F_FAIL))"; }
+# REMOTE_DELETE_CASES=lead runs only the last section of this file, the one between its BEGIN and END markers.
+if [ "${REMOTE_DELETE_CASES:-}" = lead ]; then
+  sed -n '/^# BEGIN LEAD CASES$/,/^# END LEAD CASES$/p' "$REPO/tests/$(basename "$0")" > "$T/lead-cases.sh"
+  . "$T/lead-cases.sh"
+  printf 'remote-delete lead cases: %s passed, %s failed\n' "$PASS" "$FAIL"
+  [ "$FAIL" = 0 ] && [ "$PASS" -gt 100 ]; exit $?
+fi
 f_start
 # F2: exercise the complete hook with the same stubbed PATH and JSON input.
 if "$TEST_PYTHON" - "$HOOK" "$T/cwd" <<'PYTIME'
@@ -908,7 +915,7 @@ for MANAGER in docker 'docker compose' docker-compose podman-compose podman nerd
   passes "wrapped $MANAGER keeps docker rm behavior" "ssh host 'sudo $MANAGER rm -f app'"
   asks "$MANAGER does not hide a following delete" "ssh host '$MANAGER rm -f app && rm /srv/x'" "/srv/x"
 done
-asks "jq variable text remains unresolved" 'ssh host "jq --arg cmd rm '\''.[] | select(.command == \$cmd)'\'' /srv/events.json"'
+passes "a jq variable defined with --arg is jq text, not shell input" 'ssh host "jq --arg cmd rm '\''.[] | select(.command == \$cmd)'\'' /srv/events.json"'
 passes "yq run field contains rm data" 'ssh host "yq '\''.steps[] | select(.run == \"rm\")'\'' /srv/ci.yml"'
 passes "pgrep pattern" "ssh host 'pgrep -fl unlink'"
 passes "journalctl piped to a search" "ssh host 'journalctl -u app | grep -c unlink'"
@@ -1121,6 +1128,365 @@ OUT=$(jq -n --arg c "ssh host.example 'rm /srv/a'" '{tool_input:{command:$c}}' |
 if printf '%s' "$OUT" | jq -e '.hookSpecificOutput | .permissionDecision == "ask" and (.permissionDecisionReason | contains("/srv/a"))' >/dev/null 2>&1; then ok; else bad "no python3: remote rm is still asked about, with the command text"; fi
 OUT=$(jq -n --arg c "ssh host.example 'ls'" '{tool_input:{command:$c}}' | PATH="$T/nopy" /bin/bash "$HOOK" 2>/dev/null)
 if [ -n "$OUT" ]; then ok; else bad "no python3: even a plain ssh asks"; fi
+
+# BEGIN LEAD CASES
+# Script resolution (cd, ~, $HOME, $PWD), launchers, extra transports, the nested rsync headline and the false
+# prompts. Run alone with REMOTE_DELETE_CASES=lead. Every ask names the explanation first, then the command.
+if [ "${REMOTE_DELETE_CASES:-}" != existing ]; then
+f_start
+mkdir -p "$T/cwd/sub"
+printf '%s\n' '#!/bin/bash' 'ssh host.example "rm -rf /srv/old"' > "$T/cwd/s.sh"
+cp "$T/cwd/s.sh" "$T/cwd/sub/d.sh"; cp "$T/cwd/s.sh" "$T/home/h.sh"
+printf '%s\n' 's.sh' > "$T/cwd/list.txt"
+printf '%s\n' 'a' 'b' > "$T/cwd/hosts.txt"
+printf '%s\n' '#!/bin/bash' 'echo hi' 'make all' > "$T/cwd/plain2.sh"
+printf '%s\n' '#!/bin/bash' '# deploys over ssh, see the wiki' 'make all' > "$T/cwd/cmt.sh"
+printf '%s\n' '#!/bin/bash' 'echo p' > "$T/cwd/sub/p.sh"
+chmod +x "$T/cwd/s.sh" "$T/cwd/sub/d.sh" "$T/home/h.sh" "$T/cwd/plain2.sh" "$T/cwd/cmt.sh" "$T/cwd/sub/p.sh"
+
+# every line of the sweep: the decision and the first sentence
+explains 'lead: cd sub && ./d.sh' 'cd sub && ./d.sh' 'Deletes /srv/old on host.example over ssh, which has no Trash'
+explains 'lead: cd sub; bash d.sh' 'cd sub; bash d.sh' 'Deletes /srv/old on host.example over ssh, which has no Trash'
+explains 'lead: (cd sub && ./d.sh)' '(cd sub && ./d.sh)' 'Deletes /srv/old on host.example over ssh, which has no Trash'
+explains 'lead: bash -c '\''cd sub && ./d.sh'\''' 'bash -c '\''cd sub && ./d.sh'\''' 'Deletes /srv/old on host.example over ssh, which has no Trash'
+explains 'lead: bash ~/h.sh' 'bash ~/h.sh' 'Deletes /srv/old on host.example over ssh, which has no Trash'
+explains 'lead: ~/h.sh' '~/h.sh' 'Deletes /srv/old on host.example over ssh, which has no Trash'
+explains 'lead: cd ~ && ./h.sh' 'cd ~ && ./h.sh' 'Deletes /srv/old on host.example over ssh, which has no Trash'
+explains 'lead: bash $HOME/h.sh' 'bash $HOME/h.sh' 'Deletes /srv/old on host.example over ssh, which has no Trash'
+explains 'lead: bash "${HOME}/h.sh"' 'bash "${HOME}/h.sh"' 'Deletes /srv/old on host.example over ssh, which has no Trash'
+explains 'lead: bash "$PWD/s.sh"' 'bash "$PWD/s.sh"' 'Deletes /srv/old on host.example over ssh, which has no Trash'
+explains 'lead: bash -c '\''echo go; ./s.sh'\''' 'bash -c '\''echo go; ./s.sh'\''' 'Deletes /srv/old on host.example over ssh, which has no Trash'
+explains 'lead: bash -c "chmod +x s.sh && ./s.sh"' 'bash -c "chmod +x s.sh && ./s.sh"' 'Deletes /srv/old on host.example over ssh, which has no Trash'
+explains 'lead: sudo sh -c '\''./s.sh x'\''' 'sudo sh -c '\''./s.sh x'\''' 'Deletes /srv/old on host.example over ssh, which has no Trash'
+explains 'lead: timeout 60 bash -c '\''bash s.sh'\''' 'timeout 60 bash -c '\''bash s.sh'\''' 'Deletes /srv/old on host.example over ssh, which has no Trash'
+explains 'lead: eval "bash s.sh"' 'eval "bash s.sh"' 'Deletes /srv/old on host.example over ssh, which has no Trash'
+explains 'lead: eval "./s.sh; echo done"' 'eval "./s.sh; echo done"' 'Deletes /srv/old on host.example over ssh, which has no Trash'
+explains 'lead: bash -c '\''exec ./s.sh'\''' 'bash -c '\''exec ./s.sh'\''' 'Deletes /srv/old on host.example over ssh, which has no Trash'
+explains 'lead: find . -name s.sh -exec bash {} \;' 'find . -name s.sh -exec bash {} \;' 'Runs a local script whose content could not be read; the remote operations could not be resolved'
+explains 'lead: env -S '\''bash ./s.sh'\''' 'env -S '\''bash ./s.sh'\''' 'Deletes /srv/old on host.example over ssh, which has no Trash'
+explains 'lead: HOME=/tmp/x bash ~/h.sh' 'HOME=/tmp/x bash ~/h.sh' 'Runs a local script whose content could not be read; the remote operations could not be resolved'
+explains 'lead: bash <(cat s.sh)' 'bash <(cat s.sh)' 'Runs a shell on input the guard cannot read (a substitution, a pipe or xargs) while a remote connection is reachable from this line; what it sends could not be checked'
+explains 'lead: bash -c "$(cat s.sh)"' 'bash -c "$(cat s.sh)"' 'Uses ssh to host.example; part of the command could not be resolved'
+explains 'lead: eval "$(cat s.sh)"' 'eval "$(cat s.sh)"' 'Uses ssh to host.example; part of the command could not be resolved'
+explains 'lead: xargs -n1 bash < list.txt' 'xargs -n1 bash < list.txt' 'Deletes /srv/old on host.example over ssh, which has no Trash'
+explains 'lead: sshpass -p secret ssh host.example '\''rm -rf /srv/x'\''' 'sshpass -p secret ssh host.example '\''rm -rf /srv/x'\''' 'Deletes /srv/x on host.example over ssh, which has no Trash'
+explains 'lead: su -c "ssh host.example '\''rm -rf /srv/x'\''" deploy' 'su -c "ssh host.example '\''rm -rf /srv/x'\''" deploy' 'Deletes /srv/x on host.example over ssh, which has no Trash'
+explains 'lead: watch -n1 "ssh host.example '\''rm -rf /srv/x'\''"' 'watch -n1 "ssh host.example '\''rm -rf /srv/x'\''"' 'Deletes /srv/x on host.example over ssh, which has no Trash'
+explains 'lead: script -qc "ssh host.example '\''rm /srv/x'\''" /dev/null' 'script -qc "ssh host.example '\''rm /srv/x'\''" /dev/null' 'Deletes /srv/x on host.example over ssh, which has no Trash'
+explains 'lead: systemd-run --pipe ssh host.example rm /x' 'systemd-run --pipe ssh host.example rm /x' 'Deletes /x on host.example over ssh, which has no Trash'
+explains 'lead: coproc ssh host.example rm -rf /x' 'coproc ssh host.example rm -rf /x' 'Deletes /x on host.example over ssh, which has no Trash'
+explains 'lead: ssh-agent ssh host.example rm /x' 'ssh-agent ssh host.example rm /x' 'Deletes /x on host.example over ssh, which has no Trash'
+explains 'lead: torsocks ssh host.example rm -rf /srv/x' 'torsocks ssh host.example rm -rf /srv/x' 'Deletes /srv/x on host.example over ssh, which has no Trash'
+explains 'lead: proxychains4 ssh host.example rm -rf /srv/x' 'proxychains4 ssh host.example rm -rf /srv/x' 'Deletes /srv/x on host.example over ssh, which has no Trash'
+explains 'lead: op run -- ssh host.example rm -rf /srv/x' 'op run -- ssh host.example rm -rf /srv/x' 'Deletes /srv/x on host.example over ssh, which has no Trash'
+explains 'lead: parallel-ssh -h hosts.txt -i "rm -rf /srv/x"' 'parallel-ssh -h hosts.txt -i "rm -rf /srv/x"' 'Deletes /srv/x on the hosts listed in hosts.txt over parallel-ssh, which has no Trash'
+explains 'lead: pssh -h hosts.txt -i "rm -rf /srv/x"' 'pssh -h hosts.txt -i "rm -rf /srv/x"' 'Deletes /srv/x on the hosts listed in hosts.txt over pssh, which has no Trash'
+explains 'lead: curl -Q "-rm /upload/old.zip" sftp://host.example/upload/' 'curl -Q "-rm /upload/old.zip" sftp://host.example/upload/' 'Deletes files on host.example over curl, which has no Trash. The recognised operation is sftp rm (in curl --quote or --request)'
+explains 'lead: docker -H ssh://deploy@host.example rm -rf /srv/x' 'docker -H ssh://deploy@host.example rm -rf /srv/x' 'Deletes files on host.example over docker, which has no Trash. The recognised operation is docker rm removes containers, images or volumes there'
+explains 'lead: tmux run-shell '\''ssh host.example rm -rf /srv/x'\''' 'tmux run-shell '\''ssh host.example rm -rf /srv/x'\''' 'Deletes /srv/x on host.example over ssh, which has no Trash'
+explains 'lead: tmux if-shell true "send-keys -t sess '\''rm -rf /srv/old'\'' Enter"' 'tmux if-shell true "send-keys -t sess '\''rm -rf /srv/old'\'' Enter"' 'Sends keystrokes to tmux window sess that include a delete'
+explains 'lead: screen -S s -X screen ssh host.example rm -rf /srv/x' 'screen -S s -X screen ssh host.example rm -rf /srv/x' 'Deletes /srv/x on host.example over ssh, which has no Trash'
+explains 'lead: ssh host.example '\''fish -c "rm -rf /srv/x"'\''' 'ssh host.example '\''fish -c "rm -rf /srv/x"'\''' 'Deletes /srv/x on host.example over ssh, which has no Trash'
+explains 'lead: ssh host.example $'\''\t'\''rm -rf /srv/x' 'ssh host.example $'\''\t'\''rm -rf /srv/x' 'Deletes /srv/x on host.example over ssh, which has no Trash'
+passes 'lead: ssh host.example "jq --arg name app '\''.services[\$name]'\'' /srv/config.json"' 'ssh host.example "jq --arg name app '\''.services[\$name]'\'' /srv/config.json"'
+passes 'lead: ssh host.example '\''jq --arg k v ".x[\$k]" f.json'\''' 'ssh host.example '\''jq --arg k v ".x[\$k]" f.json'\'''
+passes 'lead: ll() { ls -l; }; ssh host.example uptime' 'll() { ls -l; }; ssh host.example uptime'
+passes 'lead: helper() { echo hi; }; ssh host.example ls /srv' 'helper() { echo hi; }; ssh host.example ls /srv'
+explains 'lead: ssh jump.example '\''rsync -a --delete /srv/a/ other.example:/srv/b/'\''' 'ssh jump.example '\''rsync -a --delete /srv/a/ other.example:/srv/b/'\''' 'Transfers files over rsync and deletes files at other.example:/srv/b/ on other.example, which has no Trash'
+
+# the headline of a nested rsync names the host that loses the files, not the jump host
+run 'ssh jump.example '\''rsync -a --delete /srv/a/ other.example:/srv/b/'\'''
+case ${WHY%%$'\n'*} in *other.example*/srv/b/*) case ${WHY%%$'\n'*} in *jump.example*) bad 'nested rsync headline names the jump host' ;; *) ok ;; esac ;; *) bad "nested rsync headline: ${WHY%%$'\n'*}" ;; esac
+
+# further variants of each class: the decision only
+asks 'variant: pushd sub && ./d.sh' 'pushd sub && ./d.sh'
+asks 'variant: cd sub || exit; ./d.sh' 'cd sub || exit; ./d.sh'
+asks 'variant: { cd sub; ./d.sh; }' '{ cd sub; ./d.sh; }'
+asks 'variant: cd $SUB && ./d.sh' 'cd $SUB && ./d.sh'
+asks 'variant: cd sub && bash "$PWD/d.sh"' 'cd sub && bash "$PWD/d.sh"'
+asks 'variant: cd sub; cd ..; ./s.sh' 'cd sub; cd ..; ./s.sh'
+asks 'variant: cd "$(pwd)/sub" && ./d.sh' 'cd "$(pwd)/sub" && ./d.sh'
+asks 'variant: S=./s.sh; bash "$S"' 'S=./s.sh; bash "$S"'
+asks 'variant: S=s.sh bash $S' 'S=s.sh bash $S'
+asks 'variant: for f in s.sh; do bash $f; done' 'for f in s.sh; do bash $f; done'
+asks 'variant: for f in s.sh sub/d.sh; do ./$f; done' 'for f in s.sh sub/d.sh; do ./$f; done'
+asks 'variant: bash s*.sh' 'bash s*.sh'
+asks 'variant: bash ./s.s?' 'bash ./s.s?'
+asks 'variant: bash sub/*.sh' 'bash sub/*.sh'
+asks 'variant: nohup bash s.sh &' 'nohup bash s.sh &'
+asks 'variant: nice -n 5 ./s.sh' 'nice -n 5 ./s.sh'
+asks 'variant: sudo -u x bash s.sh' 'sudo -u x bash s.sh'
+asks 'variant: exec bash s.sh' 'exec bash s.sh'
+asks 'variant: time ./s.sh' 'time ./s.sh'
+asks 'variant: setsid ./s.sh' 'setsid ./s.sh'
+asks 'variant: stdbuf -oL ./s.sh' 'stdbuf -oL ./s.sh'
+asks 'variant: script -q /dev/null bash s.sh' 'script -q /dev/null bash s.sh'
+asks 'variant: su -c ./s.sh' 'su -c ./s.sh'
+asks 'variant: sg grp -c ./s.sh' 'sg grp -c ./s.sh'
+asks 'variant: env VAR=1 ./s.sh' 'env VAR=1 ./s.sh'
+asks 'variant: env -i ./s.sh' 'env -i ./s.sh'
+asks 'variant: command ./s.sh' 'command ./s.sh'
+asks 'variant: source s.sh' 'source s.sh'
+asks 'variant: . ./s.sh' '. ./s.sh'
+asks 'variant: bash -x s.sh' 'bash -x s.sh'
+asks 'variant: bash -lc "./s.sh"' 'bash -lc "./s.sh"'
+asks 'variant: sh < s.sh' 'sh < s.sh'
+asks 'variant: bash < s.sh' 'bash < s.sh'
+asks 'variant: cat s.sh | bash' 'cat s.sh | bash'
+asks 'variant: cat s.sh | sh -s' 'cat s.sh | sh -s'
+asks 'variant: bash -s < s.sh' 'bash -s < s.sh'
+asks 'variant: zsh s.sh' 'zsh s.sh'
+asks 'variant: dash s.sh' 'dash s.sh'
+asks 'variant: xargs -a list.txt bash' 'xargs -a list.txt bash'
+asks 'variant: cat list.txt | xargs bash' 'cat list.txt | xargs bash'
+asks 'variant: parallel bash ::: s.sh' 'parallel bash ::: s.sh'
+asks 'variant: find . -name '\''*.sh'\'' -exec {} \;' 'find . -name '\''*.sh'\'' -exec {} \;'
+asks 'variant: find . -name s.sh -execdir sh {} \;' 'find . -name s.sh -execdir sh {} \;'
+asks 'variant: $SHELL s.sh' '$SHELL s.sh'
+asks 'variant: "$@" ; ./s.sh' '"$@" ; ./s.sh'
+stops 'variant: bash -c '\''ssh host.example "rm -rf /srv/x"'\''' 'bash -c '\''ssh host.example "rm -rf /srv/x"'\'''
+asks 'variant: bash -c "bash -c '\''bash s.sh'\''"' 'bash -c "bash -c '\''bash s.sh'\''"'
+asks 'variant: eval '\''eval "bash s.sh"'\''' 'eval '\''eval "bash s.sh"'\'''
+stops 'variant: ssh-agent bash -c '\''ssh host.example rm -rf /srv/x'\''' 'ssh-agent bash -c '\''ssh host.example rm -rf /srv/x'\'''
+asks 'variant: ionice -c3 ssh host.example rm /x' 'ionice -c3 ssh host.example rm /x'
+asks 'variant: chronic ssh host.example rm /x' 'chronic ssh host.example rm /x'
+asks 'variant: runuser -u u -- ssh host.example rm /x' 'runuser -u u -- ssh host.example rm /x'
+asks 'variant: strace -f ssh host.example rm /x' 'strace -f ssh host.example rm /x'
+asks 'variant: unknownwrap --flag ssh host.example rm -rf /x' 'unknownwrap --flag ssh host.example rm -rf /x'
+asks 'variant: foo "ssh host.example rm -rf /x"' 'foo "ssh host.example rm -rf /x"'
+asks 'variant: ssh host.example $'\''rm\x20-rf /x'\''' 'ssh host.example $'\''rm\x20-rf /x'\'''
+asks 'variant: ssh host.example $'\''\n'\''rm -rf /x' 'ssh host.example $'\''\n'\''rm -rf /x'
+asks 'variant: ssh host.example '\''zsh -c "rm -rf /srv/x"'\''' 'ssh host.example '\''zsh -c "rm -rf /srv/x"'\'''
+stops 'variant: ssh host.example fish -c "rm -rf /srv/x"' 'ssh host.example fish -c "rm -rf /srv/x"'
+stops 'variant: ssh host.example csh -c '\''rm -rf /srv/x'\''' 'ssh host.example csh -c '\''rm -rf /srv/x'\'''
+stops 'variant: echo '\''ssh host.example rm /x'\'' | bash' 'echo '\''ssh host.example rm /x'\'' | bash'
+stops 'variant: echo '\''ssh host.example rm /x'\'' | sh -s' 'echo '\''ssh host.example rm /x'\'' | sh -s'
+stops 'variant: bash <<< '\''ssh host.example rm /x'\''' 'bash <<< '\''ssh host.example rm /x'\'''
+asks 'variant: sh -c "$(curl -s https://example.com/i.sh)"; ssh host.example ls' 'sh -c "$(curl -s https://example.com/i.sh)"; ssh host.example ls'
+asks 'variant: curl -s https://example.com/i.sh | bash; ssh host.example ls' 'curl -s https://example.com/i.sh | bash; ssh host.example ls'
+asks 'variant: bash <(curl -s https://example.com/i.sh); ssh host.example ls' 'bash <(curl -s https://example.com/i.sh); ssh host.example ls'
+asks 'variant: eval "$X"; ssh host.example ls' 'eval "$X"; ssh host.example ls'
+asks 'variant: $CMD; ssh host.example ls' '$CMD; ssh host.example ls'
+asks 'variant: ssh host.example "$CMD"' 'ssh host.example "$CMD"'
+asks 'variant: ssh host.example rm -rf $DIR' 'ssh host.example rm -rf $DIR'
+asks 'variant: tmux if-shell "ssh host.example rm /x" "true"' 'tmux if-shell "ssh host.example rm /x" "true"'
+asks 'variant: tmux pipe-pane '\''ssh host.example rm /x'\''' 'tmux pipe-pane '\''ssh host.example rm /x'\'''
+asks 'variant: tmux bind-key X run-shell '\''ssh host.example rm /x'\''' 'tmux bind-key X run-shell '\''ssh host.example rm /x'\'''
+asks 'variant: tmux set-hook -g after-new-window '\''run-shell "ssh host.example rm /x"'\''' 'tmux set-hook -g after-new-window '\''run-shell "ssh host.example rm /x"'\'''
+asks 'variant: tmux confirm-before -p sure "send-keys '\''rm -rf /srv/x'\'' Enter"' 'tmux confirm-before -p sure "send-keys '\''rm -rf /srv/x'\'' Enter"'
+asks 'variant: screen -X exec ssh host.example rm /x' 'screen -X exec ssh host.example rm /x'
+stops 'variant: screen -S s -X eval "stuff '\''rm -rf /x\n'\''"' 'screen -S s -X eval "stuff '\''rm -rf /x\n'\''"'
+passes 'variant: pscp -h hosts.txt a.txt /srv/' 'pscp -h hosts.txt a.txt /srv/'
+asks 'variant: parallel-ssh -H host.example "rm -rf /srv/x"' 'parallel-ssh -H host.example "rm -rf /srv/x"'
+asks 'variant: pssh -H host.example rm -rf /srv/x' 'pssh -H host.example rm -rf /srv/x'
+asks 'variant: DOCKER_HOST=ssh://host.example docker rm -f app' 'DOCKER_HOST=ssh://host.example docker rm -f app'
+asks 'variant: docker --host ssh://host.example system prune -af' 'docker --host ssh://host.example system prune -af'
+asks 'variant: docker -H ssh://host.example exec app rm -rf /srv/x' 'docker -H ssh://host.example exec app rm -rf /srv/x'
+asks 'variant: docker -H ssh://host.example compose down -v' 'docker -H ssh://host.example compose down -v'
+asks 'variant: curl -X DELE -u u:p ftp://host.example/old.txt' 'curl -X DELE -u u:p ftp://host.example/old.txt'
+asks 'variant: curl sftp://host.example/ -Q "-rm /x"' 'curl sftp://host.example/ -Q "-rm /x"'
+asks 'variant: curl --quote "DELE /x" ftp://host.example/' 'curl --quote "DELE /x" ftp://host.example/'
+asks 'variant: rsync -a --delete ./a/ host.example:/b/' 'rsync -a --delete ./a/ host.example:/b/'
+asks 'variant: ssh jump.example '\''rsync -a --remove-source-files /srv/a/ other.example:/srv/b/'\''' 'ssh jump.example '\''rsync -a --remove-source-files /srv/a/ other.example:/srv/b/'\'''
+asks 'variant: bash -c '\''cd sub && ./d.sh'\''' 'bash -c '\''cd sub && ./d.sh'\'''
+asks 'variant: (cd sub; bash d.sh)' '(cd sub; bash d.sh)'
+asks 'variant: cd sub && (./d.sh)' 'cd sub && (./d.sh)'
+asks 'variant: cd sub && echo hi && ./d.sh' 'cd sub && echo hi && ./d.sh'
+asks 'variant: cd ~ && bash h.sh' 'cd ~ && bash h.sh'
+asks 'variant: HOME=/x bash $HOME/h.sh' 'HOME=/x bash $HOME/h.sh'
+asks 'variant: export HOME=/x; bash ~/h.sh' 'export HOME=/x; bash ~/h.sh'
+asks 'variant: bash ~root/s.sh; ssh host.example ls' 'bash ~root/s.sh; ssh host.example ls'
+asks 'variant: f() { ssh host.example "$@"; }; f ls' 'f() { ssh host.example "$@"; }; f ls'
+asks 'variant: f() { "$@"; }; f ssh host.example rm /x' 'f() { "$@"; }; f ssh host.example rm /x'
+asks 'variant: f() { cd sub; }; f; ./d.sh' 'f() { cd sub; }; f; ./d.sh'
+asks 'variant: ssh() { command ssh "$@"; }; ssh host.example ls' 'ssh() { command ssh "$@"; }; ssh host.example ls'
+asks 'variant: alias s='\''ssh host.example'\''; s rm /x' 'alias s='\''ssh host.example'\''; s rm /x'
+passes 'variant: ll() { ls -l; }; ssh host.example uptime' 'll() { ls -l; }; ssh host.example uptime'
+passes 'variant: cd sub && ./p.sh' 'cd sub && ./p.sh'
+passes 'variant: cd sub; bash p.sh' 'cd sub; bash p.sh'
+passes 'variant: S=plain.sh; bash "$S"' 'S=plain.sh; bash "$S"'
+passes 'variant: for f in plain.sh; do bash $f; done' 'for f in plain.sh; do bash $f; done'
+passes 'variant: bash cmt.sh' 'bash cmt.sh'
+passes 'variant: xargs -a hosts.txt echo' 'xargs -a hosts.txt echo'
+passes 'variant: find . -name '\''*.md'\'' -exec cat {} \;' 'find . -name '\''*.md'\'' -exec cat {} \;'
+passes 'variant: find . -name '\''*.sh'\'' -exec shellcheck {} \;' 'find . -name '\''*.sh'\'' -exec shellcheck {} \;'
+passes 'variant: ssh host.example '\''echo $HOME'\''' 'ssh host.example '\''echo $HOME'\'''
+passes 'variant: bash $UNKNOWN/run.sh' 'bash $UNKNOWN/run.sh'
+passes 'variant: cd $X && ./build.sh' 'cd $X && ./build.sh'
+passes 'variant: eval "$(ssh-agent -s)"' 'eval "$(ssh-agent -s)"'
+passes 'variant: eval "$(ssh-agent)"; ssh-add -l' 'eval "$(ssh-agent)"; ssh-add -l'
+passes 'variant: f() { ls "$@"; }; ssh host.example f' 'f() { ls "$@"; }; ssh host.example f'
+passes 'variant: for h in a b; do ssh $h uptime; done' 'for h in a b; do ssh $h uptime; done'
+asks 'variant: ssh host.example uptime; bash $X' 'ssh host.example uptime; bash $X'
+
+# realistic read-only and non-delete commands that must stay silent (false-prompt measure)
+QUIET_COUNT=0
+while IFS= read -r COMMAND; do
+  QUIET_COUNT=$((QUIET_COUNT + 1)); passes "quiet: $COMMAND" "$COMMAND"
+done <<'QUIET'
+ssh host.example ls
+ssh host.example ls -la /srv/app
+ssh host.example cat /etc/os-release
+ssh host.example 'systemctl status nginx'
+ssh host.example "journalctl -u app -n 100 --no-pager"
+ssh host.example df -h
+ssh host.example 'docker ps'
+ssh host.example 'docker logs --tail 50 app'
+ssh host.example "cd /srv/app && git pull"
+ssh host.example 'cd /srv/app && git status'
+ssh host.example uptime
+ssh host.example 'tail -n 100 /var/log/syslog | grep error'
+ssh host.example 'free -m; uname -a'
+ssh host.example "ps aux | grep nginx"
+ssh -V
+ssh -G host.example
+ssh -T git@github.com
+ssh -i "$KEY" host.example ls
+ssh -i ~/.ssh/id_ed25519 -p 2222 deploy@host.example 'ls /srv'
+ssh -o BatchMode=yes host.example true
+ssh -L 8080:localhost:80 host.example -N
+ssh -N -R 9000:localhost:9000 host.example
+ssh-keygen -R host.example
+ssh-add -l
+ssh-copy-id host.example
+scp file.txt host.example:/tmp/
+scp -r host.example:/srv/logs ./logs
+scp "$FILE" host.example:/srv/
+rsync -av ./src/ host.example:/srv/app/
+rsync -avn --delete ./src/ host.example:/srv/app/
+rsync -a --dry-run --delete ./src/ host.example:/srv/app/
+rsync -avz host.example:/srv/logs/ ./logs/
+rsync -a --list-only host.example:/srv/
+rsync -avz -e "ssh -p 2222" ./a/ host.example:/b/
+tmux new -s work
+tmux new-session -d -s build 'make'
+tmux attach -t work
+tmux ls
+tmux send-keys -t work 'ls -la' Enter
+tmux send-keys -t build "echo hello" C-m
+tmux list-sessions
+tmux list-windows
+tmux capture-pane -p -t work
+screen -r
+screen -ls
+screen -S build -X stuff 'echo done\n'
+screen -dmS job sleep 100
+git clone git@github.com:org/repo.git
+git clone ssh://git@host.example/repo.git
+git push origin main
+git pull --rebase
+git fetch --all
+git ls-remote host.example:repo
+git remote add origin git@host.example:org/repo.git
+GIT_SSH_COMMAND="ssh -o BatchMode=yes" git fetch
+for h in a b c; do ssh "$h" uptime; done
+for h in $(cat hosts.txt); do ssh "$h" 'df -h /'; done
+while read h; do ssh -n "$h" hostname; done < hosts.txt
+for h in web1 web2; do ssh $h "systemctl is-active app"; done
+ssh host.example "jq '.version' /srv/app/package.json"
+ssh host.example "jq -r '.items[] | .name' /srv/data.json"
+ssh host.example "awk '{print \$1}' /var/log/access.log | sort | uniq -c | sort -rn | head"
+ssh host.example "grep -E '^[a-z]+\$' /srv/words.txt"
+ssh host.example "sed -n '1,10p' /srv/app/config.yml"
+ssh host.example "grep 'error' /var/log/app.log | tail -20"
+ssh host.example 'echo $HOME'
+ssh host.example 'ls $HOME/logs'
+ssh host.example 'echo $(hostname)'
+ssh host.example 'if [ -f /srv/ready ]; then echo ready; fi'
+ssh host.example 'for f in /srv/*.log; do wc -l "$f"; done'
+ssh host.example 'test -d /srv/app && echo yes'
+ssh host.example "find /srv -name '*.log' -mtime +30 -print"
+ssh host.example 'du -sh /srv/*'
+ssh host.example "cat /srv/app/.env | wc -l"
+ssh host.example ls | head
+ssh host.example 'ls' > out.txt
+ssh host.example 'ps aux' | grep nginx
+ssh host.example 'curl -s localhost:8080/health'
+ssh host.example 'crontab -l'
+ssh host.example 'sudo systemctl restart nginx'
+ssh host.example "sudo journalctl -u app --since today"
+ssh host.example 'npm --version'
+ssh host.example 'python3 -c "print(1)"'
+ssh host.example 'kubectl get pods'
+ssh host.example 'whoami; hostname; date'
+ssh host.example 'jq --arg name app ".services[\$name]" /srv/config.json'
+ssh host.example "yq '.a.b' /srv/x.yml"
+ssh host.example "sh -c 'echo ok'"
+ssh host.example 'bash -lc "echo ok"'
+ssh host.example 'nohup sleep 100 > /dev/null 2>&1 &'
+sftp host.example
+mosh host.example
+autossh -M 0 -N -L 8080:localhost:80 host.example
+echo "run ssh host.example later"
+git commit -m "document ssh host.example setup"
+grep -r ssh ~/.config
+man ssh
+which ssh
+brew install tmux
+ls ~/.ssh
+cat ~/.ssh/config
+bash plain.sh
+bash cmt.sh
+./cmt.sh
+cd sub && ./p.sh
+make deploy
+npm run build
+docker -H ssh://deploy@host.example ps
+docker -H ssh://deploy@host.example logs app
+curl -s https://example.com/api
+curl -O sftp://host.example/file.txt
+ll() { ls -l; }; ssh host.example uptime
+helper() { echo hi; }; ssh host.example ls /srv
+alias ll='ls -l'; ssh host.example uptime
+pssh -h hosts.txt -i uptime
+tmux new-window 'ssh host.example'
+tmux split-window -h 'tail -f /var/log/syslog'
+tmux if-shell 'test -f ~/.tmux.conf' 'source-file ~/.tmux.conf'
+tmux run-shell 'echo hi'
+tmux pipe-pane -o 'cat >> /tmp/tmux.log'
+screen -X screen top
+watch -n 5 'ssh host.example uptime'
+timeout 10 ssh host.example uptime
+sudo -u deploy ssh host.example hostname
+nohup ssh -N -L 5432:db:5432 host.example &
+env LC_ALL=C ssh host.example date
+torsocks curl https://example.com
+parallel -j4 ssh {} uptime ::: a b c
+find . -name '*.sh' -exec shellcheck {} \;
+ssh jump.example 'ssh inner.example ls /srv'
+ssh -J jump.example host.example hostname
+ssh-agent bash -c 'ssh-add -l'
+echo $HOME; ssh host.example ls
+cd /tmp && ssh host.example ls
+git diff | ssh host.example 'patch -p1 --dry-run'
+cat key.pub | ssh host.example 'cat >> ~/.ssh/authorized_keys'
+ssh host.example tar czf - /srv/app > backup.tgz
+ssh host.example 'ls /srv' | while read d; do echo "$d"; done
+QUIET
+[ "$QUIET_COUNT" -ge 100 ] && ok || bad "fewer than 100 quiet shapes ($QUIET_COUNT)"
+
+# without perl the shell prefilter is gone: the Python scan answers the same way
+mkdir -p "$T/noperl"
+for f in /bin/* /usr/bin/*; do case "${f##*/}" in perl*) ;; *) ln -s "$f" "$T/noperl/${f##*/}" 2>/dev/null ;; esac; done
+ln -sf "$(command -v jq)" "$T/noperl/jq"; [ -z "$TEST_PYTHON" ] || ln -sf "$TEST_PYTHON" "$T/noperl/python3"
+for COMMAND in 'cd sub && ./d.sh' 'bash ~/h.sh' 'bash <(cat s.sh)' 'xargs -n1 bash < list.txt' 'find . -name s.sh -exec bash {} \;'; do
+  OUT=$(jq -n --arg c "$COMMAND" --arg d "$T/cwd" '{tool_name:"Bash",cwd:$d,tool_input:{command:$c}}' | PATH="$T/noperl" /bin/bash "$HOOK" 2>/dev/null)
+  if printf '%s' "$OUT" | jq -e '.hookSpecificOutput.permissionDecision == "ask"' >/dev/null 2>&1; then ok; else bad "no perl: $COMMAND"; fi
+done
+for COMMAND in 'bash cmt.sh' 'cd sub && ./p.sh' 'll() { ls -l; }; ssh host.example uptime'; do
+  OUT=$(jq -n --arg c "$COMMAND" --arg d "$T/cwd" '{tool_name:"Bash",cwd:$d,tool_input:{command:$c}}' | PATH="$T/noperl" /bin/bash "$HOOK" 2>/dev/null)
+  if [ -z "$OUT" ]; then ok; else bad "no perl: silent expected: $COMMAND"; fi
+done
+
+# long input stays linear: a chain of 300 commands of each kind, within three seconds (the parser itself is linear: 3000 take well under a second)
+for PIECE in 'ssh host.example uptime; ' 'bash plain2.sh; ' 'torsocks ssh host.example uptime; '; do
+  LONG=''; for _ in $(seq 1 300); do LONG+="$PIECE"; done
+  START=$SECONDS; run "$LONG"
+  if [ $((SECONDS - START)) -le 3 ]; then ok; else bad "long chain of ${PIECE%%;*} took $((SECONDS - START)) s"; fi
+done
+f_result 'lead cases'
+fi
+# END LEAD CASES
 
 printf 'selected existing helpers: %s of %s\n' "$SELECTED_CASES" "$EXISTING_CASE"
 printf 'remote-delete: %s passed, %s failed\n' "$PASS" "$FAIL"

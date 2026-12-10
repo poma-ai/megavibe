@@ -1630,22 +1630,31 @@ _rd_gate() {
 _rd_trash_ready() { command -v rmtrash &>/dev/null; }      # the same condition rm-to-trash.sh uses
 # ---------------------------------------------------------------------------
 # Remote deletes and unresolved remote operations ask for permission: no remote Trash.
-# Parse literal commands and readable local input, without emulating function/alias
-# expansion or directory changes. A visible transport plus unresolved input, a parser
-# failure, or the recursion limit asks. Existing local real-delete denials still win.
-# Inspect ssh/autossh/mosh, sftp/lftp, deleting rsync operations, and tmux/screen input.
+# Parse literal commands and readable local input. Functions and aliases are not expanded
+# (one that can matter asks); a literal cd is followed for script paths, as are ~, $HOME and
+# $PWD. A transport reachable from the line (as a command, behind a launcher, in a script the
+# line runs or names) plus unresolved input, a parser failure, or the recursion limit asks.
+# Existing local real-delete denials still win.
+# Inspect ssh/autossh/mosh, sftp/lftp, pssh-style tools, curl on sftp/ftp URLs, docker over
+# ssh, deleting rsync operations, and tmux/screen input.
 # Each ask starts with a short explanation, followed by findings and the command.
 # User startup files and SSH configuration are outside this command-text boundary.
 # ---------------------------------------------------------------------------
 _RD_LOCAL=0; _RD_REMOTE=0; _RD_CONTEXT=""
 [ "${MEGAVIBE_ALLOW_REAL_DELETE:-0}" != "1" ] && _rd_trash_ready && _rd_gate && _RD_LOCAL=1
 # A linear literal-word prefilter avoids starting Python for transport-free
-# scripts. Python applies the command-position script gate with its shared
-# resolver; missing/broken Python keeps this conservative file-content evidence.
+# scripts. It over-approximates the files a line can run: every word and sub-word that
+# names a file, relative to the directory and to each directory a cd names (an unresolved
+# cd tries the parent and the subdirectories), with ~, $HOME, $PWD, simple NAME=value and
+# for-loop variables and globs expanded, and the words of such a file once more (a script
+# list). Python applies the exact analysis; findings count only where a transport is reachable.
 # No command or file is evaluated. Reads are bounded to one MiB per file.
 _rd_local_script_has_transport() {
   _RD_CONTEXT=$(printf '%s' "$COMMAND" | RD_CWD="${_TRASH_CWD:-.}" perl -e '
+    use File::Glob qw(bsd_glob);
     local $/; my $text = <STDIN>;
+    my $home = $ENV{HOME}; $home = "" unless defined $home;
+    my $cwd = $ENV{RD_CWD}; $cwd = "." unless defined $cwd && length($cwd);
     my (@words, $word, $quote); $word = ""; $quote = "";
     for (my $i = 0; $i < length($text); $i++) {
       my $c = substr($text, $i, 1);
@@ -1663,25 +1672,111 @@ _rd_local_script_has_transport() {
       } else { $word .= $c; }
     }
     push @words, $word if length($word);
-    for my $p (@words) {
-      next if $p =~ /[\$`*?\[]/;
-      $p = "$ENV{RD_CWD}/$p" unless $p =~ m{^/};
-      next unless -f $p && -s $p <= 1048576;
-      open my $f, "<", $p or next;
-      my $body = <$f>; close $f;
-      if ($body =~ /ssh|sftp|lftp|rsync|tmux|mosh|screen/i) {
-        print substr($body, 0, 3000); exit 0;
+    my @all;
+    for my $w (@words) {
+      push @all, $w;
+      push @all, grep { length } split(/[\s;&|<>()`"\x27]+/, $w) if $w =~ /[\s;&|<>()`"\x27]/;
+    }
+    my (%var, %multi);
+    for my $w (@all) { $var{$1} = $2 if $w =~ /^([A-Za-z_]\w*)=(.+)$/s; }
+    for (my $n = 0; $n + 2 < @all; $n++) {
+      next unless $all[$n] eq "for" && $all[$n + 2] eq "in";
+      my @vals;
+      for (my $m = $n + 3; $m < @all && $all[$m] ne "do"; $m++) { push @vals, $all[$m]; }
+      $multi{$all[$n + 1]} = [@vals];
+    }
+    sub xps {
+      my ($p) = @_; my @r = ($p);
+      for my $round (1 .. 2) {
+        my @n;
+        for my $q (@r) {
+          if ($q =~ /\$(?:\{(\w+)\}|(\w+))/) {
+            my $nm = defined($1) ? $1 : $2;
+            my @vals = exists $multi{$nm} ? @{$multi{$nm}} : exists $var{$nm} ? ($var{$nm}) : ();
+            if (@vals && $nm ne "HOME" && $nm ne "PWD") {
+              for my $v (@vals) { (my $t = $q) =~ s/\$(?:\{\Q$nm\E\}|\Q$nm\E\b)/$v/; push @n, $t; }
+              next;
+            }
+          }
+          push @n, $q;
+        }
+        @r = @n; splice(@r, 20) if @r > 20;
+      }
+      return @r;
+    }
+    sub xp {
+      my ($p) = @_;
+      if ($p =~ s{^(?:\$HOME|\$\{HOME\}|~)(?=/|$)}{$home}) { }
+      elsif ($p =~ s{^(?:\$PWD|\$\{PWD\}|~\+)(?=/|$)}{$cwd}) { }
+      return undef if $p =~ /^~/ || $p =~ /[\$`]/;
+      return $p;
+    }
+    my @bases = ($cwd);
+    for (my $n = 0; $n < @all; $n++) {
+      next unless $all[$n] eq "cd" || $all[$n] eq "pushd";
+      for my $t (($n + 1 < @all ? $all[$n + 1] : ()), "~") {
+        for my $e (xps($t)) {
+          my $p = xp($e);
+          if (!defined $p) {
+            push @bases, "$cwd/..";
+            if (opendir(my $d, $cwd)) { my @sd = grep { !/^\./ && -d "$cwd/$_" } readdir($d); closedir $d; splice(@sd, 40) if @sd > 40; push @bases, map { "$cwd/$_" } @sd; }
+            next;
+          }
+          next unless length($p);
+          if ($p =~ m{^/}) { push @bases, $p; }
+          else { my @cur = @bases; push @bases, map { "$_/$p" } @cur; }
+        }
+      }
+      splice(@bases, 64) if @bases > 64;
+    }
+    sub body {
+      my ($p) = @_;
+      return undef unless -f $p && -s $p <= 1048576;
+      open(my $f, "<", $p) or return undef;
+      my $b = <$f>; close $f;
+      return undef if !defined $b || index(substr($b, 0, 256), "\0") >= 0;
+      return $b;
+    }
+    sub hits { my ($b) = @_; return $b =~ /^(?![ \t]*#)[^\n]*\b(?:ssh|sftp|lftp|rsync|tmux|mosh|screen|autossh)\b/mi; }
+    sub cands {
+      my ($x) = @_; my @out;
+      for my $e0 (xps($x)) {
+        my @es = ($e0 =~ m{^(?:\$PWD|\$\{PWD\}|~\+)(?=/|$)}) ? map { (my $t = $e0) =~ s{^(?:\$PWD|\$\{PWD\}|~\+)}{$_}; $t } @bases : ($e0);
+        for my $e (@es) {
+          my $p = xp($e);
+          next unless defined $p && length($p) && $p !~ /^-/;
+          for my $q ($p =~ m{^/} ? ($p) : map { "$_/$p" } @bases) {
+            if ($q =~ /[*?\[]/) { my @g = bsd_glob($q); splice(@g, 20) if @g > 20; push @out, @g; } else { push @out, $q; }
+          }
+        }
+      }
+      return @out;
+    }
+    my $seen = 0;
+    for my $x (@all) {
+      for my $p (cands($x)) {
+        if (++$seen > 400) { print ""; exit 0; }
+        my $b = body($p); next unless defined $b;
+        if (hits($b)) { print substr($b, 0, 3000); exit 0; }
+        my @ws = split(" ", $b); splice(@ws, 200) if @ws > 200;
+        for my $y (@ws) {
+          for my $q (cands($y)) {
+            if (++$seen > 400) { print ""; exit 0; }
+            my $c = body($q);
+            if (defined $c && hits($c)) { print substr($c, 0, 3000); exit 0; }
+          }
+        }
       }
     }
     exit 1;
   ' 2>/dev/null)
 }
-_RD_PROBE=0
+_RD_PROBE=0; _RD_FILEHIT=0
 case $_TE in
-  *ssh*|*sftp*|*lftp*|*rsync*|*tmux*|*mosh*|*screen*) _RD_REMOTE=1 ;;
+  *ssh*|*ftp*|*rsync*|*tmux*|*mosh*|*screen*|*scp:*|*pdsh*|*pdcp*|*clush*|*rsh*|*remsh*|*dsh*) _RD_REMOTE=1 ;;
   *sh*|*/*|*source*|*'. '*)
     if command -v perl &>/dev/null; then
-      _rd_local_script_has_transport && _RD_REMOTE=1
+      _rd_local_script_has_transport && { _RD_REMOTE=1; _RD_FILEHIT=1; }
     else
       _RD_PROBE=1
     fi ;;
@@ -1741,6 +1836,8 @@ _rd_remote_ask() {    # $1: host<TAB>finding<TAB>paths; $2: optional parser fail
        "Sends keystrokes to " + $transport + " window " + (if $pane == "" then "with an unresolved target" else $pane end) + "; the keystrokes could not be decoded."
      elif ($transport == "tmux" or $transport == "screen") and ($findings | contains("resolved")) then
        "Sends input to " + $transport + " window " + (if $pane == "" then "with an unresolved target" else $pane end) + "; the input could not be resolved."
+     elif $findings | test("a shell (reads|runs|is given)") then
+       "Runs a shell on input the guard cannot read (a substitution, a pipe or xargs) while a remote connection is reachable from this line; what it sends could not be checked."
      elif $findings | test("parse|recursion|resolved|nested|INCOMPLETE") then
        "Uses " + $transport + " to " + $host + "; " +
        (if $findings | test("recursion|nested") then "the commands are too deeply nested to check"
@@ -1994,7 +2091,7 @@ class Cmd(list):
         list.__init__(self, *a); self.hs = []
 
 
-SHELL_NAMES = {"sh", "bash", "zsh", "dash", "ksh"}
+SHELL_NAMES = {"sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh"}
 
 
 def cmd_words(text):
@@ -2526,13 +2623,51 @@ def remote_command_start(w, inspect_paths=False):
     return None
 
 
+ANSI_ESC = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v",
+            "\\": "\\", "\x27": "\x27", "\"": "\"", "?": "?"}
+
+
+def ansi_c(text):
+    """Decode the $'...' words outside other quotes into the single-quoted word bash makes of them,
+    so $'\t'word is a tab followed by word, not a backslash. Other text is returned as it is."""
+    if "$\x27" not in text: return text
+    out, i, n, q = [], 0, len(text), None
+    while i < n:
+        c = text[i]
+        if q == "\x27":
+            out.append(c); q = None if c == "\x27" else q; i += 1; continue
+        if q == "\"":
+            if c == "\\" and i + 1 < n: out.append(text[i:i + 2]); i += 2; continue
+            out.append(c); q = None if c == "\"" else q; i += 1; continue
+        if c == "\\" and i + 1 < n: out.append(text[i:i + 2]); i += 2; continue
+        if c == "$" and text[i + 1:i + 2] == "\x27":
+            j, buf = i + 2, []
+            while j < n and text[j] != "\x27":
+                if text[j] == "\\" and j + 1 < n:
+                    e = text[j + 1]
+                    m = re.match(r"[0-7]{1,3}", text[j + 1:]) if e in "01234567" else None
+                    x = re.match(r"x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}", text[j + 1:])
+                    if m: buf.append(chr(int(m.group(0), 8) & 255)); j += 1 + len(m.group(0)); continue
+                    if x:
+                        try: buf.append(chr(int(x.group(0)[1:], 16)))
+                        except ValueError: buf.append("?")
+                        j += 1 + len(x.group(0)); continue
+                    buf.append(ANSI_ESC.get(e, "\\" + e)); j += 2; continue
+                buf.append(text[j]); j += 1
+            out.append("\x27" + "".join(buf).replace("\x00", "").replace("\x27", "\x27\\\x27\x27") + "\x27")
+            i = j + 1; continue
+        if c in "\x27\"": q = c
+        out.append(c); i += 1
+    return "".join(out)
+
+
 def segs(text, bodies=None):
     """The simple commands of a shell text, in order: (words, the operator before it, [(redirection, target)]).
     A newline ends a command only outside quotes: inside a quoted word it belongs to the text that
     word carries (a remote script), which is parsed on its own, comments included. An escaped \\; is
     a word (find's terminator), not a separator. Each heredoc redirection gets its own body, in order
     of appearance, as ("<<body", text)."""
-    t, subs = mask_subs(re.sub(r"(?<![\\\w$])\$(?=\x27)", "", text.replace("\\\n", "")))
+    t, subs = mask_subs(ansi_c(text.replace("\\\n", "")))
     inq = quoted_mask(t)
     # both only outside quotes: inside a quoted word they belong to the text that word carries
     def piece(k, c):
@@ -2625,16 +2760,60 @@ def shell_reads_stdin(w):
     return shell_input(w)[0] == "stdin"
 
 
-def read_local(path, cwd):
-    """A local file's text, or None when the guard cannot know it (a variable, a glob, missing, not a
-    regular file, too big, a relative path after a cd, a path on the other host)."""
+class Chg(str):
+    """The directory a literal cd moved to: paths resolve against it, and messages say it changed."""
+
+
+def changed(cwd):
+    return cwd is MOVED or isinstance(cwd, Chg)
+
+
+HOME_DIR = os.environ.get("HOME") or os.path.expanduser("~")
+HOME_OK = [True]      # False once the command assigns HOME or PWD: ~ and $HOME no longer name the hook's own
+
+
+def expand_word(path, cwd):
+    """A literal path word with its leading ~, $HOME, ${HOME}, $PWD, ${PWD} expanded; None when it still
+    holds anything the guard cannot know (another variable, a glob, ~user, a substitution) or when the
+    command itself changed HOME or PWD."""
     if cwd is REMOTE_FILE: return None
-    if path == "/dev/null": return ""
-    if re.search(r"[$*?`\[<(]", path): return None
-    p = os.path.expanduser(path)
+    p = path
+    m = re.match(r"^(\$HOME|\$\{HOME\}|~|\$PWD|\$\{PWD\}|~\+)(?=/|$)", p)
+    if m:
+        tok = m.group(1)
+        if tok in ("$PWD", "${PWD}", "~+"):
+            if cwd is MOVED or cwd is REMOTE_FILE or not HOME_OK[0]: return None
+            base = str(cwd) or os.getcwd()
+        else:
+            if not HOME_OK[0]: return None
+            base = HOME_DIR
+        p = base + p[len(tok):]
+    elif p.startswith("~"):
+        e = os.path.expanduser(p)
+        if e == p or not HOME_OK[0]: return None
+        p = e
+    if re.search(r"[$*?`\[<(]", p): return None
+    return p
+
+
+def resolve_path(path, cwd):
+    """The local path a word names, or None when the guard cannot know it."""
+    if cwd is REMOTE_FILE: return None
+    p = expand_word(path, cwd)
+    if p is None: return None
     if not os.path.isabs(p):
         if cwd is MOVED: return None
         p = os.path.join(cwd or ".", p)
+    return p
+
+
+def read_local(path, cwd):
+    """A local file's text, or None when the guard cannot know it (a variable, a glob, missing, not a
+    regular file, too big, a relative path after a cd it could not follow, a path on the other host)."""
+    if cwd is REMOTE_FILE: return None
+    if path == "/dev/null": return ""
+    p = resolve_path(path, cwd)
+    if p is None: return None
     try:
         if not os.path.isfile(p) or os.path.getsize(p) > 1 << 20: return None
         with open(p, errors="replace") as f: return f.read()
@@ -2907,6 +3086,22 @@ def sed_dels(source, depth):
     return [("sed command: " + what, [source] + paths) for what, paths in found]
 
 
+JQ_DEFINES = {"--arg": 2, "--argjson": 2, "--slurpfile": 2, "--rawfile": 2}
+
+
+def jq_unresolved(args):
+    """The words of a jq/yq call that may hold a shell expansion. A $name the filter defines itself
+    with --arg/--argjson/--slurpfile/--rawfile (and jq's own $ENV, $ARGS) is jq text, not shell input;
+    the value given to such an option is data."""
+    names, rest, j = set(), [], 0
+    while j < len(args):
+        if args[j] in JQ_DEFINES and j + 2 < len(args):
+            names.add(args[j + 1]); j += 3; continue
+        rest.append(args[j]); j += 1
+    known = "|".join(re.escape(n) for n in names | {"ENV", "__loc__", "__prog_args", "ARGS"} if re.fullmatch(r"\w+", n))
+    return [re.sub(r"\$(?:" + known + r")\b", "", x) for x in rest]
+
+
 def script_dels(text, depth=0, inspect_unknown=True):
     """Deletes in a shell text that runs on the remote side: [(what, paths)]."""
     found = []
@@ -2926,7 +3121,7 @@ def script_dels(text, depth=0, inspect_unknown=True):
         fed = any(os.path.basename(x) in ("xargs", "parallel") for x in w[:i])
         if w[i] != "[" and re.search(r"[$`*?\[]", w[i]):
             found.append(("part of the remote command could not be resolved", []))
-        if b in {"jq", "yq"} and any(re.search(r"[$`]", a) for a in args):
+        if b in {"jq", "yq"} and any(re.search(r"[$`]", a) for a in jq_unresolved(args)):
             found.append(("the filter script could not be resolved", []))
         if inspect_unknown and remote_script_path(w[i]):
             found.append(("the guard cannot read a script stored on the remote host", [w[i]]))
@@ -2958,7 +3153,11 @@ def script_dels(text, depth=0, inspect_unknown=True):
             if r: found.append((r, [" ".join(w[i:])]))
         elif b == "rsync":
             dest, src, pos = rsync_dels(args)
-            if (dest or src) and len(pos) > 1: found.append(("rsync with a deleting option", [" ".join(w[i:])]))
+            # A remote destination (or source) is reported by the nested remote scan below, with the
+            # host that really loses the files; only a delete on THIS host is reported here.
+            far = lambda p: is_remote(p) or p.startswith("rsync://")
+            here = (dest and len(pos) > 1 and not far(pos[-1])) or (src and any(not far(p) for p in pos[:-1]))
+            if here and len(pos) > 1: found.append(("rsync with a deleting option", [" ".join(w[i:])]))
         elif b in ("tar", "gtar", "bsdtar"):
             if any(a.startswith("--remove-files") for a in args):
                 found.append(("tar --remove-files (deletes what it archived)", [" ".join(w[i:])]))
@@ -3101,19 +3300,86 @@ def screen_input(args):
     return ""
 
 
-def shell_uncertainty(text):
+FN_NAME = r"[^\s(){};&|]+"
+FN_DEF = re.compile(r"(?:^\s*|[;\n&|{}]\s*|\bfunction\s+)(" + FN_NAME + r")\s*\(\s*\)|\bfunction\s+(" + FN_NAME + r")")
+ALIAS_DEF = re.compile(r"(?:^|[;\n&|{}])\s*(?:(?:command|builtin)\s+(?:-p\s+)?)?alias\s+([^\s=]+)=(\S*)")
+# A function or alias matters to a remote command when its body parses to a transport, a launcher, a
+# directory change or an unreadable command word (fn_relevant), when its name is one, when it calls itself
+# or another such function, or when it is called with a launcher among its arguments.
+FN_TRANSPORT = re.compile(r"(?<![\w.-])(?:ssh|autossh|mosh|sftp|lftp|rsync|tmux|screen|pssh|parallel-ssh|pscp|prsync|pdsh|clush|sshpass)(?!\w)|ssh://|sftp://")
+
+
+def fn_body(plain, text, end):
+    """The text of the body that starts at plain[end:]: a brace or parenthesis group, else the rest."""
+    j = end
+    while j < len(plain) and plain[j] in " \t\n": j += 1
+    if j < len(plain) and plain[j] in "{(":
+        o, c, d, k = plain[j], "}" if plain[j] == "{" else ")", 0, j
+        while k < len(plain):
+            d += (plain[k] == o) - (plain[k] == c)
+            if d == 0: return text[j + 1:k]
+            k += 1
+        return text[j + 1:]
+    return text[j:]
+
+
+def shell_uncertainty(text, strict=True):
     """Recognise declarations, never expand aliases or execute function bodies.
     Bash permits function names beyond POSIX identifiers, including hyphens.
     A backslash suppresses alias expansion, not function lookup; command/builtin
     skip functions. None of those spellings makes a declaration safe to emulate.
-    """
+    strict: any declaration counts (a remote command text). Otherwise, in the local text, only a
+    declaration that can matter to a remote command does: its body holds a transport word, a launcher
+    or a directory change, its name is one, or it is called with a transport word among its arguments."""
     masked = quoted_mask(text)
     plain = "".join(" " if masked[i] else c for i, c in enumerate(text))
-    if re.search(r"(?:^\s*|[;\n&|{}]\s*|\bfunction\s+)[^\s(){};&|]+\s*\(\s*\)", plain) or re.search(r"\bfunction\s+[^\s(){};&|]+", plain):
-        return "a shell function is defined; what it sends could not be resolved"
-    if re.search(r"(?:^|[;\n&|{}])\s*(?:(?:command|builtin)\s+(?:-p\s+)?)?alias\s", plain):
-        return "a shell alias is defined; what it sends could not be resolved"
+    if strict:
+        if re.search(r"(?:^\s*|[;\n&|{}]\s*|\bfunction\s+)[^\s(){};&|]+\s*\(\s*\)", plain) or re.search(r"\bfunction\s+[^\s(){};&|]+", plain):
+            return "a shell function is defined; what it sends could not be resolved"
+        if re.search(r"(?:^|[;\n&|{}])\s*(?:(?:command|builtin)\s+(?:-p\s+)?)?alias\s", plain):
+            return "a shell alias is defined; what it sends could not be resolved"
+        return None
+    fns = [(m.group(1) or m.group(2), fn_body(plain, text, m.end())) for m in FN_DEF.finditer(plain)]
+    als = []
+    for m in ALIAS_DEF.finditer(plain):
+        value = text[m.start(2):m.end(2)]
+        if value[:1] in "\x27\"":      # the quoted value, in the original text
+            e = text.find(value[0], m.start(2) + 1)
+            value = text[m.start(2) + 1:e if e > 0 else len(text)]
+        als.append((m.group(1), value))
+
+    def called_with_launcher(name):
+        call = re.compile(r"(?:^|[;&|({\n])\s*[\"\x27]?" + re.escape(name) + r"[\"\x27]?\s+([^;&|\n]*)")
+        return any(re.search(r"(?:^|\s)[\"\x27]?(?:\S*/)?(?:" + "|".join(sorted(map(re.escape, STARTERS), key=len, reverse=True)) + r")(?![\w.-])", c.group(1))
+                   for c in call.finditer(text))
+
+    named = lambda n: n in STARTERS or bool(FN_TRANSPORT.search(n))
+    flagged_f = {n for n, body in fns if named(n) or fn_relevant(body) or called_with_launcher(n)
+                 or re.search(r"(?:^|[;&|({\n])\s*[\"\x27]?" + re.escape(n) + r"(?![\w-])", body)}
+    flagged_a = {n for n, value in als if named(n) or fn_relevant(value) or called_with_launcher(n)}
+    again = True
+    while again:      # a function that calls a flagged function or alias is flagged as well
+        again = False
+        for n, body in fns:
+            if n not in flagged_f and any(re.search(r"(?:^|[;&|({\n])\s*[\"\x27]?" + re.escape(x) + r"(?![\w-])", body) for x in flagged_f | flagged_a):
+                flagged_f.add(n); again = True
+    if flagged_f: return "a shell function is defined; what it sends could not be resolved"
+    if flagged_a: return "a shell alias is defined; what it sends could not be resolved"
     return None
+
+
+def fn_relevant(body):
+    """Whether a function body or alias value can start a transport, a shell or another launcher, change the
+    directory, or run a word the guard cannot read: the text is parsed, so `echo rsync` is data."""
+    ss = segs(heredocs(body)[0])
+    if ss is None: return True
+    for w, _, _ in ss:
+        i = remote_command_start(w)
+        if i is None: continue
+        b = os.path.basename(w[i])
+        if re.search(r"[$`]", w[i]) or b in STARTERS or b in ("cd", "pushd", "popd", "eval", "source", "."): return True
+        if b not in DATA_CMDS and any(not a.startswith("-") and os.path.basename(a) in STARTERS for a in w[i + 1:]): return True
+    return False
 
 
 TRANSPORTS = []
@@ -3129,56 +3395,240 @@ def deletion(row):
 
 
 def local_executable(path, cwd):
-    # Check absolute executables before reading their body (including big binaries).
-    if os.path.isabs(path) and not re.search(r"[$*?`\[<(]", path):
-        try:
-            if not os.path.isfile(path): return None
-            with open(path, "rb") as f: header = f.read(256)
-            if not re.match(rb"^#!\s*(?:/\S*/)?(?:env\s+(?:-S\s+)?)?(?:sh|bash|zsh|dash|ksh)(?:\s|$)", header):
-                return ""
-        except OSError:
-            return None
+    """The text of a local file the shell would run by name, or "" for a file that is not shell
+    (a binary, or a script with another interpreter), or None when the guard cannot know it."""
+    p = resolve_path(path, cwd)
+    if p is None: return None
+    try:
+        if not os.path.isfile(p): return None
+        with open(p, "rb") as f: header = f.read(256)
+    except OSError:
+        return None
+    if b"\0" in header: return ""
+    if header.startswith(b"#!") and not re.match(rb"^#!\s*(?:/\S*/)?(?:env\s+(?:-\S+\s+)*)?(?:sh|bash|zsh|dash|ksh|fish|csh|tcsh)(?:\s|$)", header):
+        return ""
     return read_local(path, cwd)
 
 
-def transport_gate(text, cwd, depth=0):
-    """Script gate = transport in command position, using the parser's resolver.
-    Read literal local inputs at the original cwd; classification later reports a
-    preceding directory change as unresolved. Never execute or expand shell code.
-    """
-    if depth > 3:
-        return bool(re.search(r"\b(?:ssh|autossh|mosh|sftp|lftp|rsync|tmux|screen)\b", text))
-    code, bodies = heredocs(text)
-    ss = segs(code, bodies)
-    if ss is None:
-        return bool(re.search(r"\b(?:ssh|autossh|mosh|sftp|lftp|rsync|tmux|screen)\b", code))
-    for sub in live_subs(code):
-        if transport_gate(sub, cwd, depth + 1): return True
-    for k, (w, _, _) in enumerate(ss):
-        i = remote_command_start(w)
-        if i is None: continue
-        b = os.path.basename(w[i])
-        if b in {"ssh", "autossh", "mosh", "sftp", "lftp", "rsync", "tmux", "screen"}: return True
-        if b == "sshpass" and any(os.path.basename(a) in {"ssh", "sftp"} for a in w[i + 1:]): return True
-        if b in {"find", "gfind", "fd"}:
-            for n, arg in enumerate(w[i + 1:], i + 1):
-                if arg in {"-exec", "-execdir", "-ok", "-okdir", "-x", "-X", "--exec", "--exec-batch"}:
-                    if transport_gate(join(w[n + 1:]), cwd, depth + 1): return True
-        if b == "alias":
-            for arg in w[i + 1:]:
-                if "=" in arg and transport_gate(arg.split("=", 1)[1], cwd, depth + 1): return True
-        if b == "eval":
-            if transport_gate(" ".join(w[i + 1:]), cwd, depth + 1): return True
-        elif b in SHELL_NAMES | {"source", "."}:
-            kind, source = shell_input(w[i:])
-            t = source if kind == "command" else read_local(source, cwd) if kind == "file" else ""
-            if t and transport_gate(t, cwd, depth + 1): return True
-            if kind == "stdin":
-                for _, t in stdin_texts(ss, k, cwd):
-                    if t and transport_gate(t, cwd, depth + 1): return True
-        elif "/" in w[i]:
-            t = local_executable(w[i], cwd)
-            if t and transport_gate(t, cwd, depth + 1): return True
+TRANSPORT_NAMES = {"ssh", "autossh", "mosh", "sftp", "lftp", "rsync", "tmux", "screen"}
+TRANSPORT_WORD = re.compile(r"\b(?:ssh|autossh|mosh|sftp|lftp|rsync|tmux|screen)\b")
+PSSH_LIKE = {"parallel-ssh", "pssh", "pscp", "prsync", "pslurp", "pnuke", "pdsh", "pdcp", "clush", "dsh", "rsh", "remsh",
+             "mssh", "cssh", "csshx", "assh"}
+LAUNCHERS = {"eval", "su", "runuser", "script", "sg", "sudo", "doas", "env", "nohup", "nice", "timeout", "gtimeout", "time",
+             "exec", "command", "builtin", "xargs", "parallel", "watch", "stdbuf", "setsid", "ionice", "flock",
+             "caffeinate", "sshpass", "docker", "curl"}
+STARTERS = TRANSPORT_NAMES | PSSH_LIKE | SHELL_NAMES | LAUNCHERS
+STARTER_LINE = re.compile(r"\s*(?:\w+=\S*\s+)*(?:\S*/)?(?:" + "|".join(sorted(map(re.escape, STARTERS), key=len, reverse=True)) + r")(?![\w.-])")
+C_LAUNCH = {"su", "runuser", "flock", "script", "sg"}
+# Commands that name or print words, never run them: a transport word among their arguments is data.
+DATA_CMDS = (NOISE - {"find", "gfind", "fd", "docker", "docker-compose", "podman", "podman-compose", "nerdctl"}) | {
+    "cd", "export", "unset", "pwd", "true", "false", "sleep", "touch", "mkdir", "cp", "mv", "ln", "chmod", "chown", "chgrp",
+    "open", "code", "vim", "vi", "nano", "emacs", "gh", "wget", "scp", "systemctl", "service", "pkill", "killall", "kill",
+    "launchctl", "read", "local", "declare", "set", "shift", "wait", "exit", "return", "ssh-keygen", "ssh-add",
+    "ssh-keyscan", "ssh-copy-id", "which", "cmp", "basename", "dirname", "realpath", "readlink", "date",
+    "ping", "dig", "host", "nslookup", "nc", "ncat", "telnet", "openssl", "base64", "md5", "md5sum", "shasum", "sha256sum"}
+HANDLED = TRANSPORT_NAMES | PSSH_LIKE | SHELL_NAMES | {"find", "gfind", "fd", "eval", "source", ".", "curl", "docker",
+                                                       "cd", "pushd", "popd", "sshpass"}
+TOOL_NAMES = TRANSPORT_NAMES | PSSH_LIKE | {"docker", "curl"}
+DOCKER_VAL = {"-H", "--host", "-c", "--context", "-l", "--log-level", "--config", "--tlscacert", "--tlscert", "--tlskey"}
+REACH = [False]       # a transport is reachable by a path the traversal could not name as a plain command
+
+
+def sc(cwd):
+    """The directory for input redirections and batch files: a cd is not followed there."""
+    return MOVED if isinstance(cwd, Chg) else cwd
+
+
+def unreadable(src, cwd):
+    return ("?", "a local script cannot read: " + ("working directory changed" if changed(cwd) else "script path could not be resolved"), [src])
+
+
+def c_values(args):
+    """The command strings given to su/script/flock/sg style -c options."""
+    vals = []
+    for n, a in enumerate(args):
+        if a == "--": break
+        if a.startswith("--command="): vals.append(a.split("=", 1)[1])
+        elif a in ("--command", "--session-command") and n + 1 < len(args): vals.append(args[n + 1])
+        elif re.fullmatch(r"-[A-Za-z]*c", a) and n + 1 < len(args): vals.append(args[n + 1])
+    return vals
+
+
+def env_splits(w, i):
+    """The command lines handed to env -S / --split-string, with the words after them."""
+    res = []
+    for j in range(len(w) if i is None else i):
+        if os.path.basename(w[j]) != "env": continue
+        k = j + 1
+        while k < len(w):
+            a = w[k]
+            if a in ("-S", "--split-string") and k + 1 < len(w):
+                res.append(w[k + 1] + " " + join(w[k + 2:])); break
+            if a.startswith("--split-string="):
+                res.append(a.split("=", 1)[1] + " " + join(w[k + 1:])); break
+            if a.startswith("-S") and len(a) > 2:
+                res.append(a[2:] + " " + join(w[k + 1:])); break
+            if a in ("-u", "-C", "-P", "--unset", "--chdir"): k += 2; continue
+            if a.startswith("-") or re.match(r"[A-Za-z_]\w*=", a): k += 1; continue
+            break
+    return res
+
+
+def cd_target(b, args, cwd):
+    """The directory a literal cd/pushd names, or None when the guard cannot follow it."""
+    if b == "popd" or cwd is REMOTE_FILE: return None
+    a = [x for x in args if x != "--" and not re.fullmatch(r"-[PLe@]+", x)]
+    if not a: return (HOME_DIR if HOME_OK[0] else None) if b == "cd" else None
+    if len(a) != 1 or a[0] == "-" or re.fullmatch(r"[+-]\d+", a[0]): return None
+    p = expand_word(a[0], cwd)
+    if p is None: return None
+    if not os.path.isabs(p):
+        if cwd is MOVED: return None
+        p = os.path.join(str(cwd) or ".", p)
+    return os.path.normpath(p)
+
+
+def scan_args(args, cwd, depth):
+    """Words of a command the guard has no model for. A transport, shell or launcher word among them
+    starts a command line of its own (torsocks ssh ..., ssh-agent bash -c ..., op run -- ssh ...), and so
+    does a string word that begins like one (watch "ssh ..."). Findings are those of that command line."""
+    out = []
+    for n, a in enumerate(args):
+        if not a.startswith("-") and os.path.basename(a) in STARTERS:
+            return out + remote_findings(join(args[n:]), cwd, depth + 1)
+        if re.search(r"\s", a) and STARTER_LINE.match(a):
+            out += remote_findings(a, cwd, depth + 1)
+    return out
+
+
+def payload_scan(args, depth):
+    """Delete findings of a remote command carried by a tool whose option syntax the guard does not model
+    (pssh, docker exec): every word that is not an option may begin the command."""
+    for n in range(len(args)):
+        if args[n].startswith("-") and args[n] != "--": continue
+        r = script_dels(join(args[n:]), depth + 1, False)
+        if not r and re.search(r"\s", args[n]): r = script_dels(args[n] + " " + join(args[n + 1:]), depth + 1, False)
+        if r: return r
+    return []
+
+
+def docker_host(w, i):
+    for x in w[:i]:
+        if x.startswith("DOCKER_HOST=ssh://"): return x.split("=", 1)[1]
+    args = w[i + 1:]
+    for n, a in enumerate(args):
+        if a in ("-H", "--host") and n + 1 < len(args): v = args[n + 1]
+        elif a.startswith("--host="): v = a[7:]
+        elif a.startswith("-H") and len(a) > 2: v = a[2:]
+        else: continue
+        if v.startswith("ssh://"): return v
+    return None
+
+
+def curl_quotes(args):
+    """The -Q/--quote command strings and -X/--request verbs of a curl call."""
+    vals = []
+    for n, a in enumerate(args):
+        if a in ("-Q", "--quote", "-X", "--request") and n + 1 < len(args): vals.append(args[n + 1])
+        elif a.startswith("--quote=") or a.startswith("--request="): vals.append(a.split("=", 1)[1])
+        elif re.match(r"-[QX].", a): vals.append(a[2:])
+    return vals
+
+
+TRANSPORT_FILE = re.compile(r"^(?![ \t]*#)[^\n]*\b(?:ssh|sftp|lftp|rsync|tmux|mosh|screen|autossh)\b", re.M | re.I)
+
+
+def files_hit(text, cwd):
+    """The shell prefilter's question for a machine without perl: does a local file this text names (a
+    script, or a list of scripts, relative to the directory or a directory a cd names, or under ~ or
+    $HOME) use a transport outside a comment? A superset of what the command can run, never a verdict."""
+    import glob
+    words = [x[1:-1] if x[:1] in "\x27\"" and x[-1:] == x[:1] else x for x in re.findall(r"\x27[^\x27]*\x27|\"[^\"]*\"|[^\s;&|<>()]+", text)]
+    allw = []
+    for x in words:
+        allw.append(x)
+        if re.search(r"[\s;&|<>()`\"\x27]", x): allw += [y for y in re.split(r"[\s;&|<>()`\"\x27]+", x) if y]
+    var, multi = {}, {}
+    for x in allw:
+        m = re.match(r"([A-Za-z_]\w*)=(.+)$", x, re.S)
+        if m: var[m.group(1)] = m.group(2)
+    for n in range(len(allw) - 2):
+        if allw[n] == "for" and allw[n + 2] == "in":
+            vals = []
+            for y in allw[n + 3:]:
+                if y == "do": break
+                vals.append(y)
+            multi[allw[n + 1]] = vals
+
+    def xps(p):
+        r = [p]
+        for _ in range(2):
+            nxt = []
+            for q in r:
+                m = re.search(r"\$(?:\{(\w+)\}|(\w+))", q)
+                nm = (m.group(1) or m.group(2)) if m else None
+                vals = multi.get(nm) or ([var[nm]] if nm in var else [])
+                if m and vals and nm not in ("HOME", "PWD"):
+                    nxt += [q[:m.start()] + v + q[m.end():] for v in vals]
+                else: nxt.append(q)
+            r = nxt[:20]
+        return r
+
+    def xp(p):
+        m = re.match(r"^(\$HOME|\$\{HOME\}|~|\$PWD|\$\{PWD\}|~\+)(?=/|$)", p)
+        if m:
+            base = (str(cwd) or os.getcwd()) if m.group(1) in ("$PWD", "${PWD}", "~+") else HOME_DIR
+            p = base + p[len(m.group(1)):]
+        return None if p.startswith("~") or re.search(r"[$`]", p) else p
+
+    base0 = cwd or "."
+    bases = [base0]
+    for n, x in enumerate(allw):
+        if x in ("cd", "pushd"):
+            for t in (allw[n + 1:n + 2] + ["~"]):
+                for e in xps(t):
+                    p = xp(e)
+                    if p is None:
+                        bases.append(os.path.join(base0, ".."))
+                        try: bases += [os.path.join(base0, d) for d in sorted(os.listdir(base0)) if not d.startswith(".") and os.path.isdir(os.path.join(base0, d))][:40]
+                        except OSError: pass
+                    elif p:
+                        bases += [p] if os.path.isabs(p) else [os.path.join(c, p) for c in list(bases)]
+            bases = bases[:64]
+
+    def hit(p):
+        try:
+            if not os.path.isfile(p) or os.path.getsize(p) > 1 << 20: return None
+            with open(p, errors="replace") as fh: body = fh.read()
+        except OSError:
+            return None
+        return None if "\0" in body[:256] else body
+
+    def cands(x):
+        out = []
+        for e0 in xps(x):
+            m = re.match(r"^(\$PWD|\$\{PWD\}|~\+)(?=/|$)", e0)
+            for e in ([e0[:0] + b + e0[m.end():] for b in bases] if m else [e0]):
+                p = xp(e)
+                if not p or p.startswith("-"): continue
+                for q in ([p] if os.path.isabs(p) else [os.path.join(b, p) for b in bases]):
+                    out += glob.glob(q)[:20] if re.search(r"[*?\[]", q) else [q]
+        return out
+
+    seen = 0
+    for x in allw:
+        for p in cands(x):
+            seen += 1
+            if seen > 400: return True
+            body = hit(p)
+            if body is None: continue
+            if TRANSPORT_FILE.search(body): return True
+            for y in body.split()[:200]:
+                for q in cands(y):
+                    seen += 1
+                    if seen > 400: return True
+                    b2 = hit(q)
+                    if b2 is not None and TRANSPORT_FILE.search(b2): return True
     return False
 
 
@@ -3186,13 +3636,16 @@ def remote_findings(text, cwd, depth=0):
     """Deletes or unresolved operations this text sends through a transport."""
     out = []
     if depth > 3:
+        if TRANSPORT_WORD.search(text): REACH[0] = True
         return [("?", "commands are too deeply nested; recursion limit, INCOMPLETE", [])]
     code, bodies = heredocs(text)
-    uncertainty = shell_uncertainty(code)
+    uncertainty = shell_uncertainty(code, False)
     if uncertainty:
+        REACH[0] = True
         return [("?", uncertainty, [])]
     ss = segs(code, bodies)
     if ss is None:
+        if TRANSPORT_WORD.search(code): REACH[0] = True
         return [("?", "the command could not be parsed", [])]
     for sub in live_subs(code):
         out += remote_findings(sub, cwd, depth + 1)
@@ -3213,18 +3666,33 @@ def remote_findings(text, cwd, depth=0):
         else: expanded.append((w, pre, red))
     ss = expanded
     cwds = []
+    outer_home, perm_home, paren, cd_paren = HOME_OK[0], HOME_OK[0], 0, None
     for k, (w, pre, red) in enumerate(ss):
+        paren += pre.count("(") - pre.count(")")
+        if cd_paren is not None and paren < cd_paren and isinstance(cwd, Chg): cwd = MOVED      # the subshell with the cd ended
         cwds.append(cwd)
         pcwd = cwds[k - 1] if k else cwd
         i = remote_command_start(w)
+        prefix_set = [x for x in (w if i is None else w[:i]) if re.match(r"(?:HOME|PWD)\+?=", x)]
+        arg_set = [x for x in (w[i + 1:] if i is not None else []) if re.match(r"(?:HOME|PWD)\+?=", x)]
+        if (i is None and prefix_set) or arg_set: perm_home = False         # a bare assignment or export HOME=...
+        HOME_OK[0] = perm_home and not (i is not None and prefix_set)       # HOME=x cmd: this command only
+        for p in env_splits(w, i):
+            out += remote_findings(p, cwd, depth + 1)
         if i is None: continue
         b = os.path.basename(w[i])
-        if w[i] != "[" and re.search(r"[$`*?\[]", w[i]):
+        if i > 0 and re.search(r"\s", w[i]) and STARTER_LINE.match(w[i]):
+            # a wrapper was given a whole command line as one word: watch "ssh host ..."
+            out += remote_findings(w[i] + " " + join(w[i + 1:]), cwd, depth + 1)
+            continue
+        if w[i] != "[" and (w[i] == "{}" or (re.search(r"[$`*?\[]", w[i]) and expand_word(w[i], cwd) is None)):
             out.append(("?", "the command to execute could not be resolved", []))
         if b in ("cd", "pushd", "popd") and cwd is not REMOTE_FILE:
-            # Even a literal cd can fail or run conditionally. Do not guess which
-            # directory later relative inputs will use.
-            cwd = MOVED
+            new = cd_target(b, w[i + 1:], cwd)
+            if new is None or piped(pre) or (k + 1 < len(ss) and piped(ss[k + 1][1])):
+                cwd = MOVED
+            else:
+                cwd, cd_paren = Chg(new), paren
             continue
         if b == "sshpass":
             i += 1
@@ -3233,8 +3701,11 @@ def remote_findings(text, cwd, depth=0):
             b = os.path.basename(w[i])
         args = w[i + 1:]
         before = len(out)
-        if b in ("ssh", "autossh", "mosh", "tmux", "screen", "sftp", "lftp", "rsync"):
+        if b in TRANSPORT_NAMES:
             TRANSPORTS.append(b)
+        if b in C_LAUNCH:
+            for v in c_values(args):
+                out += remote_findings(v, cwd, depth + 1)
         if b in ("ssh", "autossh", "mosh"):
             if b == "mosh":
                 j = option_end(args, {"-p", "--port", "--client", "--server", "--ssh",
@@ -3266,9 +3737,9 @@ def remote_findings(text, cwd, depth=0):
                     readers.append(pb)
             if not payload.strip(): readers.append("sh")
             if readers and b != "mosh":
-                for label, t in stdin_texts(ss, k, cwd, pcwd):
+                for label, t in stdin_texts(ss, k, sc(cwd), sc(pcwd)):
                     if t is None:
-                        got.append((host, "a script the guard cannot read is sent to a remote shell (" + ("working directory changed; " if cwd is MOVED else "") + label + "); pass a literal file path (no cd before it) or put the commands in the call", []))
+                        got.append((host, "a script the guard cannot read is sent to a remote shell (" + ("working directory changed; " if changed(cwd) else "") + label + "); pass a literal file path (no cd before it) or put the commands in the call", []))
                         continue
                     d = []
                     for reader in readers:
@@ -3279,6 +3750,43 @@ def remote_findings(text, cwd, depth=0):
             if got and connection_options:
                 got.append((host, "ssh connection options", [" ".join(connection_options)]))
             out += got
+        elif b in PSSH_LIKE or re.search(r"(?:^|[-_])ssh$", b):
+            TRANSPORTS.append(b)
+            host = "the target hosts"
+            for n, a in enumerate(args):
+                if a in ("-H", "--host") and n + 1 < len(args): host = args[n + 1]; break
+                if a in ("-h", "--hosts") and n + 1 < len(args): host = "the hosts listed in " + args[n + 1]; break
+            got = [(host, what, paths) for what, paths in payload_scan(args, depth)]
+            if b == "prsync":
+                dest, src, pos = rsync_dels(args)
+                if dest or src: got.append((host, "rsync with a --delete option removes whatever the source does not have (through prsync)", [join(args)]))
+            if got: got.append((host, "the whole remote command, as written", [join(args)]))
+            out += got
+        elif b == "docker":
+            dh = docker_host(w, i)
+            if dh:
+                TRANSPORTS.append("docker")
+                j = 0
+                while j < len(args) and args[j].startswith("-"): j += 2 if args[j] in DOCKER_VAL else 1
+                verb, rest = (args[j], args[j + 1:]) if j < len(args) else ("", [])
+                host = re.sub(r"^ssh://(?:[^@/]*@)?", "", dh).split("/")[0]
+                if re.search(r"[$`]", verb):
+                    out.append((host, "the docker command could not be resolved", []))
+                elif verb in ("rm", "rmi", "prune") or rest[:1] in (["rm"], ["rmi"], ["prune"], ["remove"]) or (verb == "compose" and "down" in rest):
+                    out.append((host, "docker " + verb + " removes containers, images or volumes there", [join(rest)]))
+                elif verb in ("exec", "run"):
+                    got = [(host, what, paths) for what, paths in payload_scan(rest, depth)]
+                    out += got
+                    if got: out.append((host, "the whole remote command, as written", [join(rest)]))
+        elif b == "curl":
+            urls = [a for a in args if re.match(r"(?:sftp|ftps?|scp)://", a, re.I)]
+            if urls:
+                TRANSPORTS.append("curl")
+                host = re.sub(r"^\w+://(?:[^@/]*@)?", "", urls[0]).split("/")[0]
+                for v in curl_quotes(args):
+                    m = re.match(r"^\s*[-+*]?\s*(rm|rmdir|dele|rmd|delete)\b\s*(.*)", v, re.I)
+                    if m: out.append((host, "sftp " + m.group(1).lower() + " (in curl --quote or --request)", [m.group(2).strip() or v]))
+                    elif re.search(r"[$`]", v): out.append((host, "the FTP command could not be resolved", [v]))
         elif b in ("tmux", "screen"):
             if b == "tmux":
                 j = option_end(args, {"-c", "-f", "-L", "-S", "-T"})
@@ -3291,6 +3799,23 @@ def remote_findings(text, cwd, depth=0):
                         command = launch[0] if len(launch) == 1 or verb == "run-shell" else join(launch)
                         out += remote_findings(command, cwd, depth + 1)
                     continue
+                if verb in ("if-shell", "if"):
+                    j2 = option_end(params, {"-t"})
+                    pos = params[j2:]
+                    if pos and not any(re.fullmatch(r"-[A-Za-z]*F[A-Za-z]*", x) for x in params[:j2]):
+                        out += remote_findings(pos[0], cwd, depth + 1)
+                    for c in pos[1:3]:
+                        out += remote_findings("tmux " + c, cwd, depth + 1)
+                    continue
+                if verb in ("pipe-pane", "pipep"):
+                    pos = params[option_end(params, {"-t"}):]
+                    if pos: out += remote_findings(pos[0], cwd, depth + 1)
+                    continue
+                if verb in ("bind-key", "bind", "set-hook", "confirm-before", "confirm"):
+                    pos = params[option_end(params, {"-T", "-N", "-t", "-p"}):]
+                    if verb in ("bind-key", "bind", "set-hook"): pos = pos[1:]
+                    if pos: out += remote_findings("tmux " + (pos[0] if len(pos) == 1 else join(pos)), cwd, depth + 1)
+                    continue
                 typed = tmux_input(params) if verb == "send-keys" else ""
                 if verb == "send-keys" and not typed and re.search(r"[$`]", terminal_target(params, b)):
                     out.append(("?", "tmux target", [terminal_target(params, b)]))
@@ -3301,6 +3826,13 @@ def remote_findings(text, cwd, depth=0):
                     continue
             else:
                 j = option_end(args, {"-S", "-p", "-c", "-t", "-s", "-e", "-h", "-T"})
+                if "-X" in args[:j] and args[j:j + 1] in (["screen"], ["exec"]):
+                    out += scan_args(args[j + 1:], cwd, depth)
+                    continue
+                if "-X" in args[:j] and args[j:j + 1] == ["eval"]:
+                    for c in args[j + 1:]:
+                        out += remote_findings("screen -X " + c, cwd, depth + 1)
+                    continue
                 if "-X" not in args[:j] and args[j:]:
                     out += remote_findings(join(args[j:]), cwd, depth + 1)
                     continue
@@ -3315,16 +3847,16 @@ def remote_findings(text, cwd, depth=0):
             pos, j, batch = [], 0, []
             while j < len(args):
                 if (args[j] == "-b" or (args[j] == "-f" and b == "lftp")) and j + 1 < len(args) and args[j + 1] != "-":     # -b -: the batch is stdin
-                    batch.append(("the batch file " + args[j + 1], read_local(args[j + 1], cwd)))
+                    batch.append(("the batch file " + args[j + 1], read_local(args[j + 1], sc(cwd))))
                 if b == "sftp" and args[j].startswith("-b") and len(args[j]) > 2:      # -bFILE
-                    batch.append(("the batch file " + args[j][2:], read_local(args[j][2:], cwd)))
+                    batch.append(("the batch file " + args[j][2:], read_local(args[j][2:], sc(cwd))))
                 if args[j] in ("-c", "-e") and b == "lftp" and j + 1 < len(args): batch.append(("the command text", args[j + 1]))
                 if b == "lftp" and args[j][:2] in ("-c", "-e") and len(args[j]) > 2: batch.append(("the command text", args[j][2:]))
                 if args[j].startswith("-"): j += opt_width(args[j], SFTP_VAL) if b == "sftp" else (2 if args[j] in ("-c", "-e", "-f", "-u", "-p") else 1)     # sftp -qP 2222
                 else: pos.append(args[j]); j += 1
             host = pos[0] if pos else "?"
             context = []
-            for label, t in batch + stdin_texts(ss, k, cwd, pcwd):
+            for label, t in batch + stdin_texts(ss, k, sc(cwd), sc(pcwd)):
                 if t is None:
                     out.append((host, b + " commands the guard cannot read (" + label + ")", [])); continue
                 context.append(label + ":\n" + t)
@@ -3352,28 +3884,51 @@ def remote_findings(text, cwd, depth=0):
                         if y in (";", "+"): break
                         sub.append(y)
                     out += remote_findings(join(sub), cwd, depth + 1)
+        elif b == "fd":
+            for n, a in enumerate(args):
+                if a in ("-x", "--exec", "-X", "--exec-batch"):
+                    sub = args[n + 1:]
+                    if ";" in sub: sub = sub[:sub.index(";")]
+                    out += remote_findings(join(sub), cwd, depth + 1)
+                    break
         elif b == "eval":
             out += remote_findings(" ".join(args), cwd, depth + 1)
         elif b in SHELL_NAMES | {"source", "."}:
             kind, source = shell_input(w[i:])
+            fed = any(os.path.basename(x) in ("xargs", "parallel") for x in w[:i])
+            if k + 1 < len(ss) and ss[k + 1][1].lstrip().startswith("<("):
+                out.append(("?", "a shell runs input from a process substitution that could not be resolved", []))
             if kind == "command":
                 out += remote_findings(source, cwd, depth + 1)
             elif kind == "stdin":
-                for _, t in stdin_texts(ss, k, cwd, pcwd):
-                    if t: out += remote_findings(t, cwd, depth + 1)
+                srcs = stdin_texts(ss, k, sc(cwd), sc(pcwd))
+                if fed:      # xargs -a list bash: the file is read by xargs, not by the shell
+                    for n, a in enumerate(w[:i]):
+                        if a in ("-a", "--arg-file") and n + 1 < i: srcs.append(("the file " + w[n + 1], read_local(w[n + 1], sc(cwd))))
+                    if not srcs: out.append(("?", "a shell is given names by xargs or parallel that could not be resolved", []))
+                for label, t in srcs:
+                    if t is None:
+                        out.append(("?", "a shell reads input that could not be resolved", [label]))
+                    elif fed:      # xargs bash < list: every word is the script the shell is given
+                        for name in t.split()[:200]:
+                            t2 = read_local(name, cwd)
+                            if t2: out += remote_findings(t2, cwd, depth + 1)
+                            elif t2 is None: out.append(unreadable(name, cwd))
+                    elif t:
+                        out += remote_findings(t, cwd, depth + 1)
             elif kind == "file" and cwd is not REMOTE_FILE:
                 t = read_local(source, cwd)
                 if t: out += remote_findings(t, cwd, depth + 1)
-                elif t is None:
-                    out.append(("?", "a local script cannot read: " + ("working directory changed" if cwd is MOVED else "script path could not be resolved"), [source]))
+                elif t is None: out.append(unreadable(source, cwd))
         elif "/" in w[i] and cwd is not REMOTE_FILE:
             t = local_executable(w[i], cwd)
             if t: out += remote_findings(t, cwd, depth + 1)
-            elif t is None:
-                out.append(("?", "a local script cannot read: " + ("working directory changed" if cwd is MOVED else "script path could not be resolved"), [w[i]]))
+            elif t is None: out.append(unreadable(w[i], cwd))
+        if b not in HANDLED and b not in DATA_CMDS:
+            out += scan_args(args, cwd, depth)
         for row in out[before:]:
-            FINDING_TOOLS.setdefault(finding_key(row), b if b in {
-                "ssh", "autossh", "mosh", "tmux", "screen", "sftp", "lftp", "rsync"} else "")
+            FINDING_TOOLS.setdefault(finding_key(row), b if b in TOOL_NAMES else "")
+    HOME_OK[0] = outer_home
     return out
 
 
@@ -3386,8 +3941,12 @@ remote = []
 if REMOTE or os.environ.get("RD_PROBE") == "1":
     try:
         cwd = os.environ.get("RD_CWD", "")
-        REMOTE = transport_gate(ORIG, cwd)
-        if REMOTE: remote = remote_findings(ORIG, cwd)
+        filehit = os.environ.get("RD_FILEHIT") == "1" or (os.environ.get("RD_PROBE") == "1" and files_hit(ORIG, cwd))
+        remote = remote_findings(ORIG, cwd)
+        # Findings count only where a transport is reachable: one named as a command (or looked through
+        # a launcher), a function that holds one, or a local file this line names that uses one.
+        if not (TRANSPORTS or REACH[0] or filehit): remote = []
+        REMOTE = bool(remote)
     except Exception:
         # The transport gate already fired. Any parser failure must ask.
         sys.exit(3)
@@ -3413,7 +3972,7 @@ if LOCAL:
 print("CHECKED")
 PY
   _RD_RC=0
-  _RD_OUT=$(printf '%s' "$COMMAND" | RD_LOCAL=$_RD_LOCAL RD_REMOTE=$_RD_REMOTE RD_PROBE=$_RD_PROBE RD_CWD="$_TRASH_CWD" python3 -c "$_RD_PY" 2>/dev/null) || _RD_RC=$?
+  _RD_OUT=$(printf '%s' "$COMMAND" | RD_LOCAL=$_RD_LOCAL RD_REMOTE=$_RD_REMOTE RD_PROBE=$_RD_PROBE RD_FILEHIT=$_RD_FILEHIT RD_CWD="$_TRASH_CWD" python3 -c "$_RD_PY" 2>/dev/null) || _RD_RC=$?
   if [ "$_RD_PROBE" = 1 ] && { [ "$_RD_RC" != 0 ] || [[ $_RD_OUT != *CHECKED ]]; }; then
     _RD_REMOTE=1
   fi
