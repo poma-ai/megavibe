@@ -75,7 +75,7 @@ registered() {  # name<TAB>root for each registered root that still has a folder
     case "$r" in /*) ;; *) continue ;; esac
     case "$r" in *[[:cntrl:]]*) continue ;; esac
     [ -d "$r/megavibe-deliverables" ] || continue
-    id=$(stat -f '%d:%i' "$r" 2>/dev/null || stat -c '%d:%i' "$r" 2>/dev/null || printf '%s' "$r")
+    id=$(stat -c '%d:%i' "$r" 2>/dev/null || stat -f '%d:%i' "$r" 2>/dev/null || printf '%s' "$r")   # GNU first: its -f is filesystem status
     case "$seen" in *" $id "*) continue ;; esac
     seen="$seen$id "
     printf '%s\t%s\n' "${r##*/}" "$r"

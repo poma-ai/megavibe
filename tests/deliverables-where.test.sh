@@ -118,6 +118,8 @@ printf '# Beta deck\n' > "$D/2026-01-14-b.md"
 expect "check: through the worktree link, same note as the physical path" "$(bash "$DI" check "$T/wt-alpha/megavibe-deliverables/2026-01-14-b.md")" "$(bash "$DI" check "$D/2026-01-14-b.md")"
 [ -n "$(bash "$DI" check "$T/wt-alpha/megavibe-deliverables/2026-01-14-b.md")" ] && ok "check: through the worktree link, a note" || bad "check through link silent"
 if [ -d "$T/SRC/ALPHA" ]; then bash "$DI" register "$T/SRC/ALPHA"; expect "case variant: no false tie" "$(bash "$DI" where alpha 2>/dev/null)" "$T/src/alpha/megavibe-deliverables"; else ok "case variant: skipped (case-sensitive volume)"; fi
+mkdir -p "$T/gnu"; printf '#!/bin/bash\ncase "$1" in -c) exec /usr/bin/stat -f "%%d:%%i" "$3" ;; -f) echo fs:1 ;; esac\n' > "$T/gnu/stat"; chmod +x "$T/gnu/stat"
+expect "GNU stat (-f is filesystem status): distinct roots stay distinct" "$(PATH="$T/gnu:$PATH" bash "$DI" projects | wc -l | tr -d ' ')" "$(bash "$DI" projects | wc -l | tr -d ' ')"
 expect "HOME unset: index still works" "$(cd "$T/src/alpha" && env -u HOME bash "$DI" index >/dev/null 2>&1; echo $?)" 0
 grep -vxF -e "$T/ar/kit" -e "$T/ar/kit/kit" -e "$T/ar/xy" -e "$T/ar2/kit" -e "$T/SRC/ALPHA" "$REG" > "$REG.tmp"; mv "$REG.tmp" "$REG"
 for f in "$D"/2026-01-1[0-4]-*.md; do mv "$f" "$T/"; done
