@@ -72,12 +72,12 @@ The **Files** column is the coordination mechanism. Before spawning, verify: **n
    - Edit ONLY the files listed above
    - If you discover you need to edit another file, STOP and report it instead
    - Run the verification command before finishing
-   - No wait loop longer than 170 s in one tool call (subagent prompt caches
-     expire after 5 minutes): wait for a long background job in slices on the
-     rc file it writes (the parent pastes the recipe here, with a unique NAME)
+   - Follow the background launch guidance in `process-discipline`. With
+     either Bash backgrounding or tmux, wait in slices of at most 170 s on
+     the job's rc file (the parent pastes the recipe here, with a unique NAME)
    - If you would wait more than about 35 minutes in total, report the exact
-     command, its log path and its rc path, and stop, so the parent can
-     restart and await it
+     command, its log path, its rc path and its tmux session name if applicable,
+     and stop so the parent can take over the wait
    - Report: what you changed, verification result, any issues found
    ```
 
@@ -88,6 +88,8 @@ The **Files** column is the coordination mechanism. Before spawning, verify: **n
    - Run integration-level verification (build, lint, tests) before proceeding to the next wave
 
 5. **Update `.agent/TASKS.md`** — mark completed tasks, note any issues, proceed.
+
+When jobs share a clone, serialize `git worktree add` and `git worktree prune` under the same per-clone lock. Concurrent operations can collide on Git’s lock and exit 128. Use a directory lock acquired with `mkdir` or use `lockf` on macOS, where `flock` is absent by default. In a block that permits command failure, capture `rc=$?` on its own line immediately after the Git command, before any command substitution or lock cleanup can overwrite the status.
 
 ## Batch jobs: split by context size, not by task count
 
@@ -119,11 +121,13 @@ waits made cache re-writes plus cache reads about 63% of a day's price-weighted 
   short polls (each call is a turn that re-reads the whole context). Pick one
   absolute scratch dir outside the project, without spaces, once (`/tmp` works;
   `$TMPDIR` is fine when it is absolute) and quote every path. Start the job
-  once with the Bash tool's `run_in_background` (never a bare `&`), in a
-  subshell so that `exit`, `cd` and pipelines inside the command cannot skip the
-  status:
-  `D=/tmp; rm -f "$D/mv-NAME.rc"; ( set -o pipefail; cmd ) > "$D/mv-NAME.log" 2>&1; echo $? > "$D/mv-NAME.rc"`.
-  Wait, and report progress in the same call:
+  once using the launch guidance in `process-discipline`. Use the same
+  log-and-status wrapper in the Bash tool's `run_in_background` call or in
+  the tmux launcher script. The subshell keeps `exit`, `cd` and pipelines
+  inside the command from skipping the status. Capture a nonzero status with
+  `|| rc=$?` so the launcher still writes the status file under `set -e`:
+  `D=/tmp; rm -f "$D/mv-NAME.rc"; rc=0; ( set -o pipefail; cmd ) > "$D/mv-NAME.log" 2>&1 || rc=$?; printf '%s\n' "$rc" > "$D/mv-NAME.rc"`.
+  For either launch method, wait and report progress in the same call:
   `D=/tmp; end=$((SECONDS+170)); until [ -s "$D/mv-NAME.rc" ] || [ $SECONDS -ge $end ]; do sleep 5; done; cat "$D/mv-NAME.rc" 2>/dev/null || echo pending; wc -c < "$D/mv-NAME.log"; tail -c 300 "$D/mv-NAME.log"`
   as a Bash call with `timeout: 200000` (`timeout(1)` does not exist on stock
   macOS). Read the byte count and tail against the rules in
@@ -143,16 +147,18 @@ waits made cache re-writes plus cache reads about 63% of a day's price-weighted 
   costs about 0.035 of the context per minute at 0.1x, a cold re-write 1.25).
   The parent starts and awaits such a job, if its own cache lifetime is longer,
   and briefs the subagent only for what follows. A subagent that finds itself
-  waiting that long reports the exact command, its log path and its rc path and
-  stops; do not assume a command survives the subagent that started it, and
-  confirm the old job has stopped before restarting it, or two copies write the
-  same outputs. Waits under about 2.5 minutes need none of this.
+  waiting that long reports the exact command, its log path, its rc path and
+  its tmux session name if applicable, then stops waiting. A tmux job can
+  keep running after the subagent returns or the Claude session exits. The
+  parent takes over the wait if the job is still running. Confirm the old job has stopped before
+  restarting it, or two copies write the same outputs. Waits under about
+  2.5 minutes fit in one slice.
 
 ## What NOT to do
 
 - Don't spin out tasks that need to import from each other's new code (they'd fail)
 - Don't spin out tasks that both need to update a shared file (index.ts, types.d.ts, package.json)
 - Don't use `isolation: "worktree"` unless you actually need merge-based conflict resolution
-- Don't add file-locking infrastructure — the plan IS the lock table
+- Don't add file-locking infrastructure — the plan IS the lock table (the one exception is the per-clone lock on Git worktree metadata above)
 - Don't spin out if you'll spend more time partitioning than just doing the work sequentially
 - Don't reformat existing TASKS.md rows to match the spinout format — append a new section

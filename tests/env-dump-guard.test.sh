@@ -12,6 +12,8 @@ G="$H/env-dump-guard.sh"
 T=$(mktemp -d "${TMPDIR:-/tmp}/env-dump-guard-test.XXXXXX") || exit 2
 T=$(cd "$T" && pwd -P)
 trap '/bin/rm -rf "$T"' EXIT
+export HOME="$T/home" CLAUDE_CONFIG_DIR="$T/home/.claude" MEGAVIBE_HOME="$T/home/.megavibe"
+mkdir -p "$HOME"
 PASS=0; FAIL=0
 ok() { PASS=$((PASS + 1)); }
 bad() { FAIL=$((FAIL + 1)); printf 'FAIL: %s\n' "$1"; }
@@ -23,6 +25,8 @@ passes() { if pre "$1"; then ok; else bad "should pass: $1"; fi; }
 
 blocks 'env'
 blocks 'env FOO='
+blocks 'env FOO=fixture-value'
+if grep -Fq 'fixture-value' "$T/err"; then bad "refusal echoed an assignment value"; else ok; fi
 blocks 'env -u FOO'
 blocks 'env 2>/dev/null'
 blocks 'X=1 env'

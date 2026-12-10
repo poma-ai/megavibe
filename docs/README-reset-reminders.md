@@ -121,7 +121,7 @@ Rules use epoch seconds, independent of local timezone:
    settled same-reset observation between one and six hours before that highest
    reading to the highest reading itself, which must also be at most 35 minutes
    old (an older peak means usage stopped). No suitable pair means no estimate. This deliberately
-   simpler estimate is separate from `usage-route.sh`'s blended forecast.
+   simpler estimate is separate from `usage-route.sh`'s elapsed-window forecast.
 3. Only the earliest-expiring available credit per provider/window gets pressure
    reminders. Each credit can get its own expiry reminder. Expiry takes priority
    if both conditions apply.
@@ -254,8 +254,12 @@ plans expose the same fields.
 - **Routing and probing:** `scripts/usage-route.sh` reads the Claude history and
   Codex rollouts, caches normalized Codex rows in `usage/codex-row.cache` and
   `usage/codex-row-forecast.cache`, and keeps routing hysteresis in
-  `usage/route-state.json` and `usage/codex-route-state.json`. Its forecast blends
-  six-hour and 24-hour pace when available. Sprint advice considers the weekly
+  `usage/route-state.json` and `usage/codex-route-state.json`. Ordinary allocation
+  leads with fresh actual use and points left per day after cost and reserve.
+  The secondary forecast uses consumption over elapsed days of the selected
+  window (a one-hour denominator floor); first-day scheduled-window forecasts
+  are flagged unreliable. An ordinary forecast alone never vetoes allocation.
+  Sprint retains the six-hour/24-hour pace blend and burst checks, and considers the weekly
   window's last four hours, a default 99% target and five-hour headroom; it never
   resets a window. `scripts/usage-probe.sh run` **does spend quota** through
   `codex exec` and writes `usage/probe.stamp` and `usage/probe.log`; the Personal

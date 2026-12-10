@@ -7,7 +7,7 @@ trap 'rm -rf "$T"' EXIT
 T=$(cd "$T" && pwd -P)
 export HOME="$T/home with spaces" MEGAVIBE_INIT_SKIP_HEAL=1
 export MEGAVIBE_HOME="$HOME/.megavibe" CLAUDE_CONFIG_DIR="$HOME/.claude"
-unset MEGAVIBE_RESTART_PICKUP
+unset MEGAVIBE_RESTART_PICKUP CLAUDE_PROJECT_DIR
 mkdir -p "$MEGAVIBE_HOME/scripts" "$MEGAVIBE_HOME/personal"
 PASS=0 FAIL=0
 check() { if eval "$2"; then PASS=$((PASS+1)); echo "PASS $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; fi; }
@@ -24,6 +24,13 @@ PROJECT="$MEGAVIBE_HOME/personal"
 SETTINGS="$PROJECT/.claude/settings.json"
 bash "$MEGAVIBE_HOME/init.sh" "$PROJECT" > "$T/old-init.log" 2>&1
 check 'older project has no pickup hook' '[ ! -e "$PROJECT/.claude/hooks/restart-pickup.sh" ]'
+
+# Simulate the legacy direct PreToolUse registration before re-init.
+unwrap_env_guard='.hooks.PreToolUse[].hooks[].command |=
+  (if contains("/env-dump-guard.sh") then ltrimstr($runner) else . end)'
+runner='"$HOME/.megavibe/scripts/guard-run.sh" '
+jq --arg runner "$runner" "$unwrap_env_guard" "$SETTINGS" > "$T/settings"
+cp "$T/settings" "$SETTINGS"
 
 # These commands end in a hook path: suffix expansion used to corrupt both.
 mkdir -p "$PROJECT/.claude/hooks"
@@ -55,8 +62,18 @@ jq -j '.statusLine.command' "$SETTINGS" > "$T/status-after"
 jq -j '.hooks.UserPromptSubmit[0].hooks[0].command' "$SETTINGS" > "$T/custom-after"
 check 'preserved absolute statusLine is byte-identical after re-init' 'cmp -s "$T/status-before" "$T/status-after"'
 check 'preserved custom hook command is byte-identical after re-init' 'cmp -s "$T/custom-before" "$T/custom-after"'
-jq -S '.hooks.SessionStart |= map(select(any(.hooks[]; .command | contains("restart-pickup.sh")) | not)) | '"$NOPHASE"'' "$SETTINGS" > "$T/after"
-check 'upgrade changes only the new resume registration' 'cmp -s "$T/before" "$T/after"'
+jq -S --arg runner "$runner" \
+    '.hooks.SessionStart |= map(select(any(.hooks[]; .command | contains("restart-pickup.sh")) | not))
+  | '"$NOPHASE"' | '"$unwrap_env_guard" "$SETTINGS" > "$T/after"
+check 'upgrade changes only the resume and environment guard registrations' 'cmp -s "$T/before" "$T/after"'
+env_guard=$(jq -er '.hooks.PreToolUse[].hooks[].command | select(contains("/env-dump-guard.sh"))' "$SETTINGS")
+mv "$PROJECT/.claude/hooks/env-dump-guard.sh" "$T/env-dump-guard.sh"
+rc=0
+bash -c "$env_guard" <<<'{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"env"}}' \
+    > "$T/output" 2>&1 || rc=$?
+check 'missing project environment guard blocks through the template fallback' \
+    '[ "$rc" = 2 ] && grep -q "running the template copy" "$T/output" && grep -q "Blocked:" "$T/output"'
+mv "$T/env-dump-guard.sh" "$PROJECT/.claude/hooks/"
 cp "$SETTINGS" "$T/once"
 bash "$MEGAVIBE_HOME/init.sh" "$PROJECT" > "$T/repeat-init.log" 2>&1
 check 'another init leaves all settings byte-identical' 'cmp -s "$T/once" "$SETTINGS"'

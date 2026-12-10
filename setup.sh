@@ -75,9 +75,7 @@ msudo() {
 # trash-empty.sh is the one place megavibe really deletes (README, "Trash greenlight").
 # What gates it is Claude Code's own permission prompt: `permissions.ask` rules are
 # honoured under bypassPermissions and the prompt reaches the phone under Remote Control.
-# The rules are written as an ARRAY UNION into permissions.ask: the `. * $mv` merge used for
-# statusLine below replaces arrays, and would drop the user's own ask rules. Order is kept,
-# existing entries are kept, nothing else in the file is touched.
+# The rules are written as an array union into permissions.ask, keeping existing entries in order.
 #   Bash(~/.megavibe/scripts/trash-empty.sh *)         the one spelling the hook lets through
 #   Bash(<HOME>/.megavibe/scripts/trash-empty.sh *)    the same, expanded (whether ~ is matched literally is not documented)
 #   Bash(*trash-empty*)                                catch-all: any command text naming the script prompts
@@ -90,42 +88,14 @@ TRASH_ASK_MERGE='(.permissions // {}) as $p | .permissions = ($p + {ask: (($p.as
 # merge_trash_ask FILE LABEL: add the rules to a settings file (created if missing); idempotent.
 # Returns 0 when the rules are there afterwards (added, or already present), 1 after a warning.
 merge_trash_ask() {
-  local f="$1" label="$2" rules tmp stamp
+  local f="$1" label="$2" rules result
   rules="$(trash_ask_rules)" || return 1
-  if [ -f "$f" ]; then
-    if jq -e --argjson r "$rules" "$TRASH_ASK_PRESENT" "$f" >/dev/null 2>&1; then
-      echo -e "  ${YELLOW}skip${RESET} Trash greenlight ask rules in $label (already present)"
-      return 0
-    fi
-    # A private temp file beside the original: settings.json may hold secrets in its env block.
-    tmp="$(umask 077; mktemp "${f}.tmp.XXXXXX" 2>/dev/null)" || { warn "could not write beside $label — left untouched; trash-empty.sh will refuse to run"; return 1; }
-    if ! jq --argjson r "$rules" "$TRASH_ASK_MERGE" "$f" > "$tmp" 2>/dev/null || ! jq -e . "$tmp" >/dev/null 2>&1; then
-      warn "could not add the Trash greenlight ask rules to $label (is it valid JSON, with permissions.ask a list?) — left untouched; trash-empty.sh will refuse to run"
-      rm -f "$tmp" 2>/dev/null || true
-      return 1
-    fi
-    stamp=$(date +%Y%m%d-%H%M%S)
-    # cp, not mv: a symlinked settings.json (dotfiles) stays a link and the mode is kept.
-    if ! cp "$f" "${f}.pre-trashask-${stamp}" 2>/dev/null; then
-      warn "could not back up $label — left untouched; trash-empty.sh will refuse to run"
-      rm -f "$tmp" 2>/dev/null || true
-      return 1
-    fi
-    if ! cp "$tmp" "$f" 2>/dev/null; then
-      warn "could not rewrite $label — backup kept at ${f}.pre-trashask-${stamp}"
-      rm -f "$tmp" 2>/dev/null || true
-      return 1
-    fi
-    rm -f "$tmp" 2>/dev/null || true
-    ok "Trash greenlight: ask rules for trash-empty.sh added to $label (backup: $(basename "$f").pre-trashask-${stamp})"
+  if result=$("$PYTHON" "$SCRIPT_DIR/scripts/project-files.py" merge-user-settings "$f" \
+      --value "$rules" --jq-filter '$mv as $r | '"$TRASH_ASK_MERGE"); then
+    ok "Trash greenlight: ask rules for trash-empty.sh in $label ($result)"
   else
-    mkdir -p "$(dirname "$f")" 2>/dev/null || { warn "could not create $(dirname "$f")"; return 1; }
-    if ( umask 077; jq -n --argjson r "$rules" '{permissions: {ask: $r}}' > "$f" ) 2>/dev/null; then
-      ok "Trash greenlight: $label created with the ask rules for trash-empty.sh"
-    else
-      warn "could not write $label — trash-empty.sh will refuse to run"
-      return 1
-    fi
+    warn "could not add the Trash greenlight ask rules to $label — trash-empty.sh will refuse to run"
+    return 1
   fi
 }
 
@@ -1093,26 +1063,15 @@ MEGAVIBE_MERGE='(. * ($mv | del(.attribution)))
     else . end'
 # MV_SETTINGS_MERGE_END
 
-if [ -f "$USER_SETTINGS" ]; then
-  if command -v jq &>/dev/null; then
-    # Backup before mutating — user may have deep customizations (statusLine,
-    # attribution, permissions) that recursive merge could surprise.
-    cp "$USER_SETTINGS" "${USER_SETTINGS}.megavibe-backup"
-    # Merge megavibe defaults (statusLine + attribution) into existing settings
-    # statusLine: jq * recursive merge; attribution: only keys the user has not set
-    # The temp file is private (settings.json may hold secrets in its env block), and the result is
-    # copied OVER the file rather than moved: mv would replace a symlinked settings.json with a regular
-    # file and give it the temp file's mode instead of keeping the user's.
-    (umask 077; jq --argjson mv "$MEGAVIBE_SETTINGS" "$MEGAVIBE_MERGE" "$USER_SETTINGS" > "${USER_SETTINGS}.tmp")
-    cp "${USER_SETTINGS}.tmp" "$USER_SETTINGS"
-    rm -f "${USER_SETTINGS}.tmp"
-    ok "settings.json updated (statusLine + attribution; backup at ${USER_SETTINGS}.megavibe-backup)"
+if [[ -n "$PYTHON" ]] && command -v jq &>/dev/null; then
+  if settings_result=$("$PYTHON" "$SCRIPT_DIR/scripts/project-files.py" merge-user-settings "$USER_SETTINGS" \
+      --value "$MEGAVIBE_SETTINGS" --jq-filter "$MEGAVIBE_MERGE"); then
+    ok "settings.json statusLine and attribution: $settings_result"
   else
-    warn "Could not merge settings (jq not available)"
+    warn "Could not merge statusLine and attribution into user settings"
   fi
 else
-  echo "$MEGAVIBE_SETTINGS" | jq . > "$USER_SETTINGS"
-  ok "~/.claude/settings.json created (statusLine + attribution)"
+  warn "Could not merge user settings (Python or jq not available)"
 fi
 
 # ─── 5a. Trash greenlight: ask rules for scripts/trash-empty.sh ─────
@@ -1120,7 +1079,7 @@ fi
 # (exit 4), so a missing or failed merge is safe. See the helpers at the top of this file.
 # shellcheck disable=SC2088  # the quoted ~ paths are display labels, not paths
 if [ "$(uname -s)" = "Darwin" ]; then
-  if command -v jq &>/dev/null; then
+  if [[ -n "$PYTHON" ]] && command -v jq &>/dev/null; then
     _tg_ok=1
     merge_trash_ask "$USER_SETTINGS" "~/.claude/settings.json" || _tg_ok=0
     # Claude Code reads CLAUDE_CONFIG_DIR instead when it is set, so the prompt needs the rules
@@ -1134,7 +1093,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
       echo "  Claude now asks you (also on the phone) before ~/.megavibe/scripts/trash-empty.sh runs. Stronger, opt-in: bash ~/.megavibe/setup.sh --trash-greenlight-managed"
     fi
   else
-    warn "Trash greenlight ask rules not installed (jq not available) — trash-empty.sh will refuse to run"
+    warn "Trash greenlight ask rules not installed (Python or jq not available) — trash-empty.sh will refuse to run"
   fi
 fi
 
@@ -1175,9 +1134,6 @@ fi
 # is a different path and must survive, and $CLAUDE_PROJECT_DIR/.claude/hooks/
 # is a legitimate project-scoped registration.
 #
-# The rewrite is gated on a detection pass, not on "did the file change".
-# Without the gate, a settings.json holding an empty .hooks / an empty event
-# array gets rewritten and announced as a legacy cleanup that removed nothing.
 # Both user-level settings files are scanned: Claude Code reads hooks from
 # settings.local.json too, and a legacy block there double-fires just as well.
 #
@@ -1295,38 +1251,15 @@ LEGACY_DEF='
   # strings also covers command keys that do not exist yet.
   def references_hookdir_str: refs_s(nstr);
 '
-# Returns 0 always — a settings file this cannot parse or rewrite is left
-# alone, never a reason to abort the bootstrap.
+# A failed cleanup warns and lets the bootstrap continue.
 clean_legacy_hooks() {
-  local f="$1" found stamp n_legacy cmds_legacy
+  local f="$1" args result
   [ -f "$f" ] || return 0
-  # The detection pass also CARRIES the commands it matched, so the success
-  # line can name them. A removal the user disagrees with (their own script
-  # whose basename collides with one of the 29, or a command that merely
-  # mentions a hook path) is otherwise silent, and the backup they would need
-  # is only findable if they know something was taken.
-  found=$(jq -r --arg home "$HOME" --argjson names "$LEGACY_HOOK_NAMES" "$LEGACY_DEF"'
-      [ .hooks? // {} | .. | objects | select(legacy) | cmd ] as $c
-      | "\($c | length)\n\($c[0:3] | map(gsub("\\s+"; " ")) | join("; "))"
-    ' "$f" 2>/dev/null || printf "0\n")
-  n_legacy=$(printf '%s' "$found" | sed -n 1p)
-  cmds_legacy=$(printf '%s' "$found" | sed -n 2p)
-  case "$n_legacy" in ''|*[!0-9]*) return 0 ;; esac
-  [ "$n_legacy" -gt 0 ] || return 0
-  # Cleared BEFORE the redirect, not only after: a leftover settings.json.tmp
-  # that is a SYMLINK makes the redirect write through it into whatever it
-  # points at, and one that is a DIRECTORY makes the redirect fail. Neither is
-  # hypothetical after a killed run or a file-sync client.
-  rm -rf "${f}.tmp" 2>/dev/null || true
-  # Every branch tolerates a shape it did not expect — a non-array event
-  # value, a non-object element — instead of throwing. A throw here aborts
-  # the rewrite for the WHOLE file, so one malformed neighbour would leave
-  # a real legacy entry in place, silently.
-  # Braced so the SHELL's own redirect failure (read-only ~/.claude) is caught
-  # too, not just jq's stderr — otherwise a raw "Permission denied" line lands
-  # in front of the launcher's own message.
-  if { jq --arg home "$HOME" --argjson names "$LEGACY_HOOK_NAMES" "$LEGACY_DEF"'
-        if (.hooks | type) != "object" then .
+  args=$(jq -nc --arg home "$HOME" --argjson names "$LEGACY_HOOK_NAMES" '{$home, $names}') || return 0
+  if result=$("$PYTHON" "$SCRIPT_DIR/scripts/project-files.py" merge-user-settings "$f" \
+      --value "$args" --jq-filter '$mv.home as $home | $mv.names as $names | '"$LEGACY_DEF"'
+        if (.hooks | type) != "object"
+          or ([.hooks | .. | objects | select(legacy)] | length) == 0 then .
         else
           .hooks |= (
             with_entries(
@@ -1348,47 +1281,16 @@ clean_legacy_hooks() {
           )
           | if .hooks == {} then del(.hooks) else . end
         end
-      ' "$f" > "${f}.tmp"; } 2>/dev/null \
-     && jq -e . "${f}.tmp" >/dev/null 2>&1 \
-     && ! jq -e --slurpfile new "${f}.tmp" '. == $new[0]' "$f" >/dev/null 2>&1; then
-    # Timestamped, because .megavibe-backup is rewritten on every run and so
-    # survives exactly one further setup.sh. This is the only copy of the
-    # removed registrations.
-    stamp=$(date +%Y%m%d-%H%M%S)
-    # If the backup cannot be written, nothing is rewritten. It is the only
-    # copy of the removed registrations — .megavibe-backup is overwritten on
-    # every setup run — so announcing a backup path that does not exist while
-    # discarding the original is the one outcome to rule out.
-    if ! cp "$f" "${f}.pre-hookclean-${stamp}" 2>/dev/null; then
-      warn "could not back up $(basename "$f") — left untouched, legacy entries still there"
-      rm -rf "${f}.tmp" 2>/dev/null || true
-      return 0
+      '); then
+    if [[ "$result" != "already present" ]]; then
+      ok "removed legacy ~/.claude/hooks/ registrations from $(basename "$f") ($result)"
     fi
-    # cp, not mv, and a guarded one. mv replaces a symlinked settings.json
-    # with a regular file, stranding the dotfiles copy it pointed at, and
-    # drops the file mode; and an mv that fails (immutable flag, ACL, a sync
-    # mount) exits the whole script under set -e — in the launcher that means
-    # claude never starts, with a fresh backup left behind on every attempt.
-    if ! cp "${f}.tmp" "$f" 2>/dev/null; then
-      # The backup is KEPT. cp can truncate or partially write the
-      # destination before failing, so this branch is exactly where the only
-      # surviving copy matters — deleting it turned a failed rewrite into
-      # unrecoverable loss of the whole settings file.
-      warn "could not rewrite $(basename "$f") — backup kept at $(basename "$f").pre-hookclean-${stamp}"
-      rm -rf "${f}.tmp" 2>/dev/null || true
-      return 0
-    fi
-    ok "removed ${n_legacy} legacy ~/.claude/hooks/ registration(s) from $(basename "$f") — ${cmds_legacy} (backup: $(basename "$f").pre-hookclean-${stamp})"
   else
-    warn "$(basename "$f") has legacy ~/.claude/hooks/ registrations that could not be rewritten — left untouched, remove them by hand"
+    warn "could not clean legacy hooks in $(basename "$f")"
   fi
-  # Not "rm -f": a stale .tmp left as a DIRECTORY (killed run, sync client)
-  # makes rm exit 1, and set -e then aborts the whole bootstrap here — before
-  # MCP registration and everything after it.
-  rm -rf "${f}.tmp" 2>/dev/null || true
 }
 LEGACY_SETTINGS_FILES=("$USER_SETTINGS" "$HOME/.claude/settings.local.json")
-if command -v jq &>/dev/null; then
+if [[ -n "$PYTHON" ]] && command -v jq &>/dev/null; then
   for f in "${LEGACY_SETTINGS_FILES[@]}"; do clean_legacy_hooks "$f"; done
 fi
 if [ -d "$LEGACY_HOOK_DIR" ]; then

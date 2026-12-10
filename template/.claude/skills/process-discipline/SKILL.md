@@ -18,13 +18,22 @@ Avoid:
 - `setsid`, `screen -dm`, anything that detaches by design
 
 Use one of these instead:
-- **Bash `run_in_background`** (Claude Code's own backgrounding) — bound to the session, cleaned up when the session ends. Right for short-lived work the parent will check on.
+- **Bash `run_in_background`** (Claude Code's own backgrounding) — bound to the session, cleaned up when the session ends. Use it with a heartbeat per call for shorter parallel Codex calls.
 - **Foreground in a terminal the user is watching** — for things you want them to see in real time.
-- **Named tmux session** — for things genuinely meant to outlive the current Claude session: `tmux new -d -s <project>-<purpose> '<command>'`. The session name is how the user finds and kills it later.
+- **Named tmux session** — the default for jobs expected to take more than about 10 minutes or to outlive Claude. Put the command, working directory and log handling in a launcher script. To attribute any wrapped Claude launch in the job to this session, run `tmux new-session -d -s myproject-review env MEGAVIBE_PARENT_SESSION="$CLAUDE_CODE_SESSION_ID" bash ./run-job.sh` from the project directory, replacing `myproject-review` and `./run-job.sh` with your job’s session name and script path. Expand the ID in the calling shell so a stale tmux server environment cannot determine the linkage. `MEGAVIBE_PARENT_SESSION` only records parent attribution for wrapped Claude launches, with an empty value recording no parent. A running tmux job keeps running after `/exit` with either value unless it has its own lifecycle management. Report the session name and log path so the user can check it.
 
-**A Claude session you start from a session carries its parent.** `megavibe` records every launch in `~/.megavibe/launches/<pid>.json` with the session that started it, so a session viewer can nest the child under its parent. A launch that is your own child process (from your Bash tool) needs nothing: the wrapper uses `CLAUDE_CODE_SESSION_ID` while an ancestor process is that session's registered process (`~/.claude/sessions/<pid>.json` names that id). A launch that is not your child but runs on this machine (tmux, a LaunchAgent) must say whose it is: prefix it with `MEGAVIBE_PARENT_SESSION=$CLAUDE_CODE_SESSION_ID`, as in `tmux new -d -s <name> env MEGAVIBE_PARENT_SESSION=$CLAUDE_CODE_SESSION_ID megavibe ...`. Expand the variable in your own shell (unquoted or in double quotes), never inside a single-quoted tmux command string: tmux runs that string in the server's environment, which can hold a stale session id. `megavibe node session start` sets it for the windows it opens, so use that for repo sessions on a node instead of a bare tmux call. The linkage is same-machine only: a parent on another host (ssh) is not in the local registry, so do not set it there. A helper meant to outlive your session gets `MEGAVIBE_PARENT_SESSION=` (empty), or it is reported as an orphan once you end. Without it the child shows up unrelated (a stale id a tmux server handed on is ignored, not believed). `MEGAVIBE_PARENT_SESSION=` (empty) means no parent.
+Before you offer a restart or say the session is at rest, check your transcript
+and this session's harness task list when available. List the running background
+tasks you started here (background Bash, async agents, Monitors, named tmux
+sessions). Say which tasks end with the session and name the tmux jobs that
+keep running. Say a tmux job will end with the session only if you have verified
+its own lifecycle management does that. If you cannot establish the list, say so.
+
+**A Claude session you start from a session carries its parent.** `megavibe` records every launch in `~/.megavibe/launches/<pid>.json` with the session that started it, so a session viewer can nest the child under its parent. A launch that is your own child process (from your Bash tool) needs nothing: the wrapper uses `CLAUDE_CODE_SESSION_ID` while an ancestor process is that session's registered process (`~/.claude/sessions/<pid>.json` names that id). A launch that is not your child but runs on this machine (tmux, a LaunchAgent) must say whose it is: prefix it with `MEGAVIBE_PARENT_SESSION=$CLAUDE_CODE_SESSION_ID`, as in the launcher example above. Expand the variable in your own shell (unquoted or in double quotes), never inside a single-quoted tmux command string: tmux runs that string in the server's environment, which can hold a stale session id. `megavibe node session start` sets it for the windows it opens, so use that for repo sessions on a node instead of a bare tmux call. The linkage is same-machine only: a parent on another host (ssh) is not in the local registry, so do not set it there. A wrapped Claude launch with an attributed parent can appear as an orphan if it is still running after the parent ends.
 
 **A throwaway tmux server for a test needs `-L`, not `TMUX_TMPDIR`.** Inside tmux, `$TMUX` names the live server's socket and tmux uses it in preference to `TMUX_TMPDIR`, so `export TMUX_TMPDIR=$(mktemp -d); tmux kill-server` kills the LIVE server and every session on it. Use `env -u TMUX tmux -L <name> ...` for every command, with a literal name (not `$$` or another variable: the guard cannot see what it expands to), and stop it only with the same `-L <name>`; `block-dangerous-bash.sh` allows a tmux kill verb only with a literal `-L` name other than `default` that is not the live socket (`-S` is always blocked).
+
+**Codex host checks.** The driver commits linked-worktree changes and runs suites that need `ps` or `tmux` from the host because workspace-write can block those operations. Compare sandbox-only failures against the candidate's intended base (normally main) with the same command and setup, before calling them regressions. See `delegation` for checker preflight.
 
 ## Backgrounded work gets a heartbeat
 
@@ -34,7 +43,9 @@ a loop, never completes — so the notification never comes, and from the main
 thread a crashloop is indistinguishable from progress. A completion event is not monitoring.
 
 The moment you start one, arm a `Monitor` heartbeat on its output file and do
-not end the turn "waiting":
+not end the turn "waiting". Put the task ID (or its output path) literally in
+the Monitor command (replace `<id>` below): the Stop hook matches the
+heartbeat to the running task by it.
 
 ```bash
 f="<output file>"; last=0; while sleep 240; do s=$(wc -c <"$f" 2>/dev/null | tr -d ' ' || echo 0); printf 'bg <id>: %s bytes (+%s) | %s\n' "$s" "$((s-last))" "$(tail -c 200 "$f" 2>/dev/null | tr '\n' ' ')"; last=$s; done
@@ -45,14 +56,17 @@ Read it against what the task *is*, not as a verdict: a build or test run at
 `+0` for two beats is hung, while a server idling at `+0` is healthy; a file
 that keeps growing with the same lines repeating is a crashloop; a subagent
 transcript whose last tool names repeat for many beats is a loop. Read the
-output before acting, then act — kill it, fix it, `SendMessage` or `TaskStop`
-the agent — instead of waiting one more interval. When the completion
-notification arrives, `TaskStop` the heartbeat. There is no exemption for
+output before acting, then act — fix it, `SendMessage` or `TaskStop` the
+agent by id (the Bash guard blocks `pkill` and `killall`) — instead of waiting
+one more interval. When the completion notification arrives, `TaskStop` the
+heartbeat by its id. There is no exemption for
 "short" tasks: a thirty-second task that hangs is the same silence, and the
 heartbeat costs one notification if the task finishes first. If `Monitor` is
 not in your tool set, `ToolSearch "select:Monitor"`; if it is unavailable
 altogether, run the same loop with a fixed beat count through
 `run_in_background` and let its completion be the wake-up.
+
+**Start background Codex with closed stdin.** Use `codex exec "<prompt>" </dev/null` in the background Bash call or tmux launcher so Codex cannot stall waiting for additional input.
 
 **A Codex job is watched through its rollout, not its output file.** Its stdout is usually redirected, so the task's `.output` file is empty, and `-o FILE` holds only the final message. The progress log is `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`; `~/.megavibe/scripts/codex-progress.sh --cwd <its -C dir> --brief` prints its size, idle time and last assistant message, and `watch-background.sh` builds the heartbeat loop from it for a background command that starts Codex. Rollout bytes at +0 are a reason to read the idle seconds and the last message, not proof of a hang (reasoning gaps of minutes occur): hung is idle past about 10 minutes or a dead process. Detail: the `delegation` skill, "Watching a Codex job".
 
@@ -110,7 +124,7 @@ orphan. Before killing anything:
 - Confirm the parent: `ps -p <pid> -o ppid=`. PPID 1 (launchd/init) = orphaned.
 - If PPID is alive, trace it (`ps -p <ppid> -o command=`) — a live parent means the process is still owned. Leave it.
 - Never batch-kill by `etime` or a name match alone. Match each candidate against the expected set first.
-- A Claude session started by another session on this machine (tmux) is not PPID 1: its parent is the tmux server. `megavibe sessions --orphans` lists live sessions whose launcher session has ended (from the wrapper's launch records), and the session-start table shows an "Orphaned sessions" row when there are any. Tell the user; ending them is their call. A helper meant to outlive its session (a named tmux session) is launched with `MEGAVIBE_PARENT_SESSION=` (empty), so it is never reported.
+- A Claude session started by another session on this machine (tmux) is not PPID 1: its parent is the tmux server. `megavibe sessions --orphans` lists live sessions whose launcher session has ended (from the wrapper's launch records), and the session-start table shows an "Orphaned sessions" row when there are any. Tell the user; ending them is their call. Wrapped Claude launches with `MEGAVIBE_PARENT_SESSION=` have no recorded parent and are omitted from this orphan report.
 
 This is a real footgun: "kill the oldest `node`/`gemini-mcp`/`python` process"
 will happily take down a multi-day session that is still in active use.

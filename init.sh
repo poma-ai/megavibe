@@ -321,7 +321,7 @@ expand_hook_commands() {
   fi
   jq --arg root "$root/" --arg runner "$runner" '
     .hooks.PreToolUse[]?.hooks[]? |= (
-      if (.command? // "" | test("^\\.claude/hooks/(block-dangerous-bash|block-public-push|rm-to-trash|enforce-pr-format|block-stray-working-context|block-permission-hooks)\\.sh$"))
+      if (.command? // "" | test("^\\.claude/hooks/(block-dangerous-bash|block-public-push|rm-to-trash|enforce-pr-format|block-stray-working-context|block-permission-hooks|env-dump-guard)\\.sh$"))
       then .command = $runner + (($root + .command) | @sh)
       else . end
     )

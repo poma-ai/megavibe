@@ -41,16 +41,26 @@ ev() { jq -nc --arg e "$1" '{hook_event_name:$e,session_id:"s1"}'; }
 run() { (cd "$P" && bash "${H:-$HOOK}"); }
 ctx() { jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null; }
 
+reset
+export STUB_FC_CLAUDE='claude|4|0.222|37.3|57.7|0.61|elapsed-window|37.3|91|6.25|14.56|unreliable-early-window|fresh||missing'
+o=$(ev SessionStart | run | ctx)
+check 'actual budget leads and the early forecast is flagged' '[[ "$o" == *"claude 4% used; 91.00 points left, 6.25 days left, 14.56 points/day before reserve; forecast ~37.3% [unreliable-early-window; advisory only]"* ]]'
+export STUB_FC_CLAUDE='claude|4|0.167|28|67|0.63|elapsed-window|28|91|6|15.1666666667|estimate|fresh||missing'
+o=$(ev PreToolUse | run | ctx)
+check 'leaving first day refreshes even within the same used bucket' '[[ "$o" == *"forecast ~28% [estimate; advisory only]"* ]]'
+o=$(ev PreToolUse | run | ctx)
+check 'unchanged actual bucket and quality is quiet' '[ -z "$o" ]'
+
 reset; claude_pace 50 40 147 '' ''; codex_pace 60 30 222 '' ''
 o=$(ev SessionStart | run | ctx)
-check 'SessionStart, known: exact line with both basis words' '[[ "$o" == *"usage router: projections claude 147 (linear), codex 222 (linear)"* ]]'
+check 'SessionStart, known: exact line with both basis words' '[[ "$o" == *"usage router: budgets claude 147 (linear), codex 222 (linear)"* ]]'
 
 reset; claude_pace 50 40 147 90 120; codex_pace 60 30 222 '' ''
 o=$(ev SessionStart | run | ctx)
-check 'linear headline, recent shown beside it (the band and balance decide on linear)' '[[ "$o" == *"claude 147 (linear; recent 120)"* ]] && [[ "$o" == *"codex 222 (linear)"* ]]'
+check 'legacy router without budgets: linear headline and recent estimate' '[[ "$o" == *"claude 147 (linear; recent 120)"* ]] && [[ "$o" == *"codex 222 (linear)"* ]]'
 reset; claude_pace 50 40 147 90 120; codex_pace 60 30 222 '' ''; export STUB_FC_CLAUDE='claude|50|0.6|109.4|-14.4|0.5|6h+24h'
 o=$(ev SessionStart | run | ctx)
-check 'forecast leads the headline, linear shown beside it; a side without a forecast keeps linear' '[[ "$o" == *"claude 109 (forecast; linear 147)"* ]] && [[ "$o" == *"codex 222 (linear)"* ]]'
+check 'legacy router without budgets: forecast and linear display compatibility' '[[ "$o" == *"claude 109 (forecast; linear 147)"* ]] && [[ "$o" == *"codex 222 (linear)"* ]]'
 reset; claude_pace 50 40 '' 90 120; codex_pace 60 30 222 '' ''
 o=$(ev SessionStart | run | ctx)
 check 'recent alone still shows' '[[ "$o" == *"claude 50 (used; recent 120)"* ]]'
@@ -69,7 +79,7 @@ check 'both unknown, normal band: silent' '[ -z "$o" ]'
 
 reset; export STUB_BAND=under STUB_ADVISORY='upgrade.'
 o=$(ev SessionStart | run | ctx)
-check 'advisory band, projections unknown: advisory and a line with unknown' '[[ "$o" == "upgrade. usage router: projections claude unknown, codex unknown" ]] || [[ "$o" == *"upgrade."* && "$o" == *"projections claude unknown, codex unknown"* ]]'
+check 'advisory band, projections unknown: advisory and a line with unknown' '[[ "$o" == "upgrade. usage router: budgets claude unknown, codex unknown" ]] || [[ "$o" == *"upgrade."* && "$o" == *"budgets claude unknown, codex unknown"* ]]'
 
 reset; claude_pace 50 40 147 '' ''; codex_pace 60 30 222 '' ''
 ev PreToolUse | run | ctx >/dev/null
@@ -89,10 +99,10 @@ o=$(ev PreToolUse | run | ctx)
 check 'move to another bucket: speaks again' '[[ "$o" == *"codex 95 (linear)"* ]]'
 printf 'normal:-' > "$FLAG"
 o=$(ev PreToolUse | run | ctx)
-check 'legacy two-field flag: speaks' '[[ "$o" == *"projections claude 147"* ]]'
+check 'legacy two-field flag: speaks' '[[ "$o" == *"budgets claude 147"* ]]'
 printf 'normal' > "$FLAG"
 o=$(ev PreToolUse | run | ctx)
-check 'legacy bare-band flag: speaks' '[[ "$o" == *"projections claude 147"* ]]'
+check 'legacy bare-band flag: speaks' '[[ "$o" == *"budgets claude 147"* ]]'
 
 reset; claude_pace 50 40 147 '' ''; codex_pace 60 30 222 '' ''; export STUB_BAND_FAIL=1
 o=$(ev SessionStart | run)
@@ -118,7 +128,7 @@ reset; export STUB_BAND=under STUB_ADVISORY='upgrade advice.' STUB_BALANCE='clau
 ev PreToolUse | run | ctx >/dev/null
 claude_pace 50 40 69 '' ''
 o=$(ev PreToolUse | run | ctx)
-check 'bucket move, same band and preference: projections line only' '[ "$o" = "usage router: projections claude 69 (linear), codex 222 (linear)" ]'
+check 'bucket move, same band and preference: projections line only' '[ "$o" = "usage router: budgets claude 69 (linear), codex 222 (linear)" ]'
 # existing behaviour unchanged when projections are unknown (needs the old hook)
 if [ -n "$OLD_HOOK" ] && [ -f "$OLD_HOOK" ]; then
   for case_ in "over|-|over advice." "under|-|under advice." "normal|codex|" "normal|claude|"; do
@@ -128,8 +138,8 @@ if [ -n "$OLD_HOOK" ] && [ -f "$OLD_HOOK" ]; then
       [ "$p" = "-" ] && export STUB_BALANCE='-|'
       n=$(ev $evn | H="$HOOK" run | ctx); rm -f "$FLAG"
       old=$(ev $evn | H="$OLD_HOOK" run | ctx)
-      stripped="${n% usage router: projections claude unknown, codex unknown}"
-      stripped="${stripped#usage router: projections claude unknown, codex unknown}"
+      stripped="${n% usage router: budgets claude unknown, codex unknown}"
+      stripped="${stripped#usage router: budgets claude unknown, codex unknown}"
       check "unchanged vs old hook: $b/$p/$evn" '[ "$stripped" = "$old" ]'
     done
   done
@@ -143,13 +153,13 @@ ev PreToolUse | run | ctx >/dev/null; k0=$(cat "$FLAG")
 check 'no sprint: the flag keeps its four fields (nothing changes for a session that never sprints)' '[ "$k0" = "normal:-:9:7" ]'
 export STUB_SPRINT="$SC"
 o=$(ev PreToolUse | run | ctx)
-check 'sprint starts mid-session: the advice is spoken, with the projections line' '[[ "$o" == *"$SC"* ]] && [[ "$o" == *"projections claude 91"* ]]'
+check 'sprint starts mid-session: the advice is spoken, with the projections line' '[[ "$o" == *"$SC"* ]] && [[ "$o" == *"budgets claude 91"* ]]'
 check 'sprint state is in the flag' '[ "$(cat "$FLAG")" = "normal:-:9:7:sc" ]'
 o=$(ev PreToolUse | run)
 check 'same sprint state: silent' '[ -z "$o" ]'
 claude_pace 90 98 81 '' ''
 o=$(ev PreToolUse | run | ctx)
-check 'bucket move inside a sprint: projections line only' '[ "$o" = "usage router: projections claude 81 (linear), codex 75 (linear)" ]'
+check 'bucket move inside a sprint: projections line only' '[ "$o" = "usage router: budgets claude 81 (linear), codex 75 (linear)" ]'
 o=$(ev SessionStart | run | ctx)
 check 'SessionStart restates the sprint advice' '[[ "$o" == *"$SC"* ]]'
 export STUB_SPRINT="$SC
@@ -176,7 +186,7 @@ o=$(ev PreToolUse | run)
 check 'after the withdrawal: silent' '[ -z "$o" ]'
 reset; export STUB_BAND=over STUB_ADVISORY='over advice.' STUB_SPRINT="$SC"; claude_pace 90 98 91 '' ''
 o=$(ev SessionStart | run | ctx)
-check 'over band and sprint together: band advice first, then the sprint sentence' '[[ "$o" == "over advice. $SC"* ]]'
+check 'over band and sprint together: sprint advice first, then the band sentence' '[[ "$o" == "$SC over advice."* ]]'
 reset; export STUB_SPRINT='something else entirely'; claude_pace 90 98 91 '' ''
 o=$(ev SessionStart | run | ctx)
 check 'output that is not a sprint sentence is never relayed' '[[ "$o" != *"something else"* ]] && [ "$(cat "$FLAG")" = "normal:-:9:u" ]'
@@ -239,5 +249,34 @@ o=$(ev PreToolUse | run | ctx)
 check 'band call fails while a sprint is active: no sprint withdrawal' '[[ "$o" != *"sprint advice"* ]] && [[ "$(cat "$FLAG")" == *:sc ]]'
 unset STUB_BAND_FAIL
 check 'no temp files left behind (sprint)' '[ -z "$(ls "$TMPDIR" | grep usage-)" ]'
+
+# Relay real router text through the stub so the hook deadline does not depend
+# on fixture-generation time or machine load.
+reset
+REAL_ROUTER="$REPO/scripts/usage-route.sh"
+export MEGAVIBE_NOW=2000000040 MEGAVIBE_USAGE_FILE="$T/usage.jsonl"
+export MEGAVIBE_CODEX_HOME="$T/codex" MEGAVIBE_USER_SETTINGS="$T/settings.json"
+mkdir -p "$MEGAVIBE_CODEX_HOME/sessions/fixture"
+for sample in 90:9000 4:3600; do
+  u=${sample%:*}; left=${sample#*:}
+  printf '{"t":%s,"sid":"fixture","sd":{"p":%s,"r":%s}}\n' "$MEGAVIBE_NOW" "$u" "$((MEGAVIBE_NOW + left))" > "$MEGAVIBE_USAGE_FILE"
+  jq -nc --argjson now "$MEGAVIBE_NOW" '{timestamp: ($now | todateiso8601), payload: {rate_limits: {primary: {window_minutes: 10080, used_percent: 90, resets_at: ($now + 302400)}}}}' > "$MEGAVIBE_CODEX_HOME/sessions/fixture/rollout-fixture.jsonl"
+  sprint=$(bash "$REAL_ROUTER" sprint | bash "$REAL_ROUTER" sprint-render)
+  export STUB_SPRINT="$sprint"
+  export STUB_BAND=$(bash "$REAL_ROUTER" band --peek)
+  export STUB_ADVISORY=$(bash "$REAL_ROUTER" advisory --peek)
+  export STUB_BALANCE=$(bash "$REAL_ROUTER" balance)
+  export STUB_FC_CLAUDE=$(bash "$REAL_ROUTER" forecast)
+  export STUB_FC_CODEX=$(MEGAVIBE_ROUTER_PROVIDER=codex bash "$REAL_ROUTER" forecast)
+  o=$(ev SessionStart | run | ctx)
+  check "real sprint $sample: reserve, unit limit and re-read survive the relay" '[[ "$o" == *"keep one point of the spare in reserve"* ]] && [[ "$o" == *"keep each unit to about 30 minutes or less"* ]] && [[ "$o" == *"re-read it before the next unit"* ]]'
+  check "real sprint $sample: the entire sprint advice is relayed" '[ -n "$sprint" ] && [[ "$o" == *"$sprint"* ]]'
+done
+# Two full sentences exceed the ordinary share; both must remain intact.
+second=$(printf '%s\n' 'codex|sprint|1.0|90|90|9|9|7d|ok|10' | bash "$REAL_ROUTER" sprint-render)
+export STUB_SPRINT="$sprint
+$second"
+o=$(ev SessionStart | run | ctx)
+check 'both sprinting providers retain their complete instructions' '[[ "$o" == *"$sprint"* ]] && [[ "$o" == *"$second"* ]] && [[ "$o" != *"usage balance:"* ]]'
 printf 'usage-advisory: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
