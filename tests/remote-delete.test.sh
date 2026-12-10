@@ -10,7 +10,13 @@ HOOK="$REPO/template/.claude/hooks/block-dangerous-bash.sh"
 T=$(mktemp -d "${TMPDIR:-/tmp}/remote-delete-test.XXXXXX") || exit 2
 T=$(cd "$T" && pwd -P)
 trap '/bin/rm -rf "$T"' EXIT
-PASS=0; FAIL=0
+PASS=0; FAIL=0; EXISTING_CASE=0; SELECTED_CASES=0
+selected() {
+  [ "${REMOTE_DELETE_CASES:-}" = existing ] || return 0
+  EXISTING_CASE=$((EXISTING_CASE + 1))
+  if [ "${REMOTE_DELETE_SAMPLE:-0}" = 1 ] && [ $((EXISTING_CASE % 3)) != 1 ]; then return 1; fi
+  SELECTED_CASES=$((SELECTED_CASES + 1))
+}
 ok() { PASS=$((PASS + 1)); }
 bad() { FAIL=$((FAIL + 1)); printf 'FAIL: %s\n' "$1"; }
 
@@ -18,6 +24,8 @@ bad() { FAIL=$((FAIL + 1)); printf 'FAIL: %s\n' "$1"; }
 mkdir -p "$T/bin" "$T/cwd" "$T/home"; printf '#!/bin/bash\nexit 0\n' > "$T/bin/rmtrash"; chmod +x "$T/bin/rmtrash"
 export HOME="$T/home"
 cd "$T/cwd" || exit 2
+TEST_PYTHON=$(python3 -c 'import sys; print(sys.executable)' 2>/dev/null) || TEST_PYTHON=''
+[ -z "$TEST_PYTHON" ] || ln -s "$TEST_PYTHON" "$T/bin/python3"
 export PATH="$T/bin:$PATH"
 printf 'cd /srv/app\nrm -rf releases/old\n' > "$T/cwd/del.sh"
 printf 'cd /srv/app\ngit pull\nls releases\n' > "$T/cwd/plain.sh"
@@ -30,50 +38,170 @@ run() {   # run <command text>: sets RC, OUT (stdout), WHY (the ask reason, empt
   WHY=$(printf '%s' "$OUT" | jq -r 'select(.hookSpecificOutput.permissionDecision == "ask") | .hookSpecificOutput.permissionDecisionReason' 2>/dev/null)
 }
 asks() {  # asks <name> <command> [text the reason must contain]...
+  selected || return 0
   local name=$1; run "$2"; shift 2
   if [ "$RC" != 0 ] || [ -z "$WHY" ]; then bad "$name (rc=$RC, no ask)"; return; fi
   local s; for s in "$@"; do case "$WHY" in *"$s"*) ;; *) bad "$name (reason lacks: $s)"; return ;; esac; done
   ok
 }
-passes() { run "$2"; if [ "$RC" = 0 ] && [ -z "$OUT" ]; then ok; else bad "$1 (rc=$RC out=${OUT:0:80})"; fi; }
-blocks() { run "$2"; if [ "$RC" = 2 ]; then ok; else bad "$1 (rc=$RC)"; fi; }
+passes() { selected || return 0; run "$2"; if [ "$RC" = 0 ] && [ -z "$OUT" ]; then ok; else bad "$1 (rc=$RC out=${OUT:0:80})"; fi; }
+blocks() { selected || return 0; run "$2"; if [ "$RC" = 2 ]; then ok; else bad "$1 (rc=$RC)"; fi; }
 # stops: asked about, or blocked by the local guard (a shell word outside the quotes): never a silent pass
-stops() { run "$2"; if [ "$RC" = 2 ] || [ -n "$WHY" ]; then ok; else bad "$1 (rc=$RC, passed silently)"; fi; }
+stops() { selected || return 0; run "$2"; if [ "$RC" = 2 ] || [ -n "$WHY" ]; then ok; else bad "$1 (rc=$RC, passed silently)"; fi; }
+
+# O1 regressions: run alone with REMOTE_DELETE_CASES=new. Every ask checks the
+# explanation before the raw command, so repeating the command cannot satisfy it.
+explains() {
+  local name=$1 command=$2 expected=$3
+  run "$command"
+  if [ "$RC" != 0 ] || [ -z "$WHY" ]; then bad "$name (rc=$RC, no ask)"; return; fi
+  local first=${WHY%%$'\n'*}
+  case "$first" in *"$expected"*) ok ;; *) bad "$name (explanation: $first; expected: $expected)" ;; esac
+}
+if [ "${REMOTE_DELETE_CASES:-}" != existing ]; then
+mkdir -p "$T/cwd/deploy"
+printf 'ls /srv\n' > "$T/cwd/script.sh"
+printf 'rm -rf /srv/old\n' > "$T/cwd/deploy/script.sh"
+explains "O1 function changes directory" 'f() { cd deploy; }; f; ssh host.example bash -s < script.sh' 'Defines a shell function'
+explains "O1 backslash still calls function" 'f() { ssh host.example '\''rm -rf build out'\''; }; \f' 'Defines a shell function'
+explains "O1 hyphenated function" 'remote-run() { ssh host.example "$@"; }; remote-run "rm -rf build out"' 'Defines a shell function'
+explains "O1 unusual Bash function name" 'remote.run!() { ssh host.example "$@"; }; remote.run! ls' 'Defines a shell function'
+explains "O1 same-name function" 'ssh() { command ssh "$@"; }; ssh host.example "rm -rf build out"' 'Defines a shell function'
+explains "O1 function stdin" 'remote() { ssh host.example bash -s; }; remote < del.sh' 'Defines a shell function'
+explains "O1 alias" $'alias remote="ssh host.example"\nremote ls' 'Defines a shell alias'
+explains "O1 remote alias" 'ssh host.example "alias list=ls; list"' 'Defines a shell alias'
+for CHANGE in 'cd deploy' 'pushd deploy'; do
+  explains "O1 relative stdin after $CHANGE" "$CHANGE; ssh host.example bash -s < script.sh" 'working directory changed'
+  explains "O1 relative script after $CHANGE" "$CHANGE; bash ./run.sh; ssh host.example ls" 'working directory changed'
+done
+for COMMAND in \
+  'tmux send-keys -t sess ls Enter \; send-keys -t sess "rm -rf x" Enter' \
+  'tmux send-keys -t sess ls Enter ";" send-keys -t sess "rm -rf x" Enter' \
+  'tmux list-windows \; send-keys -t sess "rm -rf x" Enter' \
+  'tmux send-keys -t sess ls Enter; tmux send-keys -t sess "rm -rf x" Enter'; do
+  explains "O1 tmux sequence $COMMAND" "$COMMAND" 'Sends keystrokes to tmux window sess that include a delete'
+done
+for INTERPRETER in python3 node perl ruby bash sh; do
+  explains "O1 unreadable $INTERPRETER script" "ssh host.example $INTERPRETER /srv/check.script" "Runs a script on host.example over ssh; the script's content could not be read"
+done
+for SCRIPT in '"$SCRIPT"' '/srv/*.sh'; do
+  explains "O1 unresolved script $SCRIPT" "ssh host.example bash $SCRIPT" "script's content could not be read"
+done
+explains "O1 explicit delete explanation" "ssh host.example 'rm -rf /srv/old'" 'Deletes /srv/old on host.example over ssh, which has no Trash'
+explains "O1 wrapper path" '/tmp/sudo ssh host.example rm -rf x' 'Deletes x on host.example over ssh'
+explains "O1 ANSI quoted command" "ssh host.example \$'rm -rf /srv/x'" 'Deletes /srv/x on host.example over ssh'
+for INVOCATION in 'bash -e ./run.sh' 'bash "./run.sh"'; do
+  explains "O1 local script $INVOCATION" "$INVOCATION" 'Deletes build out on host.example over ssh'
+done
+explains "O1 malformed remote payload" 'ssh host.example "ls '\''' 'could not be parsed'
+explains "O1 unresolved remote command" 'ssh host.example "$COMMAND"' 'could not be resolved'
+explains "O1 recursion bounded" 'ssh host.example "bash -c '\''bash -c \"bash -c \\\"bash -c ls\\\"\"'\''"' 'too deeply nested'
+explains "O1 indented function" '  f() { ssh host.example "$@"; }; f ls' 'Defines a shell function'
+explains "O1 builtin alias definition" 'builtin alias remote="ssh host.example"; remote ls' 'Defines a shell alias'
+explains "O1 glob executable" 'ssh host.example "r* /srv/old"' 'could not be resolved'
+explains "O1 tmux unreadable script" 'tmux send-keys -t sess "bash /srv/run.sh" Enter' "script's content could not be read"
+explains "O1 tmux sequence names deleting target" 'tmux send-keys -t safe ls Enter \; send-keys -t sess "rm -rf x" Enter' 'Sends keystrokes to tmux window sess that include a delete'
+explains "O1 tmux invalid hex explanation" 'tmux send-keys -t sess -H zz' 'keystrokes could not be decoded'
+explains "O1 rsync explanation" 'rsync -a --delete ./build/ host.example:/srv/build/' 'Transfers files over rsync and deletes files at host.example:/srv/build/'
+explains "O1 sftp explanation" 'sftp -b missing.batch host.example' "script's content could not be read"
+explains "O1 screen explanation" "screen -S sess -X stuff 'rm -rf /srv/old'" 'Sends keystrokes to screen window sess that include a delete'
+explains "O1 mosh explanation" 'mosh host.example -- rm -rf /srv/old' 'Deletes /srv/old on host.example over mosh'
+LONG_HOST=$(printf '%0180d' 0).example
+LONG_PATH=/srv/$(printf '%0180d' 0)
+run "ssh $LONG_HOST 'rm -rf $LONG_PATH'"
+FIRST=${WHY%%$'\n'*}
+if [ -n "$WHY" ] && [ "${#FIRST}" -lt 320 ] && [[ $FIRST == *...* ]]; then ok; else bad "O1 explanation truncates long hosts and paths"; fi
+run $'ssh host.example\033bad \'rm /srv/old\007path\''
+FIRST=${WHY%%$'\n'*}
+if [ -n "$WHY" ] && ! printf '%s' "$FIRST" | LC_ALL=C grep -q '[[:cntrl:]]'; then ok; else bad "O1 explanation strips control characters"; fi
+passes "O1 ordinary remote glob read" "ssh host.example 'zgrep -n rm /var/log/app.*.gz'"
+passes "O1 ordinary remote inline interpreter" "ssh host.example 'node -e \"console.log(process.argv[1])\" unlink'"
+passes "O1 ordinary local command" 'ls /srv'
+passes "O1 ordinary ssh read" 'ssh host.example ls'
+passes "O1 ordinary tmux read" 'tmux send-keys -t sess ls Enter'
+passes "O1 ordinary tmux sequence" 'tmux list-windows \; send-keys -t sess ls Enter'
+passes "O1 ordinary rsync copy" 'rsync -a ./build/ host.example:/srv/build/'
+
+# Stub every PATH dependency; no transport is ever executed. The timeout stub
+# exercises the real alarm handler; the empty stub checks the completion marker.
+mkdir -p "$T/o1-bin" "$T/o1-badpy"
+for TOOL in bash cat jq grep tr sed dirname basename readlink head perl; do
+  TOOL_PATH=$(command -v "$TOOL")
+  [ -z "$TOOL_PATH" ] || ln -sf "$TOOL_PATH" "$T/o1-bin/$TOOL"
+done
+# Resolve interpreter shims before restricting PATH, or a shim may redispatch
+# to this stub instead of reaching Python.
+O1_REAL_PY=$(python3 -c 'import sys; print(sys.executable)')
+export O1_REAL_PY
+for MODE in absent failed timeout empty; do
+  case $MODE in
+    absent) O1_PATH="$T/o1-bin" ;;
+    failed) printf '#!/bin/bash\nexit 3\n' > "$T/o1-badpy/python3"; O1_PATH="$T/o1-badpy:$T/o1-bin" ;;
+    timeout)
+      cat > "$T/o1-badpy/python3" <<'STUB'
+#!/bin/bash
+# Exercise the real parser's alarm handler, forwarding all unrelated checks.
+if [[ ${2:-} == *'TRANSPORTS = []'* ]]; then
+  SOURCE=${2/'ORIG = sys.stdin.read()'/'signal.raise_signal(signal.SIGALRM)'}
+  exec "$O1_REAL_PY" -c "$SOURCE"
+fi
+exec "$O1_REAL_PY" "$@"
+STUB
+      O1_PATH="$T/o1-badpy:$T/o1-bin" ;;
+    empty) printf '#!/bin/bash\nexit 0\n' > "$T/o1-badpy/python3"; O1_PATH="$T/o1-badpy:$T/o1-bin" ;;
+  esac
+  [ ! -f "$T/o1-badpy/python3" ] || chmod +x "$T/o1-badpy/python3"
+  for COMMAND in \
+    'tmux send-keys -H 72 6d 20 78 0d' 'bash ./run.sh' \
+    'ssh host.example "git clean -fdx"' \
+    'ssh host.example "tar --remove-files -czf a.tgz a"' \
+    'ssh host.example "zip -m a.zip a"' \
+    'ssh host.example "git worktree remove /srv/app-old"' 'ssh host.example ls'; do
+    PATH="$O1_PATH" explains "O1 parser $MODE: $COMMAND" "$COMMAND" 'Parser unavailable:'
+  done
+done
+if [ "${REMOTE_DELETE_CASES:-}" = new ]; then
+  printf 'remote-delete new: %s passed, %s failed\n' "$PASS" "$FAIL"
+  [ "$FAIL" = 0 ]; exit $?
+fi
+fi
+# End O1 regressions.
 
 # Function dispatch, inherited stdin and literal local script invocation regressions.
-for PREFIX in 'command' 'command -p' 'builtin command' 'builtin command -p' 'builtin' ''; do
-  case "$PREFIX" in
-    '') EXEC='\ssh' ;;
-    *) EXEC="$PREFIX ssh" ;;
-  esac
-  asks "external ssh bypasses same-name function ($EXEC)" \
+for PREFIX in 'command' 'command -p' 'builtin command' 'builtin command -p'; do
+  EXEC="$PREFIX ssh"
+  asks "function remains unresolved with external dispatch ($EXEC)" \
     "ssh() { $EXEC \"\$@\"; }; ssh host.example 'rm -rf build out'" "host.example" "build out"
-  passes "external ssh listing ($EXEC)" \
+  asks "function definition is unresolved despite listing ($EXEC)" \
     "ssh() { $EXEC \"\$@\"; }; ssh host.example ls"
 done
 asks "absolute ssh bypasses same-name function" \
   'ssh() { /usr/bin/ssh "$@"; }; ssh host.example "rm -rf build out"' "host.example" "build out"
 asks "recursive function fails closed" \
-  'remote() { remote; }; remote; ssh host.example ls' "recursion limit" "INCOMPLETE"
-passes "unused recursive function" 'remote() { remote; }; ssh host.example ls'
+  'remote() { remote; }; remote; ssh host.example ls' "shell function"
+asks "unused recursive function" 'remote() { remote; }; ssh host.example ls'
 asks "function inherits caller stdin" \
-  'remote() { ssh host.example bash -s; }; remote < del.sh' "del.sh" "releases/old"
+  'remote() { ssh host.example bash -s; }; remote < del.sh' "del.sh" "shell function"
 asks "nested function inherits caller stdin" \
-  'remote() { relay; }; relay() { ssh host.example bash -s; }; remote < del.sh' "del.sh" "releases/old"
+  'remote() { relay; }; relay() { ssh host.example bash -s; }; remote < del.sh' "del.sh" "shell function"
 asks "function argument selects stdin file" \
-  'remote() { ssh host.example bash -s < "$1"; }; remote del.sh' "del.sh" "releases/old"
+  'remote() { ssh host.example bash -s < "$1"; }; remote del.sh' "del.sh" "shell function"
 asks "function argument forwards stdin file" \
-  'remote() { relay < "$1"; }; relay() { ssh host.example bash -s; }; remote del.sh' "del.sh" "releases/old"
+  'remote() { relay < "$1"; }; relay() { ssh host.example bash -s; }; remote del.sh' "del.sh" "shell function"
 asks "function stdin opened before body cd" \
-  'remote() { cd missing-dir; ssh host.example bash -s; }; remote < del.sh' "del.sh" "releases/old"
+  'remote() { cd missing-dir; ssh host.example bash -s; }; remote < del.sh' "del.sh" "shell function"
 asks "function inherits unreadable stdin" \
-  'remote() { ssh host.example bash -s; }; remote < missing.sh' "cannot read"
-passes "function inherits harmless stdin" \
+  'remote() { ssh host.example bash -s; }; remote < missing.sh' "shell function"
+asks "function inherits harmless stdin" \
   'remote() { ssh host.example bash -s; }; remote < plain.sh'
-passes "body redirection overrides caller stdin" \
+asks "body redirection overrides caller stdin" \
   'remote() { ssh host.example bash -s < plain.sh; }; remote < del.sh'
-passes "function stdin sent to a non-shell" \
+asks "function stdin sent to a non-shell" \
   'remote() { ssh host.example cat; }; remote < del.sh'
+# A backslash only bypasses aliases; builtin ssh is not an external SSH launch.
+for EXEC in '\ssh' 'builtin ssh'; do
+  asks "unresolved function dispatch ($EXEC)" "ssh() { $EXEC \"\$@\"; }; ssh host.example ls" "shell function"
+done
 for SHELL_CMD in bash sh zsh dash; do
   for INVOCATION in '-e ./run.sh' '"./run.sh"' "'./run.sh'" '-ex "./run.sh"' \
                     '-eu ./run.sh' '-o pipefail ./run.sh' '--norc ./run.sh' './r\un.sh'; do
@@ -244,8 +372,8 @@ EOF
 ssh host.example 'bash -s' <<'EOF'
 ls /srv
 EOF"
-asks "a relative script after cd is read from the new directory" "cd deploy && ssh host.example 'bash -s' < script.sh" "/srv/unapproved"
-asks "the same through cat" "cd deploy && cat script.sh | ssh host.example 'bash -s'" "/srv/unapproved"
+asks "a relative script after cd is unresolved" "cd deploy && ssh host.example 'bash -s' < script.sh" "working directory changed"
+asks "the same through cat" "cd deploy && cat script.sh | ssh host.example 'bash -s'" "working directory changed"
 passes "without the cd the harmless script of that name passes" "ssh host.example 'bash -s' < script.sh"
 asks "a relative script after cd into a variable is not read" 'cd "$DIR" && ssh host.example bash -s < script.sh' "cannot read"
 asks "printf with a format shows the real paths" "printf 'rm -f %s\\n' /srv/approved /srv/unapproved | ssh host.example" "/srv/approved" "/srv/unapproved"
@@ -283,7 +411,7 @@ mkdir -p "$T/badpy"; printf '#!/bin/bash\nexit 3\n' > "$T/badpy/python3"; chmod 
 OUT=$(jq -n --arg c "ssh host.example 'rm /srv/a'" '{tool_input:{command:$c}}' | PATH="$T/badpy:$PATH" /bin/bash "$HOOK" 2>/dev/null)
 if printf '%s' "$OUT" | jq -e '.hookSpecificOutput.permissionDecision == "ask"' >/dev/null 2>&1; then ok; else bad "a python3 that fails: remote rm is still asked about"; fi
 OUT=$(jq -n --arg c "ssh host.example 'ls'" '{tool_input:{command:$c}}' | PATH="$T/badpy:$PATH" /bin/bash "$HOOK" 2>/dev/null)
-if [ -z "$OUT" ]; then ok; else bad "a python3 that fails: a plain ssh passes"; fi
+if [ -n "$OUT" ]; then ok; else bad "a python3 that fails: even a plain ssh asks"; fi
 
 # 6f. Second ship round (2026-11-15, two readers), each failing before its fix.
 mkdir -p "$T/cwd/web" "$T/cwd/frontend"; printf 'ls /srv\n' > "$T/cwd/web/del.sh"
@@ -292,8 +420,8 @@ asks "sftp: the batch text as written is in the reason" "sftp user@host.example 
 rm old.zip
 bye
 EOF" "the whole sftp command text"
-asks "a cd inside a subshell does not move the script path" "(cd web && npm run build) && ssh host.example 'bash -s' < del.sh" "releases/old"
-passes "a cd inside a subshell, harmless script in the start directory" "(cd frontend && npm run build); ssh host.example 'bash -s' < plain.sh"
+asks "a cd inside a subshell does not move the script path" "(cd web && npm run build) && ssh host.example 'bash -s' < del.sh" "working directory changed"
+asks "a cd inside a subshell makes relative input unresolved" "(cd frontend && npm run build); ssh host.example 'bash -s' < plain.sh"
 passes "an escaped command substitution in a double-quoted commit message" "git commit -m \"Document \\\$(ssh host.example rm /srv/a)\""
 passes "the same in echo" "echo \"Example: \\\$(ssh host.example rm /srv/old)\""
 OUT=$(jq -n --arg c "bash -n <<'EOF'
@@ -313,7 +441,7 @@ if printf '%s' "$OUT" | jq -e '.hookSpecificOutput.permissionDecisionReason | co
 
 # 6g. Third ship round (2026-11-15, two readers) and the backstop under the parser.
 printf 'rm /srv/approved\n' > "$T/cwd/script.sh"      # outer script.sh now deletes one path; deploy/script.sh deletes two
-asks "a file read by the producer inside a subshell is read from the subshell's directory" "(cd deploy && cat script.sh) | ssh host.example 'bash -s'" "/srv/unapproved"
+asks "a file read by the producer inside a subshell is read from the subshell's directory" "(cd deploy && cat script.sh) | ssh host.example 'bash -s'" "working directory changed"
 printf 'ls /srv\n' > "$T/cwd/script.sh"
 asks "find with escaped parentheses and -delete" "ssh host.example 'find /srv/logs -type f \\( -name \"*.log\" -o -name \"*.tmp\" \\) -delete'" "find -delete"
 asks "find with escaped parentheses and -exec rm" "ssh host.example 'find /srv/logs -type f \\( -name \"*.log\" -o -name \"*.tmp\" \\) -exec rm {} +'" "find -exec rm"
@@ -352,7 +480,7 @@ asks "a local find that runs ssh for each match" "find /srv/old -name '*.log' -e
 asks "a dollar-quoted remote command" "ssh host.example \$'rm -rf /srv/old'" "/srv/old"
 passes "git clean dry run on the remote side" "ssh host.example 'cd /srv/app && git clean -nd'"
 passes "flock around a harmless command" "ssh host.example 'flock /var/lock/x.lock ls'"
-asks "flock around an unreadable remote script" "ssh host.example 'flock /var/lock/x.lock ./deploy.sh'" "Unreadable remote script" "./deploy.sh"
+asks "flock around an unreadable remote script" "ssh host.example 'flock /var/lock/x.lock ./deploy.sh'" "content could not be read" "./deploy.sh"
 
 asks "lftp glob with an option" "lftp -e 'glob -a rm /upload/old.zip; bye' ftp.example" "/upload/old.zip"
 asks "an rsync option value that starts with a dash" "rsync -a --delete --exclude -notes build/ host.example:/srv/app/" "/srv/app/"
@@ -499,16 +627,16 @@ asks "wrapped fd --exec still executes rm" "ssh host 'sudo -iu deploy fd --exec 
 
 # Python only executes -c text or stdin, never module/script arguments.
 passes "Python module filter remove is data" "ssh host 'python3 -m pytest -k remove tests/'"
-passes "Python script subcommand is data" "ssh host 'python3 manage.py unlink_accounts'"
+asks "Python script content is unreadable" "ssh host 'python3 manage.py unlink_accounts'"
 passes "Python module path arguments bypass the shell backstop" "ssh host 'python3 -m pytest -k unlink /srv/tests'"
-passes "Python script API arguments are data" "ssh host 'python3 manage.py os.remove unlink /srv/tests'"
+asks "Python script with API arguments is unreadable" "ssh host 'python3 manage.py os.remove unlink /srv/tests'"
 passes "Python -c trailing arguments are data" "ssh host 'python3 -c \"print(1)\" unlink /srv/tests'"
 passes "wrapped Python module arguments are data" "ssh host 'sudo -iu deploy python3 -m pytest -k unlink'"
 passes "Python attached module option arguments are data" "ssh host 'python3 -Impytest -k unlink'"
 passes "Python module stdin is data" "ssh host \"python3 -m pytest <<'EOF'
 import os; os.remove('/srv/x')
 EOF\""
-passes "Python script stdin is data" "ssh host \"python3 manage.py <<'EOF'
+asks "Python script content is unreadable despite stdin" "ssh host \"python3 manage.py <<'EOF'
 import os; os.remove('/srv/x')
 EOF\""
 passes "Python -c stdin is data" "ssh host \"python3 -c 'print(1)' <<'EOF'
@@ -536,11 +664,14 @@ for CMD in 'node --test --test-name-pattern=unlink' 'node -e "console.log(proces
            'bun test -t unlink' 'deno test --filter unlink' \
            'node -r unlink script.js' 'ruby -E unlink script.rb' 'perl -p script.pl unlink /srv/tests' \
            'deno run script.ts unlink /srv/tests'; do
-  passes "$CMD keeps non-code arguments as data" "ssh host '$CMD'"
+  case "$CMD" in
+    node\ --test*|node\ -e*) passes "$CMD keeps non-code arguments as data" "ssh host '$CMD'" ;;
+    *) asks "$CMD runs unreadable remote code" "ssh host '$CMD'" "content could not be read" ;;
+  esac
 done
 for INTERPRETER in node nodejs deno bun ruby php perl python python3; do
-  passes "$INTERPRETER script and arguments are data" "ssh host '$INTERPRETER script unlink /srv/tests'"
-  passes "$INTERPRETER does not treat script stdin as code" "ssh host \"$INTERPRETER script <<'EOF'
+  asks "$INTERPRETER script content is unreadable" "ssh host '$INTERPRETER script unlink /srv/tests'"
+  asks "$INTERPRETER script content is unreadable despite stdin" "ssh host \"$INTERPRETER script <<'EOF'
 unlink('/srv/x');
 EOF\""
 done
@@ -638,7 +769,7 @@ passes "poetry run pytest rm filter" "ssh host 'poetry run pytest -k rm tests'"
 passes "su -c search arguments are data" "ssh host \"su deploy -c 'grep -n rm /srv/log'\""
 asks "runuser -c payload deletes" "ssh host \"runuser -c 'rm /srv/x' deploy\"" "/srv/x"
 passes "nested ssh resolves a search" "ssh jump 'ssh internal grep -n rm /var/log/app.log'"
-passes "nested ssh resolves interpreter arguments" "ssh jump 'ssh internal node script.js unlink /srv/tests'"
+asks "nested ssh interpreter file is unreadable" "ssh jump.example 'ssh inner.example node script.js unlink /srv/tests'"
 asks "nested ssh resolves a deleter" "ssh jump 'ssh internal rm /srv/x'" "/srv/x" "internal"
 
 # 6n. Launcher resolution precedes data exemptions; payloads are only text for the hook.
@@ -670,14 +801,14 @@ for RUNNER in 'yarn run jest' 'corepack yarn run jest' 'rails test' rake 'mix te
   passes "$RUNNER treats filters as data" "ssh host '$RUNNER --filter unlink ./tests'"
   asks "$RUNNER does not hide a following delete" "ssh host '$RUNNER --filter unlink ./tests; rm /srv/x'" "/srv/x"
 done
-asks "a path to a remote test runner needs review" "ssh host 'bin/rails test --filter unlink ./tests'" "Unreadable remote script" "bin/rails"
+asks "a path to a remote test runner needs review" "ssh host 'bin/rails test --filter unlink ./tests'" "content could not be read" "bin/rails"
 asks "a remote test runner does not hide a following delete" "ssh host 'bin/rails test --filter unlink ./tests; rm /srv/x'" "rm: /srv/x"
 for MANAGER in docker 'docker compose' docker-compose podman-compose podman nerdctl; do
   passes "$MANAGER keeps docker rm behavior" "ssh host '$MANAGER rm -f /app'"
   passes "wrapped $MANAGER keeps docker rm behavior" "ssh host 'sudo $MANAGER rm -f app'"
   asks "$MANAGER does not hide a following delete" "ssh host '$MANAGER rm -f app && rm /srv/x'" "/srv/x"
 done
-passes "jq variable named cmd contains rm data" 'ssh host "jq --arg cmd rm '\''.[] | select(.command == \$cmd)'\'' /srv/events.json"'
+asks "jq variable text remains unresolved" 'ssh host "jq --arg cmd rm '\''.[] | select(.command == \$cmd)'\'' /srv/events.json"'
 passes "yq run field contains rm data" 'ssh host "yq '\''.steps[] | select(.run == \"rm\")'\'' /srv/ci.yml"'
 passes "pgrep pattern" "ssh host 'pgrep -fl unlink'"
 passes "journalctl piped to a search" "ssh host 'journalctl -u app | grep -c unlink'"
@@ -766,18 +897,11 @@ asks "user at host remains visible" "ssh deploy@staging.example 'rm /srv/old'" "
 passes "connection options alone do not ask" "ssh -oHostName=prod.example -J jump.example staging.example 'ls /srv'"
 passes "nested connection options alone do not ask" "ssh jump 'ssh -oHostName=prod.example staging.example grep rm /srv/log'"
 
-# Pin the complete existing reason, including newlines; no generic config warning.
-cat > "$T/expected-reason" <<'EOF'
-Remote delete: no Trash on the other side, nothing here can be restored.
-- on staging.example: the whole remote command, as written: rm /srv/old
-- on staging.example: rm: /srv/old
-An approval covers the paths named in it and nothing else: approve only if every line above is exactly what was asked for, and none is a file of unknown origin.
-Agent: if this was denied, do not respell it. Either move instead of deleting, which needs no approval (ssh HOST 'mkdir -p ~/.megavibe-quarantine/DATE && mv -n -- PATHS ~/.megavibe-quarantine/DATE/'), or name these exact paths to the user in chat and let them approve the prompt or run the command themselves.
-EOF
+# Pin the new explanation separately from the retained raw command.
 for OPT in '' '-o BatchMode=yes -o ConnectTimeout=15'; do
-  run "ssh $OPT staging.example 'rm /srv/old'"
-  printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecisionReason' > "$T/actual-reason"
-  if [ "$RC" = 0 ] && cmp -s "$T/expected-reason" "$T/actual-reason"; then ok; else bad "unchanged SSH reason ($OPT)"; fi
+  explains "SSH delete explanation ($OPT)" "ssh $OPT staging.example 'rm /srv/old'" \
+    'Deletes /srv/old on staging.example over ssh, which has no Trash.'
+  case "$WHY" in *"Command: ssh $OPT staging.example 'rm /srv/old'"*) ok ;; *) bad "raw command retained ($OPT)" ;; esac
 done
 
 # Remote deletes through shells, scripts and pane input.
@@ -787,7 +911,7 @@ asks "ssh with a tty" "ssh -t host.example 'rm -rf build out'" "build out"
 asks "ssh option terminator after the host" "ssh host.example -- rm -rf build out" "build out"
 asks "ssh through a shell alias" $'shopt -s expand_aliases\nalias remote=\'ssh host.example\'\nremote "rm -rf build out"' "host.example" "build out"
 asks "ssh through a shell function" 'remote() { ssh host.example "$@"; }; remote "rm -rf build out"' "host.example" "build out"
-passes "unused shell function" "remote() { ssh host.example 'rm -rf build out'; }; ls"
+asks "unused shell function is not emulated" "remote() { ssh host.example 'rm -rf build out'; }; ls"
 asks "ssh reading a redirected script" "ssh host.example bash -s < del.sh" "del.sh" "releases/old"
 asks "ssh through sudo" "ssh host.example sudo rm -rf build out" "build out"
 asks "remote glob after cd" "ssh host.example 'cd dir; rm -r *'" "rm: *"
@@ -817,16 +941,16 @@ asks "screen stuff delete" $'screen -X stuff \'rm -rf x\n\'' "rm: x"
 passes "screen stuff listing" $'screen -X stuff \'ls\n\''
 passes "tmux listing command" "tmux send-keys -t sess ls Enter"
 passes "tmux typing a deletion as data" "tmux send-keys -t sess 'echo rm -rf build out' Enter"
-passes "tmux typing a script path without a deleting command" "tmux send-keys -t sess 'bash /tmp/task.sh' Enter"
+asks "tmux typing an unreadable script path" "tmux send-keys -t sess 'bash /tmp/task.sh' Enter"
 passes "scp script upload" "scp del.sh host.example:/tmp/task.sh"
 passes "redirected script upload" "cat del.sh | ssh host.example 'cat > /tmp/task.sh'"
-asks "run a script stored on the remote host" "ssh host.example bash /tmp/task.sh" "Unreadable remote script" "cannot read" "/tmp/task.sh"
-asks "run a remote relative script" "ssh host.example ./deploy.sh" "Unreadable remote script" "./deploy.sh" "Review the script on the destination host"
-asks "run a remote absolute script" "ssh host.example /tmp/task.sh" "Unreadable remote script" "/tmp/task.sh"
-asks "run a remote script after cd" "ssh host.example 'cd /srv && ./deploy.sh'" "Unreadable remote script" "./deploy.sh"
-asks "run a remote home-relative script" 'ssh host.example "~/bin/clean"' "Unreadable remote script" "~/bin/clean"
-asks "run a remote application script" "ssh host.example /srv/app/run.sh" "Unreadable remote script" "/srv/app/run.sh"
-asks "execute the uploaded script directly" "scp del.sh host.example:/tmp/task.sh && ssh host.example /tmp/task.sh" "Unreadable remote script" "/tmp/task.sh"
+asks "run a script stored on the remote host" "ssh host.example bash /tmp/task.sh" "content could not be read" "cannot read" "/tmp/task.sh"
+asks "run a remote relative script" "ssh host.example ./deploy.sh" "content could not be read" "./deploy.sh"
+asks "run a remote absolute script" "ssh host.example /tmp/task.sh" "content could not be read" "/tmp/task.sh"
+asks "run a remote script after cd" "ssh host.example 'cd /srv && ./deploy.sh'" "content could not be read" "./deploy.sh"
+asks "run a remote home-relative script" 'ssh host.example "~/bin/clean"' "content could not be read" "~/bin/clean"
+asks "run a remote application script" "ssh host.example /srv/app/run.sh" "content could not be read" "/srv/app/run.sh"
+asks "execute the uploaded script directly" "scp del.sh host.example:/tmp/task.sh && ssh host.example /tmp/task.sh" "content could not be read" "/tmp/task.sh"
 asks "run the uploaded script in the same call" "scp del.sh host.example:/tmp/task.sh && ssh host.example bash /tmp/task.sh" "/tmp/task.sh"
 passes "remote syntax check of a script file" "ssh host.example bash -n /tmp/task.sh"
 asks "ssh reading a heredoc script" "ssh host.example 'bash -s' <<EOF
@@ -843,27 +967,27 @@ for COMMAND in '/bin/ls /srv' /usr/bin/uptime '/usr/bin/systemctl status nginx' 
                '/usr/bin/du /srv' '/bin/echo unlink /srv/data'; do
   passes "ssh absolute command $COMMAND" "ssh host.example $COMMAND"
 done
-asks "ssh absolute rm reports a delete" "ssh host.example /bin/rm -rf x" "Remote delete" "rm: x"
-asks "ssh absolute shell running an unreadable script" "ssh host.example /bin/bash /srv/check.sh" "Unreadable remote script" "/srv/check.sh"
+asks "ssh absolute rm reports a delete" "ssh host.example /bin/rm -rf x" "Deletes" "rm: x"
+asks "ssh absolute shell running an unreadable script" "ssh host.example /bin/bash /srv/check.sh" "content could not be read" "/srv/check.sh"
 # Standard directories use basename semantics, independent of a command-name list.
-asks "local wrapper path retains remote inspection" "/tmp/sudo ssh host.example rm -rf x" "Remote delete" "rm: x"
+asks "local wrapper path retains remote inspection" "/tmp/sudo ssh host.example rm -rf x" "Deletes" "rm: x"
 for PREFIX in '' 'sudo -u root ' 'env CHECK=1 ' 'sudo env CHECK=1 '; do
   for COMMAND in /usr/bin/id /usr/bin/pwd /bin/hostname date uname true; do
     passes "remote everyday command ${PREFIX}${COMMAND}" "ssh host.example ${PREFIX}${COMMAND}"
   done
   for DIR in /bin /usr/bin /usr/sbin /sbin /usr/local/bin /usr/local/sbin /opt/homebrew/bin; do
     passes "remote standard directory ${PREFIX}${DIR}" "ssh host.example ${PREFIX}${DIR}/id"
-    asks "remote standard delete ${PREFIX}${DIR}" "ssh host.example ${PREFIX}${DIR}/rm -rf x" "Remote delete" "rm: x"
+    asks "remote standard delete ${PREFIX}${DIR}" "ssh host.example ${PREFIX}${DIR}/rm -rf x" "Deletes" "rm: x"
   done
   for COMMAND in ./x bin/task '~/x' /tmp/x /srv/x /home/example/task \
                  ./ls bin/ls /tmp/ls /srv/id /usr/bin/custom/task /usr/bin-extra/id \
                  /tmp/rm /tmp/bash /tmp/sudo /tmp/env; do
     asks "remote non-system path ${PREFIX}${COMMAND}" "ssh host.example ${PREFIX}${COMMAND}" \
-      "Unreadable remote script" "$COMMAND"
+      "content could not be read" "$COMMAND"
   done
 done
-# Known gap: aliases defined inside a remote shell payload are not followed.
-passes "known gap: alias defined in a remote bash payload" \
+# Remote aliases are unresolved, just like local aliases.
+asks "alias defined in a remote bash payload is unresolved" \
   $'ssh host.example "bash -O expand_aliases -c \'alias zap=\\"rm -rf /srv/x\\"\nzap\'"'
 for CALL in \
   'f() { ssh host.example "$1"; }; f "COMMAND"' \
@@ -873,8 +997,8 @@ for CALL in \
   'g() { ssh host.example "COMMAND"; }; f() { g; }; f' \
   'f() { g; }; g() { ssh host.example "COMMAND"; }; f' \
   'alias remote="ssh host.example"; f() { remote "$9"; }; f 1 2 3 4 5 6 7 8 "COMMAND"'; do
-  asks "function expansion ($CALL)" "${CALL/COMMAND/rm -rf a b}" "host.example" "rm: a b"
-  passes "non-deleting function expansion ($CALL)" "${CALL/COMMAND/ls}"
+  asks "function expansion ($CALL)" "${CALL/COMMAND/rm -rf a b}" "host.example" "shell function"
+  asks "non-deleting function body is unresolved ($CALL)" "${CALL/COMMAND/ls}"
 done
 passes "ordinary local rm" "rm -rf build out"
 
@@ -896,7 +1020,8 @@ ln -sf "$(command -v jq)" "$T/nopy/jq"
 OUT=$(jq -n --arg c "ssh host.example 'rm /srv/a'" '{tool_input:{command:$c}}' | PATH="$T/nopy" /bin/bash "$HOOK" 2>/dev/null)
 if printf '%s' "$OUT" | jq -e '.hookSpecificOutput | .permissionDecision == "ask" and (.permissionDecisionReason | contains("/srv/a"))' >/dev/null 2>&1; then ok; else bad "no python3: remote rm is still asked about, with the command text"; fi
 OUT=$(jq -n --arg c "ssh host.example 'ls'" '{tool_input:{command:$c}}' | PATH="$T/nopy" /bin/bash "$HOOK" 2>/dev/null)
-if [ -z "$OUT" ]; then ok; else bad "no python3: a plain ssh passes"; fi
+if [ -n "$OUT" ]; then ok; else bad "no python3: even a plain ssh asks"; fi
 
+printf 'selected existing helpers: %s of %s\n' "$SELECTED_CASES" "$EXISTING_CASE"
 printf 'remote-delete: %s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]
