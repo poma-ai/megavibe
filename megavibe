@@ -40,6 +40,7 @@ Subcommands:
   memory [list|set KEY VALUE|unset KEY]  Show or change shared-memory settings
   usage probe|forecast|sprint  Probe usage, forecast it or show sprint advice
   route                 Preview subscription-first model/effort routing
+  default [clear [model|effort]]  Show or remove the user-level model/effort default
   auth [HOURS]          Check how long the Claude login lasts
   tick ...              Run one unattended watch tick
   sessions ...          Show live Claude sessions and their parent tree
@@ -94,29 +95,59 @@ esac
 # to a launch of their own, linking a grandchild to its grandparent. It is put back only for the
 # wrapper's own re-exec (restore_launch_parent), which reads it again, and for the `node` and `assistant`
 # dispatch, which hand an explicit value to the window they open through an explicit `env` word.
+launch_proc_start() {
+  TZ=UTC LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'
+}
+
 capture_launch_parent() {
   LAUNCH_PARENT_SET="${MEGAVIBE_PARENT_SESSION+x}"
   LAUNCH_PARENT="${MEGAVIBE_PARENT_SESSION-}"
   LAUNCH_PPID="${MEGAVIBE_LAUNCH_PPID-}"
   LAUNCH_PCWD="${MEGAVIBE_LAUNCH_PCWD-}"
-  unset MEGAVIBE_PARENT_SESSION MEGAVIBE_LAUNCH_PPID MEGAVIBE_LAUNCH_PCWD
+  LAUNCH_PARENT_PROC_START="${MEGAVIBE_LAUNCH_PARENT_PROC_START-}"
+  LAUNCH_ORIGINAL_STARTED_AT="${MEGAVIBE_LAUNCH_ORIGINAL_STARTED_AT-}"
+  unset MEGAVIBE_PARENT_SESSION MEGAVIBE_LAUNCH_PPID MEGAVIBE_LAUNCH_PCWD \
+    MEGAVIBE_LAUNCH_PARENT_PROC_START MEGAVIBE_LAUNCH_ORIGINAL_STARTED_AT
+  # Older wrappers leave the child's launch time on disk. Read it before the
+  # replacement starts and record_launch can prune or overwrite that record.
+  if ! [[ "$LAUNCH_ORIGINAL_STARTED_AT" =~ ^[1-9][0-9]*$ ]] &&
+     [[ "${MEGAVIBE_RESTART_WRAPPER_PID:-}" = "$$" && -n "${MEGAVIBE_RESTART_PICKUP:-}" ]]; then
+    local old_pid
+    old_pid=$(jq -er --arg wp "$$" --arg owner "${MEGAVIBE_RESTART_OWNER:-}" --arg g "$MEGAVIBE_RESTART_PICKUP" '
+      select(.state == "pending" and .wrapperPid == $wp and .wrapper == $owner and .generation == $g)
+      | .claudePid | select(type == "string" and test("^[1-9][0-9]*$"))
+    ' "${MEGAVIBE_RESTART_MARKER:-}" 2>/dev/null) || return 0
+    LAUNCH_ORIGINAL_STARTED_AT=$(jq -er --argjson p "$old_pid" --argjson wp "$$" '
+      select(.launcher == "megavibe" and .pid == $p and .wrapperPid == $wp)
+      | if has("originalStartedAt") then .originalStartedAt else .startedAt end
+      | select(type == "number" and . > 0 and . == floor)
+    ' "$MEGAVIBE_HOME/launches/$old_pid.json" 2>/dev/null) || LAUNCH_ORIGINAL_STARTED_AT=""
+  fi
 }
 # The parent's pid and cwd are resolved from its session id while that is still true and handed to the
 # re-exec with it: a parent that ran /clear in between has a new id, and resolving the old one again
 # would find nothing and make a live parent look ended.
 restore_launch_parent() {
+  if [ -n "${LAUNCH_ORIGINAL_STARTED_AT:-}" ]; then
+    export MEGAVIBE_LAUNCH_ORIGINAL_STARTED_AT="$LAUNCH_ORIGINAL_STARTED_AT"
+  fi
   if [ -n "${LAUNCH_PARENT_SET:-}" ]; then
     export MEGAVIBE_PARENT_SESSION="${LAUNCH_PARENT:-}"
     if [ -n "${LAUNCH_PARENT:-}" ]; then
       # session_pid is defined further down the file: an early re-exec (the self-update sync) runs before it exists,
       # and must still forward the pid and cwd resolved at first launch.
-      local pp=""; if declare -F session_pid >/dev/null 2>&1; then pp=$(session_pid "$LAUNCH_PARENT") || pp=""; fi
+      local pp="" start="${LAUNCH_PARENT_PROC_START:-}"
+      if [ -z "${LAUNCH_ORIGINAL_STARTED_AT:-}" ] && [ -z "${LAUNCH_PPID:-}" ] && declare -F session_pid >/dev/null 2>&1; then
+        IFS=$'\t' read -r pp start <<< "$(session_pid "$LAUNCH_PARENT")"
+      fi
+      export MEGAVIBE_LAUNCH_PCWD="${LAUNCH_PCWD:-}"
       if [[ "$pp" =~ ^[0-9]+$ ]]; then
         export MEGAVIBE_LAUNCH_PPID="$pp"
-        MEGAVIBE_LAUNCH_PCWD=$(jq -r '.cwd // empty' "${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}/sessions/$pp.json" 2>/dev/null) && export MEGAVIBE_LAUNCH_PCWD || true
+        MEGAVIBE_LAUNCH_PCWD=$(jq -r '.cwd // empty' "${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}/sessions/$pp.json" 2>/dev/null) || true
       elif [[ "${LAUNCH_PPID:-}" =~ ^[0-9]+$ ]]; then
-        export MEGAVIBE_LAUNCH_PPID="$LAUNCH_PPID" MEGAVIBE_LAUNCH_PCWD="${LAUNCH_PCWD:-}"
+        export MEGAVIBE_LAUNCH_PPID="$LAUNCH_PPID"
       fi
+      export MEGAVIBE_LAUNCH_PARENT_PROC_START="$start"
     fi
   fi
 }
@@ -952,6 +983,7 @@ case "${1:-}" in
   reviewers) [ "${2:-}" != set ] || require_installed_launcher ;;
   memory) case "${2:-}" in set|unset) require_installed_launcher ;; esac ;;
   worktree) case "${2:-list}" in list|"") ;; *) require_installed_launcher ;; esac ;;
+  default) [ "${2:-}" != clear ] || require_installed_launcher ;;
   # Guard whole helper commands rather than duplicate their evolving argument parsers.
   node|tick|usage|route|assistant|personal|trash-greenlight) require_installed_launcher ;;
 esac
@@ -1062,7 +1094,11 @@ if [ "${1:-}" = "worktree" ]; then
       # reports that exist nowhere else, and `git worktree remove --force` deletes it: refuse unless it still only
       # holds the untouched template files.
       if [ -d "$WT/megavibe-deliverables" ] && [ ! -L "$WT/megavibe-deliverables" ]; then
-        _keep=$(find "$WT/megavibe-deliverables" -mindepth 1 ! -path "$WT/megavibe-deliverables/README.md" ! -path "$WT/megavibe-deliverables/STATUS.md" 2>/dev/null | head -n 1)
+        if ! _keep=$(find "$WT/megavibe-deliverables" -mindepth 1 \
+            ! -path "$WT/megavibe-deliverables/README.md" ! -path "$WT/megavibe-deliverables/STATUS.md" -print -quit 2>/dev/null); then
+          printf 'Refusing to remove %s because %s could not be read.\n' "$WT" "$WT/megavibe-deliverables" >&2
+          exit 1
+        fi
         for _f in README.md STATUS.md; do
           [ -e "$WT/megavibe-deliverables/$_f" ] || continue
           # only an UNTOUCHED template file may go: an edited one, or no template to compare with, is user content
@@ -1152,6 +1188,34 @@ bar_api_billing() {
   return 0
 }
 
+# The Claude user settings file, as Claude Code finds it (CLAUDE_CONFIG_DIR, else ~/.claude);
+# MEGAVIBE_USER_SETTINGS overrides it, as in scripts/usage-route.sh and scripts/user-default.py.
+user_settings_file() { printf '%s\n' "${MEGAVIBE_USER_SETTINGS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json}"; }
+
+# A user-level model/effort default that changed since the last launch (a /model or /effort side
+# effect, or a deliberate choice): one line, once per change; MEGAVIBE_DEFAULT_AUTOCLEAR=1 removes it.
+# Run on every launch, fresh or resumed, before the router, which reads the same file. Never blocks.
+user_default_check() {
+  [ "${MEGAVIBE_DEFAULT_WATCH:-1}" = 0 ] && return 0
+  [ -f "$MEGAVIBE_HOME/scripts/user-default.py" ] || return 0
+  # Fast path, no python: the settings file is missing (no information, as in the script), or one jq
+  # call finds the watched values equal to the recorded ones. Anything else (a change, no record yet,
+  # a blank or unparsable read, a damaged record, no jq) goes to the script, which owns every rule.
+  local f st; f=$(user_settings_file); st="$MEGAVIBE_HOME/state/user-default.json"
+  case "$f" in /*) ;; *) f="$PWD/$f" ;; esac
+  [ -e "$f" ] || [ -L "$f" ] || return 0
+  if [ -f "$st" ] && command -v jq >/dev/null 2>&1 && jq -e --arg f "$f" --slurpfile st "$st" '
+      ($st[0].files[$f]) as $seen
+      | if type != "object" or $seen == null then false else
+          {model: .model, effortLevel: .effortLevel,
+           modelEffort: (.modelSettings | if type == "object" then with_entries(select((.value | type) == "object"
+             and (.value | has("effortLevel"))) | .value = .value.effortLevel) else {} end)} == $seen
+        end' "$f" >/dev/null 2>&1; then
+    return 0
+  fi
+  python3 -I "$MEGAVIBE_HOME/scripts/user-default.py" check 2>/dev/null || true
+}
+
 # Subscription-first launch routing (scripts/usage-route.sh reads the usage history
 # template/statusline.sh keeps). Sets ROUTER_ARGS (--model/--effort to add) and
 # ROUTER_NOTE (why, or why not). A fresh launch only: a resumed conversation keeps its
@@ -1170,23 +1234,25 @@ compute_router_args() {
   # Each half is yours to pin separately: the model by ANTHROPIC_MODEL / ANTHROPIC_DEFAULT_MODEL
   # (environment, or an env block in project or user settings) or a project `model`; the effort
   # by CLAUDE_CODE_EFFORT_LEVEL or a project `effortLevel`.
-  local skip_model=0 skip_effort=0
+  local skip_model=0 skip_effort=0 us
+  us=$(user_settings_file)
   [ -n "${ANTHROPIC_MODEL:-}${ANTHROPIC_DEFAULT_MODEL:-}" ] && skip_model=1
   [ -n "${CLAUDE_CODE_EFFORT_LEVEL:-}" ] && skip_effort=1
-  if [ -f "$HOME/.claude/settings.json" ] \
-     && jq -e '.env.ANTHROPIC_MODEL // .env.ANTHROPIC_DEFAULT_MODEL // empty' "$HOME/.claude/settings.json" >/dev/null 2>&1; then
+  if [ -f "$us" ] \
+     && jq -e '.env.ANTHROPIC_MODEL // .env.ANTHROPIC_DEFAULT_MODEL // empty' "$us" >/dev/null 2>&1; then
     skip_model=1
   fi
-  if [ -f "$HOME/.claude/settings.json" ] \
-     && jq -e '.env.CLAUDE_CODE_EFFORT_LEVEL // empty' "$HOME/.claude/settings.json" >/dev/null 2>&1; then
+  if [ -f "$us" ] \
+     && jq -e '.env.CLAUDE_CODE_EFFORT_LEVEL // empty' "$us" >/dev/null 2>&1; then
     skip_effort=1
   fi
   # the project's own settings, found from its root and never the user's file (launched from
-  # $HOME, `.claude/settings.json` IS ~/.claude/settings.json, the file `under` upgrades from)
+  # $HOME, `.claude/settings.json` IS ~/.claude/settings.json; with CLAUDE_CONFIG_DIR or
+  # MEGAVIBE_USER_SETTINGS the user's file is "$us", the file `under` upgrades from)
   local root; root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
   for a in "$root/.claude/settings.json" "$root/.claude/settings.local.json" "$PWD/.claude/settings.json" "$PWD/.claude/settings.local.json"; do
     [ -f "$a" ] || continue
-    [ "$a" -ef "$HOME/.claude/settings.json" ] && continue
+    { [ "$a" -ef "$HOME/.claude/settings.json" ] || [ "$a" -ef "$us" ]; } && continue
     jq -e '.model // .env.ANTHROPIC_MODEL // .env.ANTHROPIC_DEFAULT_MODEL // empty' "$a" >/dev/null 2>&1 && skip_model=1
     jq -e '.effortLevel // .env.CLAUDE_CODE_EFFORT_LEVEL // empty' "$a" >/dev/null 2>&1 && skip_effort=1
   done
@@ -1242,6 +1308,15 @@ if [ "${1:-}" = "route" ]; then
     _bal=$(bash "$MEGAVIBE_HOME/scripts/usage-route.sh" balance --peek 2>/dev/null); case "${_bal%%|*}" in claude|codex) echo "  ${_bal#*|}" ;; esac
   fi
   exit 0
+fi
+
+# megavibe default [show | clear [model|effort]]: the user-level model/effort default in the Claude
+# user settings, which /model and /effort write unless "this session only" is picked (scripts/user-default.py).
+if [ "${1:-}" = "default" ]; then
+  shift
+  _s="$MEGAVIBE_HOME/scripts/user-default.py"
+  [ -f "$_s" ] || { echo "megavibe default: $_s not installed; run bash ~/.megavibe/setup.sh" >&2; exit 1; }
+  exec python3 -I "$_s" "$@"
 fi
 
 # megavibe tick [--name N] [org/repo ...]: one unattended watch tick (scripts/tick.sh);
@@ -1696,7 +1771,7 @@ fi
 # ─── Usage subcommand ────────────────────────────────────────────────
 #
 # megavibe usage probe run|status: the Codex usage probe (scripts/usage-probe.sh); the PA's node runs it, see README.
-# megavibe usage forecast: the recent-pace forecast for both subscriptions (usage-route.sh forecast).
+# megavibe usage forecast: elapsed-window forecasts and actual budgets for both subscriptions (usage-route.sh forecast).
 # megavibe usage sprint: the end-of-window sprint state for both subscriptions (usage-route.sh sprint), then the advice.
 # megavibe usage redeemed claude|codex [HH:MM|epoch]: record that a reset credit was redeemed (usage-route.sh redeemed).
 if [ "${1:-}" = "usage" ]; then
@@ -2046,7 +2121,20 @@ if [ -n "$SOURCE_TEMPLATE" ] && [ -f "$SOURCE_TEMPLATE/CLAUDE.md" ]; then
     [ -n "${MEGAVIBE_HOME:-}" ] || { echo "ERROR: MEGAVIBE_HOME is empty — refusing to rm -rf" >&2; exit 1; }
     atomic_install_dir "$SOURCE_TEMPLATE" "$MEGAVIBE_HOME/template"
   fi
+fi
 
+# Check the installed template after sync, including when setup already copied it.
+NODE_TEMPLATE="$MEGAVIBE_HOME/template/node"
+if [[ -f "$MEGAVIBE_HOME/node/node.sh" && -f "$NODE_TEMPLATE/is-stale.sh" ]]; then
+  # A closed stderr pipe must not send SIGPIPE to the launcher.
+  bash "$NODE_TEMPLATE/is-stale.sh" "$MEGAVIBE_HOME/node" 2>/dev/null &&
+    (
+      trap '' PIPE
+      printf 'megavibe: installed node is stale. Run: megavibe node install\n' >&2
+    ) || true
+fi
+
+if [ -n "$SOURCE_TEMPLATE" ] && [ -f "$SOURCE_TEMPLATE/CLAUDE.md" ]; then
   # Surgical-replace the protocol block in ~/.claude/CLAUDE.md when CLAUDE.md
   # itself changed (preserves user edits outside the markers), or when an
   # earlier launch could not replace it: the template is synced by then, so
@@ -2145,7 +2233,7 @@ if [ -d "$MEGAVIBE_HOME/personal/.agent" ] && [ -f "$MEGAVIBE_HOME/personal/.cla
           --slurpfile t "$MEGAVIBE_HOME/template/.claude/settings.json" \
           --slurpfile p "$MEGAVIBE_HOME/personal/.claude/settings.json" '
         def expand($e): if startswith(".claude/hooks/") then
-          (if $e == "PreToolUse" and test("^\\.claude/hooks/(block-dangerous-bash|block-public-push|rm-to-trash|enforce-pr-format|block-stray-working-context|block-permission-hooks)\\.sh$")
+          (if $e == "PreToolUse" and test("^\\.claude/hooks/(block-dangerous-bash|block-public-push|rm-to-trash|enforce-pr-format|block-stray-working-context|block-permission-hooks|env-dump-guard)\\.sh$")
            then $runner else "" end) + (($root + .) | @sh)
           else . end;
         def regs(x; $template): [x.hooks // {} | to_entries[] | .key as $e | .value[]? | (.matcher // "" | tostring) as $m
@@ -2870,17 +2958,26 @@ update_lock_pid() {
 # whoever started it, so a bare env value can name an unrelated session. Matching the registry,
 # not a process name, works for any install layout (native binary, node-hosted, versioned path).
 # A launch with no parent still gets a record, so "started by megavibe" can be told apart from a
-# bare `claude`. Never blocks or fails a launch. The record is
-# {pid, launcher, parentSessionId, parentPid, parentCwd, startedAt}; parentPid is the live parent's pid when the
-# registry knows the parent (see session_pid), so a viewer can follow a parent across /clear.
+# bare `claude`. Never blocks or fails a launch.
+# The parent PID and process start identify a live parent across /clear.
+registry_proc_start() { # registry_proc_start <pid> <registry file> [required session id]
+  local live expected
+  expected=""
+  if [[ -f "$2" || -n "${3:-}" ]]; then
+    expected=$(jq -er --arg id "${3:-}" 'select($id == "" or .sessionId == $id) | .procStart // ""' "$2" 2>/dev/null) || return 1
+  fi
+  live=$(launch_proc_start "$1") || live=""
+  [[ -z "$expected" || "$expected" = "$live" ]] || return 1
+  printf '%s\n' "$live"
+}
+
 is_session_ancestor() { # is_session_ancestor <session id>
-  local want="$1" x=$$ n=0 dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions" got
+  local want="$1" x=$$ n=0 dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions"
   while [ "$n" -lt 12 ]; do
     x=$(ps -o ppid= -p "$x" 2>/dev/null | tr -d ' ')
     [[ "$x" =~ ^[0-9]+$ ]] && [ "$x" -gt 1 ] || return 1
     if [ -f "$dir/$x.json" ]; then
-      got=$(jq -r '.sessionId // empty' "$dir/$x.json" 2>/dev/null) || got=""
-      [ "$got" = "$want" ] && return 0
+      registry_proc_start "$x" "$dir/$x.json" "$want" >/dev/null && return 0
       return 1   # the nearest registered ancestor is the launching session: a farther one is not
     fi
     n=$((n + 1))
@@ -2888,25 +2985,25 @@ is_session_ancestor() { # is_session_ancestor <session id>
   return 1
 }
 
-# The pid of the live session registered under a session id (nothing if none). A session's id
+# The pid and live start of the session registered under a session id (nothing if none). A session's id
 # changes on /clear (measured 2026-11-23: same pid, new id), so a viewer decides whether the parent
 # is still running by this pid, not by the id recorded at launch.
 session_pid() { # session_pid <session id>
-  local id="$1" dir="${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}/sessions" f p
+  local id="$1" dir="${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}/sessions" f p start
   for f in "$dir"/*.json; do
     [ -f "$f" ] || continue
     p=$(basename "$f" .json)
-    [[ "$p" =~ ^[0-9]+$ ]] || continue
-    if [ "$(jq -r '.sessionId // empty' "$f" 2>/dev/null)" = "$id" ] && kill -0 "$p" 2>/dev/null; then
-      echo "$p"   # a stale file of a crashed session can carry the same id as its live resume: keep looking past dead ones
-      return 0
-    fi
+    [[ "$p" =~ ^[0-9]+$ && "$p" -gt 1 ]] || continue
+    start=$(registry_proc_start "$p" "$f" "$id") || continue
+    kill -0 "$p" 2>/dev/null || continue
+    printf '%s\t%s\n' "$p" "$start"
+    return 0
   done
   return 0
 }
 
 record_launch() {
-  local pid="${1:-}" dir="$MEGAVIBE_HOME/launches" parent="" parent_pid="" parent_cwd="" f p
+  local pid="${1:-}" dir="$MEGAVIBE_HOME/launches" parent="" parent_pid="" parent_cwd="" parent_start="" parent_at at f p
   [[ "$pid" =~ ^[0-9]+$ ]] || return 0
   command -v jq &>/dev/null || return 0
   if [ -n "${LAUNCH_PARENT_SET:-}" ]; then
@@ -2915,18 +3012,48 @@ record_launch() {
     parent="$CLAUDE_CODE_SESSION_ID"
   fi
   [[ "$parent" =~ ^[0-9A-Za-z-]{1,64}$ ]] || parent=""
-  if [ -n "$parent" ]; then parent_pid=$(session_pid "$parent"); fi
-  [[ "$parent_pid" =~ ^[0-9]+$ ]] || parent_pid=""
-  if [ -z "$parent_pid" ] && [ -n "${LAUNCH_PARENT_SET:-}" ] && [ -n "$parent" ] && [[ "${LAUNCH_PPID:-}" =~ ^[0-9]+$ ]] && kill -0 "$LAUNCH_PPID" 2>/dev/null; then
-    parent_pid="$LAUNCH_PPID"; parent_cwd="${LAUNCH_PCWD:-}"
-  fi
-  if [ -n "$parent_pid" ] && [ -z "$parent_cwd" ]; then
-    parent_cwd=$(jq -r '.cwd // empty' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$parent_pid.json" 2>/dev/null) || parent_cwd=""
+  at=$(date +%s) || return 0
+  if ! [[ "${LAUNCH_ORIGINAL_STARTED_AT:-}" =~ ^[1-9][0-9]*$ && "$LAUNCH_ORIGINAL_STARTED_AT" -le "$at" ]]; then
+    LAUNCH_ORIGINAL_STARTED_AT=""
+    # A restart with no original time cannot use the replacement's time to verify a legacy PID.
+    if [[ -z "${MEGAVIBE_RESTART_PICKUP:-}" && ( -z "${LAUNCH_PPID:-}" || -n "${LAUNCH_PARENT_PROC_START:-}" ) ]]; then
+      LAUNCH_ORIGINAL_STARTED_AT="$at"
+    fi
   fi
   if [ -n "$parent" ]; then
+    parent_cwd="${LAUNCH_PCWD:-}"
+    IFS=$'\t' read -r parent_pid parent_start <<< "$(session_pid "$parent")"
+    if [ -z "$parent_pid" ] && [[ "${LAUNCH_PPID:-}" =~ ^[0-9]+$ ]] && [ "$LAUNCH_PPID" -gt 1 ] && kill -0 "$LAUNCH_PPID" 2>/dev/null; then
+      if parent_start=$(registry_proc_start "$LAUNCH_PPID" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$LAUNCH_PPID.json"); then
+        parent_pid="$LAUNCH_PPID"
+      fi
+    fi
+    if [[ -n "$parent_pid" && "$parent_pid" = "${LAUNCH_PPID:-}" ]]; then
+      if [ -n "${LAUNCH_PARENT_PROC_START:-}" ]; then
+        [ "$parent_start" = "$LAUNCH_PARENT_PROC_START" ] || parent_pid=""
+      else
+        # A legacy handoff carries only the PID. Its current process must predate the original child launch.
+        parent_at=""
+        if [[ -n "$LAUNCH_ORIGINAL_STARTED_AT" && -n "$parent_start" ]]; then
+          parent_at=$(LC_ALL=C date -u -j -f '%a %b %e %T %Y' "$parent_start" +%s 2>/dev/null ||
+            LC_ALL=C date -u -d "$parent_start" +%s 2>/dev/null) || parent_at=""
+        fi
+        [[ -n "$parent_at" && "$parent_at" -lt "$LAUNCH_ORIGINAL_STARTED_AT" ]] || parent_pid=""
+      fi
+    fi
+    if [[ -n "$parent_pid" && -z "$parent_cwd" ]]; then
+      parent_cwd=$(jq -r '.cwd // empty' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$parent_pid.json" 2>/dev/null) || parent_cwd=""
+    fi
     # Keep what was resolved while the parent's id was still current: a later re-exec (restart after an
     # update) resolves from these, because the parent may have run /clear in between (new id, same pid).
-    LAUNCH_PARENT_SET=x; LAUNCH_PARENT="$parent"; LAUNCH_PPID="$parent_pid"; LAUNCH_PCWD="$parent_cwd"
+    LAUNCH_PARENT_SET=x; LAUNCH_PARENT="$parent"; LAUNCH_PCWD="$parent_cwd"
+    if [[ -n "$parent_pid" ]]; then
+      LAUNCH_PPID="$parent_pid"
+      LAUNCH_PARENT_PROC_START="$parent_start"
+    else
+      # Carry the original identity through subsequent re-execs even without a live parent match.
+      parent_start="${LAUNCH_PARENT_PROC_START:-}"
+    fi
   fi
   (
     umask 077
@@ -2938,8 +3065,10 @@ record_launch() {
       [[ "$p" =~ ^[0-9]+$ ]] || continue
       kill -0 "$p" 2>/dev/null || rm -f "$f"
     done
-    jq -n --argjson pid "$pid" --arg parent "$parent" --argjson ppid "${parent_pid:-null}" --arg pcwd "$parent_cwd" --argjson at "$(date +%s)" --argjson wrapper "$$" --arg pane "${TMUX_PANE:-}" --arg tmux "${TMUX:-}" \
-      '{wrapperPid: $wrapper, restartProtocol: 2, pane: $pane, socket: ($tmux | split(",")[0]), pid: $pid, launcher: "megavibe", parentSessionId: (if $parent == "" then null else $parent end), parentPid: $ppid, parentCwd: (if $pcwd == "" then null else $pcwd end), startedAt: $at}' \
+    jq -n --argjson pid "$pid" --arg parent "$parent" --argjson ppid "${parent_pid:-null}" --arg pcwd "$parent_cwd" \
+      --arg parentStart "$parent_start" --argjson at "$at" --argjson original "${LAUNCH_ORIGINAL_STARTED_AT:-null}" \
+      --argjson wrapper "$$" --arg pane "${TMUX_PANE:-}" --arg tmux "${TMUX:-}" \
+      '{wrapperPid: $wrapper, restartProtocol: 2, pane: $pane, socket: ($tmux | split(",")[0]), pid: $pid, launcher: "megavibe", parentSessionId: (if $parent == "" then null else $parent end), parentPid: $ppid, parentProcStart: (if $parentStart == "" then null else $parentStart end), parentCwd: (if $pcwd == "" then null else $pcwd end), startedAt: $at, originalStartedAt: $original}' \
       > "$dir/$pid.json.tmp" 2>/dev/null && mv "$dir/$pid.json.tmp" "$dir/$pid.json" 2>/dev/null \
       || rm -f "$dir/$pid.json.tmp"
   ) 2>/dev/null || true
@@ -3253,6 +3382,7 @@ if $IS_RESUME; then
   # A resumed session gets the same window decision as a fresh one.
   compact_window_setup "$@"
   [ -n "$COMPACT_LINE" ] && echo -e "  $COMPACT_LINE"
+  user_default_check
   CLAUDE_EXTRA_ARGS=("$@")
   while true; do
     CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX="$(rc_name_prefix)" launch_claude --dangerously-skip-permissions --remote-control ${STYLE_ARGS[@]+"${STYLE_ARGS[@]}"} "${CLAUDE_EXTRA_ARGS[@]}" &
@@ -3484,6 +3614,7 @@ fi
 # Restart loop: if a /megavibe-restart skill writes the restart marker,
 # we update megavibe, sync hooks, and resume the exact conversation.
 CLAUDE_EXTRA_ARGS=("$@")
+user_default_check
 compute_router_args "$@"
 [ -n "$ROUTER_NOTE" ] && [ "$ROUTER_NOTE" != "normal: no change" ] && echo -e "  ${DIM}router: ${ROUTER_NOTE}  (MEGAVIBE_ROUTER=0 to disable; --model/--effort to choose yourself)${RESET}"
 

@@ -7,7 +7,8 @@ after a credit; credits go to 0 or part of the way; marks are written on time, a
 `redeemed` command from the history as it stood. Checked:
   1. used (status) equals the true level within one point (or the level of up to 15 minutes ago: sessions report as
      rarely as that), from 15 minutes after the latest mark plus the latest a mark is written (the documented lag);
-  2. with no marks file, status and forecast are byte for byte what origin/main prints (when MAIN_SCRIPT is given).
+  2. with no marks file, used is the peak of the retained current-window rows. When MAIN_SCRIPT is given,
+     status remains byte-identical wherever its shorter tail still contains that peak.
 Usage: usage-redeemed-property.py ROUTER_SCRIPT [MAIN_SCRIPT] [TRACES]
 """
 import json, math, os, random, subprocess, sys, tempfile
@@ -94,37 +95,20 @@ def write_rows(path, rows, upto):
                 f.write(json.dumps({'t': t, 'sid': s, 'sd': {'p': p, 'r': RESET}}) + '\n')
 
 
-# Forecast band: readings are whole percents, so each part of a horizon can lose up to a point to truncation; with two
-# parts that is up to 2 points over the 6 h horizon (weight 0.6) and over the 24 h one (weight 0.4), a pace error of
-# about 2/6 x 0.6 + 2/24 x 0.4 = 0.23 points per hour, times the hours left, plus 8 points of sampling lag. The defect
-# this guards against (a partial credit's level read as use) is off by 37 to 370 points in the same cases.
-def band(hours_left):
-    return 8 + 0.23 * hours_left
+# Whole-percent endpoints and sampling lag bound the elapsed-window pace error.
+# The generated histories lag by less than half an hour, including the first post-credit sample.
+def band(hours_left, elapsed_hours, rate):
+    return 2 + rate * 0.5 + (2 + rate * 0.5) * hours_left / max(elapsed_hours, 1)
 
 
 def reference_forecast(rows, marks, t):
-    """The forecast the documented rule gives (README, "Recent-pace forecast" and the redemption mark), computed from the
-    same rows independently of the router, for these traces only (full horizons, every session falling at a credit, one
-    window, no reading at a mark's second): per horizon H (6 and 24 hours), the use is the highest reading up to t minus the
-    highest reading strictly before the horizon began; a mark splits the horizon, and a part after a mark counts from its
-    first reading (every session here falls at a credit, so every reading after a mark counts). Pace = 0.6 x the 6 h use / 6
-    + 0.4 x the 24 h use / 24; forecast = used (the highest reading since the last mark) + pace x hours left."""
-    seen = [(tt, v) for tt, _, v in rows if tt <= t]
-    past = [m for m in marks if m <= t]
-    used = max(v for tt, v in seen if not past or tt > past[-1])
-
-    def use(h):
-        hs = t - h * 3600
-        total, lo = 0, None
-        for hi in past + [None]:   # the parts: readings after lo (a mark) and before hi (the next mark)
-            part = [(tt, v) for tt, v in seen if (lo is None or tt > lo) and (hi is None or tt < hi)]
-            if part and not (hi is not None and hi < hs):
-                before = [v for tt, v in part if tt < hs]
-                total += max(v for _, v in part) - (max(before) if before else min(part)[1])
-            lo = hi
-        return total
-    pace = 0.6 * use(6) / 6 + 0.4 * use(24) / 24
-    return used + pace * (RESET - t) / 3600.0
+    """Independent elapsed-window reference for traces whose sessions all refresh after each credit."""
+    start = max(m for m in marks if m <= t)
+    segment = sorted((tt, value) for tt, _, value in rows if start <= tt <= t)
+    used = max(value for _, value in segment)
+    consumed = used - segment[0][1]
+    elapsed_hours = max((t - start) / 3600.0, 1)
+    return used + consumed / elapsed_hours * (RESET - t) / 3600.0
 
 
 def reference_tolerance(hours_left):
@@ -134,7 +118,7 @@ def reference_tolerance(hours_left):
 
 def forecast_traces(rng, run_env, tmp):
     """Constant true rates with credits (full and partial) and a flat stretch after a partial credit, readings from a day
-    before the first credit so every horizon is covered. At 1, 3, 7 and 20 hours after each credit the router's
+    before the first credit so every segment is covered. At 1, 3, 7 and 20 hours after each credit the router's
     end-of-window forecast must equal the documented rule's (reference_forecast, to the router's rounding) and lie within
     BAND of the true end value."""
     fails = checks = 0
@@ -188,7 +172,7 @@ def forecast_traces(rng, run_env, tmp):
                     fails += 1
                     print('FAIL forecast case %d (rate %s, credits %s) at %d h after a credit: %s, documented rule %.2f' % (n, rate, credits, h, fc, ref))
                 checks += 1
-                if abs(fc - true_end) > band((RESET - t) / 3600.0):
+                if abs(fc - true_end) > band((RESET - t) / 3600.0, h, rate):
                     fails += 1
                     print('FAIL forecast case %d (rate %s, credits %s) at %d h after a credit: %s, true end %.1f' % (n, rate, credits, h, fc, true_end))
     return checks, fails
@@ -228,17 +212,29 @@ def main():
             if not (low <= used <= truth + 1):
                 fails += 1
                 print('FAIL trace %d at +%ds: used %s, true %s (credits %s)' % (n, x - rows[0][0], used, truth, creds))
-        # 2. no marks: byte for byte what main prints
-        if MAIN:
-            for x in range(rows[0][0] + 7200, end, 4 * 3600):
-                write_rows(tmp + '/u.jsonl', rows, x)
-                for mode in ('status', 'forecast'):
-                    e = dict(base_env, MEGAVIBE_NOW=str(x), MEGAVIBE_USAGE_MARKS=tmp + '/none', MEGAVIBE_USAGE_STATE=tmp + '/p.json')
-                    a, b = run(ROUTER, mode, e), run(MAIN, mode, e)
-                    checks += 1
-                    if a != b:
-                        fails += 1
-                        print('FAIL trace %d no-mark %s differs: %r vs main %r' % (n, mode, a, b))
+        # 2. Without a recorded credit, every retained reading of this window counts.
+        # The old tail can discard a peak after a simulated but unrecorded credit;
+        # the reference here must be the observations, not that buggy output.
+        for x in range(rows[0][0] + 7200, end, 4 * 3600):
+            write_rows(tmp + '/u.jsonl', rows, x)
+            retained = [r for r in rows if r[0] <= x][-5000:]
+            peak = max(r[2] for r in retained)
+            e = dict(base_env, MEGAVIBE_NOW=str(x), MEGAVIBE_USAGE_MARKS=tmp + '/none', MEGAVIBE_USAGE_STATE=tmp + '/p.json')
+            a = run(ROUTER, 'status', e)
+            try:
+                used = float(a.split('|')[1])
+            except (IndexError, ValueError):
+                used = None
+            checks += 1
+            if used != peak:
+                fails += 1
+                print('FAIL trace %d no-mark used %s, retained peak %s' % (n, used, peak))
+            if MAIN and peak == max(r[2] for r in retained[-50:]):
+                b = run(MAIN, 'status', e)
+                checks += 1
+                if a != b:
+                    fails += 1
+                    print('FAIL trace %d same-peak status differs: %r vs main %r' % (n, a, b))
     c, f = forecast_traces(rng, base_env, tmp)
     if os.environ.get("PROPERTY_DEBUG"):
         print("kept", tmp)

@@ -26,32 +26,41 @@ case "$PREVKEY" in *:*) ;; ?*) PREVKEY="$PREVKEY:-" ;; esac     # a flag from be
 # A fifth field (s + c and/or x) is there only while a subscription is in its end-of-window sprint.
 IFS=: read -r PB PP _ _ PS _ <<<"$PREVKEY"
 # Which subscription should optional work lean on? "prefer|sentence", prefer = claude | codex | -
-# (the last preference goes in, so the rule can hold it until the gap really closes)
+# Actual remaining points/day supplies the equal-cost preference.
 BAL=$(MEGAVIBE_BALANCE_PREV="$PP" bash "$UR" balance 2>/dev/null); PREF="${BAL%%|*}"; BALMSG="${BAL#*|}"
 case "$PREF" in claude|codex) ;; *) PREF="-"; BALMSG="" ;; esac
 KEY="$BAND:$PREF"
-# Both subscriptions' projections, only behind a working band call. The headline is what the band and
-# balance decide on (the linear projection, else used percent), truncated like the balance sentence;
-# the recent-rate projection, where there is one, is shown beside it.
-# Each pace call is bounded (3 s) and writes to a file, so a lingering child cannot hold the hook open.
+# Actual weekly budgets lead; forecast quality is part of the notification key.
+# Each call is bounded and writes to a file so a lingering child cannot hold the hook open.
 PROJMSG=""; PROJKNOWN=0
 proj() {   # provider -> "value|basis" or "unknown"
-  local f u lp rp v="" basis="" extra=""
+  local fu f u lp rp fc points days daily quality freshness fh fhs v="" basis="" extra=""
   f=$(mktemp "${TMPDIR:-/tmp}/usage-pace.XXXXXX" 2>/dev/null) || { echo unknown; return; }
   trap 'rm -f "$f"' EXIT
-  if command -v perl &>/dev/null; then
-    MEGAVIBE_ROUTER_PROVIDER="$1" perl -e 'alarm 3; exec @ARGV' bash "$UR" pace >"$f" 2>/dev/null </dev/null
-  fi
-  IFS='|' read -r _ u _ lp _ rp _ <"$f" 2>/dev/null
-  # the recent-pace forecast (usage-route.sh forecast: provider|used|pace|forecast|spare|spend|basis|forecast_7d); a stub or an
-  # old script without the mode prints nothing usable and the headline stays the linear projection
+  # Read the actual budget and the secondary forecast from the same selected reading.
   : >"$f"
   if command -v perl &>/dev/null; then
     MEGAVIBE_ROUTER_PROVIDER="$1" perl -e 'alarm 3; exec @ARGV' bash "$UR" forecast >"$f" 2>/dev/null </dev/null
   fi
-  IFS='|' read -r _ _ _ fc _ <"$f" 2>/dev/null
-  rm -f "$f"
+  IFS='|' read -r _ fu _ fc _ _ _ _ points days daily quality freshness fh fhs <"$f" 2>/dev/null
   num() { case "$1" in ''|*[!0-9.]*|*.*.*|.) return 1 ;; esac; }
+  if [ -n "$quality" ]; then
+    num "$fu" || { echo unknown; return; }
+    extra="$fu% used; budget unavailable"
+    if [ "$freshness" = fresh ] && num "$points" && num "$days" && num "$daily"; then
+      extra=$(LC_ALL=C awk -v u="$fu" -v p="$points" -v d="$days" -v a="$daily" 'BEGIN { printf "%s%% used; %.2f points left, %.2f days left, %.2f points/day before reserve", u, p, d, a }')
+    fi
+    num "$fc" && extra="$extra; forecast ~$fc% [$quality; advisory only]"
+    printf '%s|%s-%s|%s\n' "${fu%%.*}" "$quality" "$freshness" "$extra"
+    rm -f "$f"
+    return
+  fi
+  # Compatibility with an older router lacking appended budget fields.
+  if command -v perl &>/dev/null; then
+    MEGAVIBE_ROUTER_PROVIDER="$1" perl -e 'alarm 3; exec @ARGV' bash "$UR" pace >"$f" 2>/dev/null </dev/null
+  fi
+  IFS='|' read -r _ u _ lp _ rp _ <"$f" 2>/dev/null
+  rm -f "$f"
   if num "$fc"; then v=$fc; basis=forecast
   elif num "$lp"; then v=$lp; basis=linear; elif num "$u"; then v=$u; basis=used; elif num "$rp"; then v=$rp; basis=recent; fi
   [ -n "$v" ] || { echo unknown; return; }
@@ -59,14 +68,19 @@ proj() {   # provider -> "value|basis" or "unknown"
   elif [ "$basis" != recent ] && num "$rp"; then extra="; recent $(awk -v v="$rp" 'BEGIN { printf "%d", v }')"; fi
   echo "$(awk -v v="$v" 'BEGIN { printf "%d", v }')|$basis$extra"
 }
-# 10-point buckets, everything at 100 or more in one (it is over either way), so a projection that
-# falls hour by hour early in the week does not re-speak every hour.
-bucket() { case "$1" in unknown) echo u ;; *) local b=$(( ${1%%|*} / 10 )); [ "$b" -gt 10 ] && b=10; echo "$b" ;; esac; }
-fmt() { case "$1" in unknown) echo unknown ;; *) echo "${1%%|*} (${1#*|})" ;; esac; }
+# Actual-use buckets include quality so leaving the first day refreshes the message.
+bucket() {
+  case "$1" in unknown) echo u ;; *)
+    local value quality rest; IFS="|" read -r value quality rest <<<"$1"
+    if [ -n "$rest" ]; then echo "$((value / 10))-$quality"
+    else local b=$((value / 10)); [ "$b" -gt 10 ] && b=10; echo "$b"; fi ;;
+  esac
+}
+fmt() { case "$1" in unknown) echo unknown ;; *) local rest="${1#*|}"; case "$rest" in *'|'*) echo "${rest#*|}" ;; *) echo "${1%%|*} ($rest)" ;; esac ;; esac; }
 if [ -n "$BAND" ]; then
   CP=$(proj claude); XP=$(proj codex)
   KEY="$KEY:$(bucket "$CP"):$(bucket "$XP")"
-  PROJMSG="usage router: projections claude $(fmt "$CP"), codex $(fmt "$XP")"
+  PROJMSG="usage router: budgets claude $(fmt "$CP"), codex $(fmt "$XP")"
   { [ "$CP" != unknown ] || [ "$XP" != unknown ]; } && PROJKNOWN=1
 fi
 # End-of-window sprint (usage-route.sh sprint-advice): one sentence per subscription whose weekly window is in
@@ -106,7 +120,7 @@ fi
 if [ "$EVENT" != "SessionStart" ] && [ "$KEY" = "$PREVKEY" ]; then exit 0; fi
 mkdir -p .agent/LOGS 2>/dev/null
 { [ ! -e "$FLAG" ] || [ -f "$FLAG" ]; } && printf '%s' "$KEY" > "$FLAG" 2>/dev/null
-# Only a projection bucket moved (band and preference as before): the advice is unchanged, so
+# Only a budget bucket or forecast quality moved (band and preference as before): the advice is unchanged, so
 # say just the new numbers.
 if [ "$EVENT" != "SessionStart" ] && [ "$BAND:$PREF" = "$PB:${PP%%:*}" ] && [ "$SK" = "${PS:-}" ] && [ -n "$PROJMSG" ]; then
   jq -n --arg ev "$EVENT" --arg ctx "$PROJMSG" '{hookSpecificOutput: {hookEventName: $ev, additionalContext: $ctx}}' 2>/dev/null
@@ -114,8 +128,7 @@ if [ "$EVENT" != "SessionStart" ] && [ "$BAND:$PREF" = "$PB:${PP%%:*}" ] && [ "$
 fi
 MSG=""
 case "$BAND" in over|under) MSG=$(bash "$UR" advisory 2>/dev/null) ;; esac
-[ -n "$BALMSG" ] && MSG="${MSG:+$MSG }$BALMSG"
-[ -n "$SPR" ] && MSG="${MSG:+$MSG }$SPR"
+[ -n "$SPR" ] && MSG="$SPR${MSG:+ $MSG}"
 # Retract what no longer holds, band and balance independently: a band that just ended (or a balance
 # preference that is gone) must not linger in the session. A flag from before the balance existed is a bare band.
 RETRACT=""
@@ -129,10 +142,18 @@ case "${PS:-}" in sc|sx|scx)
   [ -n "$GONE" ] && RETRACT="${RETRACT:+$RETRACT }The earlier end-of-window sprint advice for $GONE no longer applies: its usual usage target and model advice are back." ;;
 esac
 [ -n "$RETRACT" ] && MSG="usage router: $RETRACT${MSG:+ $MSG}"
-# The projections line rides along whenever the hook speaks, and alone when at least one is known.
-if [ -n "$PROJMSG" ] && { [ -n "$MSG" ] || [ "$PROJKNOWN" = 1 ]; }; then MSG="${MSG:+$MSG }$PROJMSG"; fi
+# start-budget share: 1200. Sprint instructions and retractions stay whole. Balance and budget detail use
+# the remaining start-budget share; two sprinting providers may exceed the soft
+# 1200-character target rather than losing either provider's conditions.
+DETAIL="$BALMSG"
+if [ -n "$PROJMSG" ] && { [ -n "$MSG$DETAIL" ] || [ "$PROJKNOWN" = 1 ]; }; then DETAIL="${DETAIL:+$DETAIL }$PROJMSG"; fi
+ROOM=$((1200 - ${#MSG})); [ -z "$MSG" ] || ROOM=$((ROOM - 1))
+if [ "${#DETAIL}" -gt "$ROOM" ]; then
+  if [ "$ROOM" -gt 6 ]; then DETAIL="${DETAIL:0:$((ROOM - 6))} [cut]"; else DETAIL=""; fi
+fi
+[ -z "$DETAIL" ] || MSG="${MSG:+$MSG }$DETAIL"
 [ -n "$MSG" ] || exit 0
-# start-budget share: 1200. Retractions come first, so a cut drops the projections tail, never a retraction.
-[ "${#MSG}" -le 1200 ] || MSG="${MSG:0:1190} [cut]"
+# Preserve the ordinary cap for legacy routers with oversized band advice.
+if [ -z "$SPR" ] && [ "${#MSG}" -gt 1200 ]; then MSG="${MSG:0:1190} [cut]"; fi
 jq -n --arg ev "$EVENT" --arg ctx "$MSG" '{hookSpecificOutput: {hookEventName: $ev, additionalContext: $ctx}}' 2>/dev/null
 exit 0

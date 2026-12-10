@@ -8,7 +8,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/usage-sprint.XXXXXX") || exit 2
 trap 'rm -rf "$T"' EXIT
 PASS=0; FAIL=0
 check() { if eval "$2"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); printf 'FAIL: %s\n' "$1"; fi; }
-NOW=1793109600
+NOW=2000000040
 mkdir -p "$T/home" "$T/mv/usage" "$T/codex/sessions/x"
 export CLAUDE_CONFIG_DIR="$T/home/.claude"
 export HOME="$T/home" MEGAVIBE_HOME="$T/mv" MEGAVIBE_NOW=$NOW
@@ -17,8 +17,8 @@ export MEGAVIBE_CODEX_HOME="$T/codex" MEGAVIBE_CODEX_STATE="$T/mv/usage/codex-st
 export MEGAVIBE_USER_SETTINGS="$T/settings.json" MEGAVIBE_ROUTER_PROVIDER=claude
 unset MEGAVIBE_USAGE_TARGET MEGAVIBE_SPRINT MEGAVIBE_SPRINT_TARGET MEGAVIBE_SPRINT_HOURS
 UR="$REPO/scripts/usage-route.sh"
-row() { printf '{"t":%s,"sd":{"p":%s,"r":%s}}\n' "$((NOW - $1 * 60))" "$2" "$3"; }          # MINUTES_AGO USED RESET
-rowfh() { printf '{"t":%s,"sd":{"p":%s,"r":%s},"fh":{"p":%s,"r":%s}}\n' "$((NOW - $1 * 60))" "$2" "$3" "$4" "$((NOW + 3600))"; }
+row() { printf '{"t":%s,"sid":"fixture-session","sd":{"p":%s,"r":%s}}\n' "$((NOW - $1 * 60))" "$2" "$3"; }          # MINUTES_AGO USED RESET
+rowfh() { printf '{"t":%s,"sid":"fixture-session","sd":{"p":%s,"r":%s},"fh":{"p":%s,"r":%s}}\n' "$((NOW - $1 * 60))" "$2" "$3" "$4" "$((NOW + 3600))"; }
 sp() { /bin/bash "$UR" sprint; }
 f() { printf '%s\n' "$o" | cut -d'|' -f"$1"; }   # 1 provider 2 state 3 hours_left 4 used 5 forecast 6 spare 7 spend 8 basis 9 reason
 near() { awk -v a="$1" -v b="$2" -v e="${3:-0.15}" 'BEGIN {exit !(a != "" && a-b <= e && b-a <= e)}'; }
@@ -33,7 +33,7 @@ check 'sprint: hours left 2.5, used 90' 'near "$(f 3)" 2.5 0.05 && [ "$(f 4)" = 
 check 'sprint: spare is 99 minus the forecast, spend is (99-estimated use now)/2.5 = 3.59 per hour' 'near "$(f 6)" "$(awk -v x="$(f 5)" "BEGIN{print 99-x}")" 0.11 && near "$(f 7)" 3.59 0.02 && awk -v s="$(f 6)" "BEGIN{exit !(s > 7 && s < 9)}"'
 check 'sprint mode writes no routing state' '[ ! -e "$MEGAVIBE_USAGE_STATE" ]'
 fo=$(/bin/bash "$UR" forecast)
-check 'forecast mode still measures against 95 (spare about 4.4), untouched by the sprint target' 'near "$(printf "%s" "$fo" | cut -d"|" -f5)" "$(awk -v x="$(printf "%s" "$fo" | cut -d"|" -f4)" "BEGIN{print 95-x}")" 0.11'
+check 'ordinary forecast measures spare against 95 independently of the sprint target' 'near "$(printf "%s" "$fo" | cut -d"|" -f5)" "$(awk -v x="$(printf "%s" "$fo" | cut -d"|" -f4)" "BEGIN{print 95-x}")" 0.11'
 
 # more than 4 hours left: no sprint, whatever the room
 R6=$((NOW + 6 * 3600))
@@ -101,7 +101,7 @@ check 'an FSTALE in the environment does not reach the ordinary forecast' '[ -n 
 o=$(sp)
 check 'burst in the last 90 minutes: the short pace counts, no sprint (reason no-room, basis says burst)' '[ "$(f 2)" = "-" ] && [ "$(f 9)" = no-room ] && [[ "$(f 8)" == *burst* ]]'
 fo=$(/bin/bash "$UR" forecast)
-check 'the ordinary forecast of the same history is untouched by the burst rule (basis 6h+24h, no +burst)' '[ "$(printf "%s" "$fo" | cut -d"|" -f7)" = "6h+24h" ]'
+check 'the ordinary forecast of the same history is untouched by the burst rule (basis elapsed-window, no +burst)' '[ "$(printf "%s" "$fo" | cut -d"|" -f7)" = elapsed-window ]'
 { row 1200 84 $R; row 360 88 $R; row 80 89 $R; row 5 90 $R; } > "$MEGAVIBE_USAGE_FILE"
 o=$(sp)
 check 'one point in 75 minutes with 2.5 h left is still a sprint (rated 2 points over 75 minutes, a small pace)' '[ "$(f 2)" = sprint ]'
