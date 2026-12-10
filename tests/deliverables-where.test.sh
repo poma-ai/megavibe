@@ -89,6 +89,16 @@ printf '#!/bin/bash\necho verify-ran; exit 1\n' > "$T/src/alpha/.claude/verify.s
 o=$(run_hook "$D/2026-01-03-update.md")
 ctx=$(printf '%s' "$o" | jq -r '.hookSpecificOutput.additionalContext')
 case "$ctx" in *"registered project beta"*"verify-ran"*) ok "hook: note and verify failure combined" ;; *) bad "hook combined: $ctx" ;; esac
+rm -f "$T/src/alpha/.agent/LOGS/.deliverables-warned.s1"; mkdir -p "$T/src/alpha/.agent/LOGS"; chmod 500 "$T/src/alpha/.agent/LOGS"
+o=$(run_hook "$D/2026-01-03-update.md")
+chmod 700 "$T/src/alpha/.agent/LOGS"
+case "$(printf '%s' "$o" | jq -r '.hookSpecificOutput.additionalContext')" in *"verify-ran"*) ok "hook: unwritable marker still runs verify.sh" ;; *) bad "hook unwritable marker: $o" ;; esac
+cp "$HOME/.megavibe/scripts/deliverables-index.sh" "$T/di.real"
+printf '#!/bin/bash\n( sleep 30; echo late ) &\nsleep 30\n' > "$HOME/.megavibe/scripts/deliverables-index.sh"
+t0=$(date +%s); o=$(run_hook "$D/2026-01-04-text.md"); t1=$(date +%s)
+if [ $((t1 - t0)) -le 8 ]; then ok "hook: hanging helper cut off ($((t1 - t0)) s)"; else bad "hook: hanging helper took $((t1 - t0)) s"; fi
+case "$o" in *"verify-ran"*) ok "hook: verify.sh ran after the cut-off" ;; *) bad "hook after cut-off: $o" ;; esac
+cp "$T/di.real" "$HOME/.megavibe/scripts/deliverables-index.sh"
 mv "$REG" "$REG.bak"; bash "$DI" register "$T/src/alpha"
 rm -f "$T/src/alpha/.agent/LOGS/.deliverables-warned.s1"; rm -f "$T/src/alpha/.claude/verify.sh"
 expect "hook: single registered project, silent" "$(run_hook "$D/2026-01-02-beta-deck.md")" ""

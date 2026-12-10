@@ -44,9 +44,12 @@ case "$FILE_PATH" in
       case "$DI_SID" in ''|.|..|*[!A-Za-z0-9._-]*) DI_SID=default ;; esac
       DI_SEEN=".agent/LOGS/.deliverables-warned.$DI_SID"
       if ! grep -Fxq -- "$FILE_PATH" "$DI_SEEN" 2>/dev/null; then
-        DI_OUT=$(perl -e 'alarm shift; exec @ARGV' 3 bash "$DI_HELPER" check "$FILE_PATH" 2>/dev/null | head -c 2000) || DI_OUT=""
+        # Own process group, killed whole after 3 s, so no grandchild keeps the pipe open.
+        DI_OUT=$(perl -e '$p = fork // exit 0; if (!$p) { setpgrp(0, 0); exec @ARGV; exit 127 }
+          $SIG{ALRM} = sub { kill "KILL", -$p; exit 124 }; alarm 3; waitpid($p, 0); exit($? >> 8)' \
+          bash "$DI_HELPER" check "$FILE_PATH" 2>/dev/null | LC_ALL=C tr -d '\000-\011\013-\037\177' | head -c 2000) || DI_OUT=""
         if [ -n "$DI_OUT" ]; then
-          mkdir -p .agent/LOGS 2>/dev/null && printf '%s\n' "$FILE_PATH" >> "$DI_SEEN" 2>/dev/null
+          { mkdir -p .agent/LOGS && [ ! -L "$DI_SEEN" ] && printf '%s\n' "$FILE_PATH" >> "$DI_SEEN"; } 2>/dev/null || true
         fi
       fi
     fi ;;

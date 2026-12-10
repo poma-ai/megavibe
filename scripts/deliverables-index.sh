@@ -75,7 +75,7 @@ case "${1:-}" in
         cd -P -- "$R/megavibe-deliverables" && pwd; exit 0 ;;
     esac
     WANT=$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')
-    HITS=$(registered | awk -F'\t' -v w="$WANT" 'tolower($1) == w { print $2 }')
+    HITS=$(registered | W="$WANT" awk -F'\t' 'tolower($1) == ENVIRON["W"] { print $2 }')
     N=$(printf '%s' "$HITS" | grep -c . || true)
     if [ "$N" = 1 ]; then cd -P -- "$HITS/megavibe-deliverables" && pwd; exit 0; fi
     if [ "$N" = 0 ]; then
@@ -104,12 +104,13 @@ case "${1:-}" in
     REL="${FD#"$OWNDIR"/megavibe-deliverables}/${F##*/}"
     if R=$(project_root "$OWNDIR"); then OWNDIR=$R; fi   # a worktree's own folder counts as its main checkout's
     OWN=$(printf '%s' "${OWNDIR##*/}" | tr '[:upper:]' '[:lower:]')
-    OTHERS=$(registered | awk -F'\t' -v own="$OWN" -v od="$OWNDIR" 'length($1) >= 3 && tolower($1) != own && $2 != od')
+    OTHERS=$(registered | OWN="$OWN" OD="$OWNDIR" awk -F'\t' 'length($1) >= 3 && tolower($1) != ENVIRON["OWN"] && $2 != ENVIRON["OD"]')
     [ -n "$OTHERS" ] || exit 0
     TEXT=""; [ -f "$F" ] && [ ! -L "$F" ] && TEXT=$(head -c 65536 -- "$F" 2>/dev/null | LC_ALL=C tr -d '\000' || true)
     printf '%s\n' "$TEXT" | OTHERS="$OTHERS" OWN="$OWN" REL="$REL" LC_ALL=C awk '
       function count(hay, w,   n, i, p, a, b) {   # whole-word occurrences of w in hay (both lower case)
         n = 0; p = 1
+        if (w == "") return 0   # index(s, "") is 1 in awk: an empty needle would never advance
         while ((i = index(substr(hay, p), w)) > 0) {
           a = substr(hay, p + i - 2, 1); b = substr(hay, p + i - 1 + length(w), 1)
           if ((p + i - 1 == 1 || a !~ /[a-z0-9]/) && b !~ /[a-z0-9]/) n++
