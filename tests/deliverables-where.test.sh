@@ -23,8 +23,9 @@ ln -s "$T/src/alpha/megavibe-deliverables" "$T/wt-alpha/megavibe-deliverables"
 
 # --- registry starts empty: a single-project user sees nothing ---
 expect "projects empty" "$(bash "$DI" projects)" ""
-out=$(bash "$DI" where alpha 2>&1) && bad "unknown name must fail" || ok "unknown name refused"
-case "$out" in *"no registered project named alpha"*) ok "refusal names the problem" ;; *) bad "refusal text: $out" ;; esac
+so=$(bash "$DI" where alpha 2>"$T/err") && bad "unknown name must fail" || ok "unknown name refused"
+expect "unknown name: nothing on stdout" "$so" ""
+case "$(cat "$T/err")" in *"no registered project named alpha"*) ok "refusal names the problem" ;; *) bad "refusal text: $(cat "$T/err")" ;; esac
 
 # --- register: idempotent, a worktree maps to its main checkout, outside-project refused ---
 ( cd "$T/src/alpha" && bash "$DI" register )
@@ -148,6 +149,12 @@ expect "check: <title> text on the next line" "$(bash "$DI" check "$D/2026-01-22
 printf -- '---\r\ntitle: Xy review\r\n---\r\nbody\r\n' > "$D/2026-01-23-p.md"
 expect "check: CRLF front matter" "$(bash "$DI" check "$D/2026-01-23-p.md" | grep -c 'its title names')" 1
 for f in "$D"/2026-01-2[1-3]-*; do mv "$f" "$T/"; done
+mkdir -p "$T/AreaA/megavibe-deliverables" "$T/AreaB/megavibe-deliverables" "$T/AreaA/main"; ( cd "$T/AreaA/main" && git init -q && git -c commit.gpgsign=false commit -q --allow-empty -m i && git worktree add -q "$T/AreaB/wt" -b w5 )
+[ "$(bash "$DI" where "$T/AreaB/wt" 2>/dev/null)" -ef "$T/AreaA/megavibe-deliverables" ] && ok "where: folderless main and worktree in different areas -> the main checkout's area" || bad "cross-area worktree: $(bash "$DI" where "$T/AreaB/wt" 2>&1)"
+case "$(bash "$DI" where "$T/AreaB/wt" 2>&1 >/dev/null)" in *"area around it"*) ok "cross-area worktree: fallback said" ;; *) bad "cross-area note" ;; esac
+printf '\357\273\277# Xy review\n' > "$D/2026-01-24-p.md"
+expect "check: heading after a UTF-8 BOM" "$(bash "$DI" check "$D/2026-01-24-p.md" | grep -c 'its title names')" 1
+mv "$D/2026-01-24-p.md" "$T/"
 mkdir -p "$T/gnu"; printf '#!/bin/bash\ncase "$1" in -c) exec /usr/bin/stat -f "%%d:%%i" "$3" ;; -f) echo fs:1 ;; esac\n' > "$T/gnu/stat"; chmod +x "$T/gnu/stat"
 expect "GNU stat (-f is filesystem status): distinct roots stay distinct" "$(PATH="$T/gnu:$PATH" bash "$DI" projects | wc -l | tr -d ' ')" "$(bash "$DI" projects | wc -l | tr -d ' ')"
 expect "HOME unset: index still works" "$(cd "$T/src/alpha" && env -u HOME bash "$DI" index >/dev/null 2>&1; echo $?)" 0

@@ -52,8 +52,9 @@ project_root() {  # physical root of the most specific megavibe project holding 
   while :; do
     if [ -e "$d/.git" ]; then   # a checkout root (main, linked or nested repo): only a linked one maps elsewhere
       main=$(main_checkout "$d")
-      if [ -n "$main" ] && ! [ "$main" -ef "$d" ] && [ -d "$main/megavibe-deliverables" ]; then
-        printf '%s\n' "$main"; return 0
+      if [ -n "$main" ] && ! [ "$main" -ef "$d" ]; then   # a linked worktree
+        [ -d "$main/megavibe-deliverables" ] && { printf '%s\n' "$main"; return 0; }
+        [ -d "$d/megavibe-deliverables" ] || { d=$main; continue; }   # folderless both: go on from the main checkout's place
       fi
     fi
     [ -d "$d/megavibe-deliverables" ] && { printf '%s\n' "$d"; return 0; }
@@ -108,6 +109,7 @@ case "${1:-}" in
         TOP=$(git -C "$TD" rev-parse --show-toplevel 2>/dev/null) && TOP=$(cd -P -- "$TOP" && pwd) || TOP=""
         MC=""; [ -z "$TOP" ] || MC=$(main_checkout "$TOP")
         ! [ "$MC" -ef "$R" ] || TOP=""   # a linked worktree resolved to its own main checkout is no fallback
+        [ -z "$MC" ] || [ -z "$TOP" ] || TOP=$MC   # judge the checkout the walk actually followed
         case "$TOP" in "$R"/*) echo "note: the repository $TOP has no megavibe-deliverables/ folder; this is the folder of the area around it" >&2 ;; *) area_note "$R" ;; esac
         cd -P -- "$R/megavibe-deliverables" && pwd; exit 0 ;;
     esac
@@ -154,7 +156,7 @@ case "${1:-}" in
         }
         return n
       }
-      { sub(/\r$/, "")   # CRLF files
+      { sub(/\r$/, ""); if (NR == 1) sub(/^\357\273\277/, "")   # CRLF files, a UTF-8 BOM
         body = body tolower($0) "\n"
         if (pend) { title = title " " tolower($0); pend = 0 }   # <title> text on the next line
         if (title == "" && ($0 ~ /^ ? ? ?#+[ \t]/ || tolower($0) ~ /<title>|<h1/)) { title = tolower($0); if (tolower($0) ~ /<title>[ \t]*$/) pend = 1 }
