@@ -49,7 +49,7 @@ project_root() {  # physical root of the most specific megavibe project holding 
     case "$common" in */.git) main=$(cd -P -- "${common%/.git}" 2>/dev/null && pwd) || main="" ;; esac
   fi
   while :; do
-    if [ -n "$top" ] && [ "$d" = "$top" ] && [ -n "$main" ] && [ "$main" != "$top" ] && [ -d "$main/megavibe-deliverables" ]; then
+    if [ -n "$top" ] && [ "$d" -ef "$top" ] && [ -n "$main" ] && ! [ "$main" -ef "$top" ] && [ -d "$main/megavibe-deliverables" ]; then
       printf '%s\n' "$main"; return 0    # the worktree root: its main checkout's folder, even when it has one of its own
     fi
     [ -d "$d/megavibe-deliverables" ] && { printf '%s\n' "$d"; return 0; }
@@ -59,7 +59,7 @@ project_root() {  # physical root of the most specific megavibe project holding 
 }
 
 inner_projects() {  # registered roots strictly inside $1, one per line
-  registered | R="$1" awk -F'\t' 'index($2, ENVIRON["R"] "/") == 1 { print $2 }'
+  registered | R="$1" awk -F'\t' 'index(tolower($2), tolower(ENVIRON["R"]) "/") == 1 { print $2 }'
 }
 
 area_note() {  # stderr note when $1 is an area: it holds other registered projects, none of which matched
@@ -87,7 +87,7 @@ resolve_name() {  # roots registered under NAME (case ignored), narrowed to the 
   hits=$(registered | W="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" awk -F'\t' 'tolower($1) == ENVIRON["W"] { print $2 }')
   [ -n "$hits" ] || return 0
   best=$(printf '%s\n' "$hits" | awk '{ r[NR] = $0 } END { for (i = 1; i <= NR; i++) { ok = 1
-    for (j = 1; j <= NR; j++) if (j != i && index(r[i], r[j] "/") != 1) ok = 0
+    for (j = 1; j <= NR; j++) if (j != i && index(tolower(r[i]), tolower(r[j]) "/") != 1) ok = 0   # case folded: APFS spellings
     if (ok) { print r[i]; exit } } }')
   printf '%s\n' "${best:-$hits}"
 }
@@ -103,7 +103,7 @@ case "${1:-}" in
         TD=$( [ -d "$T" ] && echo "$T" || dirname -- "$T")
         TOP=$(git -C "$TD" rev-parse --show-toplevel 2>/dev/null) && TOP=$(cd -P -- "$TOP" && pwd) || TOP=""
         MC=$(git -C "$TD" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || MC=""
-        [ "${MC%/.git}" != "$R" ] || TOP=""   # a linked worktree resolved to its own main checkout is no fallback
+        ! [ "${MC%/.git}" -ef "$R" ] || TOP=""   # a linked worktree resolved to its own main checkout is no fallback
         case "$TOP" in "$R"/*) echo "note: the repository $TOP has no megavibe-deliverables/ folder; this is the folder of the area around it" >&2 ;; *) area_note "$R" ;; esac
         cd -P -- "$R/megavibe-deliverables" && pwd; exit 0 ;;
     esac
@@ -136,7 +136,7 @@ case "${1:-}" in
     REL="${FD#"$OWNDIR"/megavibe-deliverables}/${F##*/}"
     if R=$(project_root "$OWNDIR"); then OWNDIR=$R; fi   # a worktree's own folder counts as its main checkout's
     OWN=$(printf '%s' "${OWNDIR##*/}" | tr '[:upper:]' '[:lower:]')
-    OTHERS=$(registered | OWN="$OWN" OD="$OWNDIR" awk -F'\t' 'tolower($1) != ENVIRON["OWN"] && $2 != ENVIRON["OD"]')
+    OTHERS=$(registered | OD="$OWNDIR" awk -F'\t' '$2 != ENVIRON["OD"]')   # own-name rows stay: an area x may hold repo x
     [ -n "$OTHERS" ] || exit 0
     TEXT=""; [ -f "$F" ] && [ ! -L "$F" ] && TEXT=$(head -c 65536 -- "$F" 2>/dev/null | LC_ALL=C tr -d '\000' || true)
     printf '%s\n' "$TEXT" | OTHERS="$OTHERS" OWN="$OWN" REL="$REL" LC_ALL=C awk '
@@ -152,8 +152,11 @@ case "${1:-}" in
       }
       { body = body tolower($0) "\n"
         if (title == "" && ($0 ~ /^#+[ \t]/ || tolower($0) ~ /<title>|<h1/)) title = tolower($0)
-        if (title == "" && NR == 2 && $0 ~ /^=+[ \t]*$/) title = prev   # a Setext title: text over a === line
-        prev = tolower($0) }
+        if (NR == 1 && $0 ~ /^---[ \t]*$/) fm = 1
+        else if (fm && $0 ~ /^(---|\.\.\.)[ \t]*$/) fm = 0
+        else if (fm && title == "" && tolower($0) ~ /^title:/) title = tolower($0)   # YAML front matter
+        if (title == "" && !fm && nb == 1 && $0 ~ /^=+[ \t]*$/) title = prev   # Setext: first text line over ===
+        if ($0 !~ /^[ \t]*$/ && !fm && $0 !~ /^---/) { nb++; prev = tolower($0) } }
       END {
         name = tolower(ENVIRON["REL"]); own = ENVIRON["OWN"]
         k = split(ENVIRON["OTHERS"], rows, "\n")
@@ -167,8 +170,11 @@ case "${1:-}" in
         }
       }' | while IFS="$(printf '\t')" read -r N WHY; do
         ROOTS=$(resolve_name "$N")   # the same answer `where` gives, never just the first registry row
+        HERE=0; while IFS= read -r R; do [ -n "$R" ] && [ "$R" -ef "$OWNDIR" ] && HERE=1; done <<< "$ROOTS"
+        [ "$HERE" = 0 ] || continue   # the name resolves to this very project (or ties with it): nothing to say
+        QN=$(printf '%s' "$N" | sed "s/'/'\\\\''/g")
         if [ "$(printf '%s\n' "$ROOTS" | grep -c .)" = 1 ]; then
-          printf 'megavibe-deliverables%s is in %s, but its %s names the registered project %s. If the work is about %s, it belongs in %s/megavibe-deliverables/ (deliverables-index.sh where '"'"'%s'"'"'), with at most a pointer here; if it belongs here, carry on.\n' "$REL" "${OWNDIR##*/}" "$WHY" "$N" "$N" "$ROOTS" "$N"
+          printf 'megavibe-deliverables%s is in %s, but its %s names the registered project %s. If the work is about %s, it belongs in %s/megavibe-deliverables/ (deliverables-index.sh where '"'"'%s'"'"'), with at most a pointer here; if it belongs here, carry on.\n' "$REL" "${OWNDIR##*/}" "$WHY" "$N" "$N" "$ROOTS" "$QN"
         else
           printf 'megavibe-deliverables%s is in %s, but its %s names %s, and several equally specific registered projects have that name (%s). If the work is about one of them, move it to that project'"'"'s megavibe-deliverables/ (deliverables-index.sh where PATH), with at most a pointer here; if it belongs here, carry on.\n' "$REL" "${OWNDIR##*/}" "$WHY" "$N" "$(printf '%s\n' "$ROOTS" | paste -sd, - | sed 's/,/, /g')"
         fi

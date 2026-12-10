@@ -35,7 +35,7 @@ FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // empty')
 
 # A deliverable written here whose name, title or text is about ANOTHER registered project
 # (deliverables-index.sh check) gets one note per file per session. Silent with one project.
-DI_HELPER="$HOME/.megavibe/scripts/deliverables-index.sh"
+DI_HELPER="${HOME:-/nonexistent}/.megavibe/scripts/deliverables-index.sh"
 DI_OUT=""
 case "$FILE_PATH" in
   */megavibe-deliverables/*)

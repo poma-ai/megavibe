@@ -118,6 +118,25 @@ printf '# Beta deck\n' > "$D/2026-01-14-b.md"
 expect "check: through the worktree link, same note as the physical path" "$(bash "$DI" check "$T/wt-alpha/megavibe-deliverables/2026-01-14-b.md")" "$(bash "$DI" check "$D/2026-01-14-b.md")"
 [ -n "$(bash "$DI" check "$T/wt-alpha/megavibe-deliverables/2026-01-14-b.md")" ] && ok "check: through the worktree link, a note" || bad "check through link silent"
 if [ -d "$T/SRC/ALPHA" ]; then bash "$DI" register "$T/SRC/ALPHA"; expect "case variant: no false tie" "$(bash "$DI" where alpha 2>/dev/null)" "$T/src/alpha/megavibe-deliverables"; else ok "case variant: skipped (case-sensitive volume)"; fi
+KD="$T/ar/kit/megavibe-deliverables"; printf '# Kit review\n' > "$KD/2026-01-15-k.md"
+grep -vxF "$T/ar2/kit" "$REG" > "$REG.tmp"; mv "$REG.tmp" "$REG"
+case "$(bash "$DI" check "$KD/2026-01-15-k.md")" in *"belongs in $T/ar/kit/kit/megavibe-deliverables/"*) ok "check: area x -> repo x inside it is noted" ;; *) bad "check area->repo same name" ;; esac
+printf '# Kit review\n' > "$T/ar/kit/kit/megavibe-deliverables/2026-01-15-k.md"
+expect "check: repo x about x is quiet" "$(bash "$DI" check "$T/ar/kit/kit/megavibe-deliverables/2026-01-15-k.md")" ""
+printf '# Dup notes\n' > "$T/a/dup/megavibe-deliverables/2026-01-16-dup.md"
+expect "check: a tie that includes this project is quiet" "$(bash "$DI" check "$T/a/dup/megavibe-deliverables/2026-01-16-dup.md")" ""
+printf '\nXy plan\n=======\n' > "$D/2026-01-17-p.md"
+expect "check: Setext title after a blank line" "$(bash "$DI" check "$D/2026-01-17-p.md" | grep -c 'its title names the registered project xy')" 1
+printf -- '---\ntitle: Xy plan\n---\nbody\n' > "$D/2026-01-18-p.md"
+expect "check: YAML front-matter title" "$(bash "$DI" check "$D/2026-01-18-p.md" | grep -c 'its title names the registered project xy')" 1
+printf '# Betamax soup\n' > "$D/2026-01-19-p.md"
+expect "check: whole words only in a title" "$(bash "$DI" check "$D/2026-01-19-p.md")" ""
+mkdir -p "$T/ar/it's/megavibe-deliverables"; bash "$DI" register "$T/ar/it's"; printf "# it's plan\n" > "$D/2026-01-20-p.md"
+case "$(bash "$DI" check "$D/2026-01-20-p.md")" in *"where 'it'\\''s'"*) ok "check: apostrophe quoted for the shell" ;; *) bad "apostrophe: $(bash "$DI" check "$D/2026-01-20-p.md")" ;; esac
+mkdir -p "$T/case/Repo/megavibe-deliverables"; ( cd "$T/case/Repo" && git init -q && git -c commit.gpgsign=false commit -q --allow-empty -m i && git worktree add -q "$T/case/Repo/WT" -b w2 ); mkdir -p "$T/case/Repo/WT/megavibe-deliverables"
+if [ -d "$T/case/repo/wt" ]; then [ "$(bash "$DI" where "$T/case/repo/wt" 2>/dev/null)" -ef "$T/case/Repo/megavibe-deliverables" ] && ok "where: case-variant spelling of a worktree maps to main" || bad "where: case-variant worktree"; fi
+grep -vxF -e "$T/ar/it's" "$REG" > "$REG.tmp"; mv "$REG.tmp" "$REG"
+for f in "$D"/2026-01-1[7-9]-*.md "$D"/2026-01-20-*.md "$KD/2026-01-15-k.md" "$T/ar/kit/kit/megavibe-deliverables/2026-01-15-k.md" "$T/a/dup/megavibe-deliverables/2026-01-16-dup.md"; do mv "$f" "$T/"; done
 mkdir -p "$T/gnu"; printf '#!/bin/bash\ncase "$1" in -c) exec /usr/bin/stat -f "%%d:%%i" "$3" ;; -f) echo fs:1 ;; esac\n' > "$T/gnu/stat"; chmod +x "$T/gnu/stat"
 expect "GNU stat (-f is filesystem status): distinct roots stay distinct" "$(PATH="$T/gnu:$PATH" bash "$DI" projects | wc -l | tr -d ' ')" "$(bash "$DI" projects | wc -l | tr -d ' ')"
 expect "HOME unset: index still works" "$(cd "$T/src/alpha" && env -u HOME bash "$DI" index >/dev/null 2>&1; echo $?)" 0
@@ -137,6 +156,8 @@ printf '#!/bin/bash\necho verify-ran; exit 1\n' > "$T/src/alpha/.claude/verify.s
 o=$(run_hook "$D/2026-01-03-update.md")
 ctx=$(printf '%s' "$o" | jq -r '.hookSpecificOutput.additionalContext')
 case "$ctx" in *"registered project beta"*"verify-ran"*) ok "hook: note and verify failure combined" ;; *) bad "hook combined: $ctx" ;; esac
+o=$(cd "$T/src/alpha" && jq -n --arg f "$D/2026-01-07-alpha.md" '{session_id:"s9",tool_input:{file_path:$f}}' | env -u HOME bash "$HOOK")
+case "$o" in *"verify-ran"*) ok "hook: HOME unset still runs verify.sh" ;; *) bad "hook HOME unset: $o" ;; esac
 rm -f "$T/src/alpha/.agent/LOGS/.deliverables-warned.s1"; mkdir -p "$T/src/alpha/.agent/LOGS"; chmod 500 "$T/src/alpha/.agent/LOGS"
 o=$(run_hook "$D/2026-01-03-update.md")
 chmod 700 "$T/src/alpha/.agent/LOGS"
