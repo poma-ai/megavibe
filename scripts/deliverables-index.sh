@@ -12,10 +12,12 @@
 #   deliverables-index.sh --dir DIR ...            folder (default ./megavibe-deliverables, or $MEGAVIBE_DELIVERABLES_DIR)
 #
 # Which project's folder (work about project B done from a session opened in project A):
-#   deliverables-index.sh where NAME|PATH          print the megavibe-deliverables/ folder of a registered project
-#                                                  (NAME: its directory name, case ignored) or of the project holding
-#                                                  PATH; exit 1, printing nothing on stdout, for an unknown or
-#                                                  ambiguous name or a path outside any megavibe project
+#   deliverables-index.sh where NAME|PATH          print the megavibe-deliverables/ folder of the MOST SPECIFIC project:
+#                                                  for PATH the nearest folder up (a repo inside an area wins over the
+#                                                  area); for NAME (directory name, case ignored) the registered match
+#                                                  lying inside every other match. An area-level result says so on
+#                                                  stderr. Exit 1, nothing on stdout, for an unknown name, an equally
+#                                                  specific tie, or a path outside any megavibe project
 #   deliverables-index.sh projects                 list registered projects: name<TAB>root
 #   deliverables-index.sh register [PATH]          record the project holding PATH (default .) in the registry
 #   deliverables-index.sh check FILE               print a warning when FILE, inside one project's folder, names
@@ -36,21 +38,33 @@ set -euo pipefail
 
 REGISTRY="${MEGAVIBE_HOME:-$HOME/.megavibe}/state/projects.list"
 
-project_root() {  # physical root of the megavibe project holding $1 (a linked worktree maps to its main checkout)
-  local d top common
+project_root() {  # physical root of the most specific megavibe project holding $1: the nearest directory up
+  local d top="" main="" common          # that has a megavibe-deliverables/ folder; a linked worktree counts as its main checkout
   if [ -d "$1" ]; then d=$(cd -P -- "$1" 2>/dev/null && pwd) || return 1
   else d=$(cd -P -- "$(dirname -- "$1")" 2>/dev/null && pwd) || return 1; fi
   if top=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null) && [ -n "$top" ]; then
+    top=$(cd -P -- "$top" 2>/dev/null && pwd) || top=""
     common=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=""
-    case "$common" in */.git) top=${common%/.git} ;; esac
-    top=$(cd -P -- "$top" 2>/dev/null && pwd) || return 1
-    [ -d "$top/megavibe-deliverables" ] && { printf '%s\n' "$top"; return 0; }
+    case "$common" in */.git) main=$(cd -P -- "${common%/.git}" 2>/dev/null && pwd) || main="" ;; esac
   fi
-  while :; do   # not in git (or the checkout has no folder): the nearest directory up that has one
+  while :; do
+    if [ -n "$top" ] && [ "$d" = "$top" ] && [ -n "$main" ] && [ "$main" != "$top" ] && [ -d "$main/megavibe-deliverables" ]; then
+      printf '%s\n' "$main"; return 0    # the worktree root: its main checkout's folder, even when it has one of its own
+    fi
     [ -d "$d/megavibe-deliverables" ] && { printf '%s\n' "$d"; return 0; }
     [ "$d" = / ] && return 1
     d=$(dirname -- "$d")
   done
+}
+
+inner_projects() {  # registered roots strictly inside $1, one per line
+  registered | R="$1" awk -F'\t' 'index($2, ENVIRON["R"] "/") == 1 { print $2 }'
+}
+
+area_note() {  # stderr note when $1 is an area: it holds other registered projects, none of which matched
+  local inner
+  inner=$(inner_projects "$1" | sed 's|.*/||' | LC_ALL=C sort -u | paste -sd, - | sed 's/,/, /g')
+  [ -z "$inner" ] || echo "note: $1 is an area-level folder (registered projects inside it: $inner); no finer project matched" >&2
 }
 
 registered() {  # name<TAB>root for each registered root that still has a folder, first occurrence of a root wins
@@ -72,17 +86,25 @@ case "${1:-}" in
         T="$2"; case "$T" in "~"|"~/"*) T="$HOME${T#\~}" ;; esac
         [ -e "$T" ] || { echo "error: no such path: $2" >&2; exit 1; }
         R=$(project_root "$T") || { echo "error: $2 is not inside a megavibe project (no megavibe-deliverables/ folder above it); a folder outside every project is the user's choice: record it as the canonical destination, do not create one" >&2; exit 1; }
+        TOP=$(git -C "$( [ -d "$T" ] && echo "$T" || dirname -- "$T")" rev-parse --show-toplevel 2>/dev/null) && TOP=$(cd -P -- "$TOP" && pwd) || TOP=""
+        case "$TOP" in "$R"/*) echo "note: the repository $TOP has no megavibe-deliverables/ folder; this is the folder of the area around it" >&2 ;; *) area_note "$R" ;; esac
         cd -P -- "$R/megavibe-deliverables" && pwd; exit 0 ;;
     esac
     WANT=$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')
     HITS=$(registered | W="$WANT" awk -F'\t' 'tolower($1) == ENVIRON["W"] { print $2 }')
     N=$(printf '%s' "$HITS" | grep -c . || true)
-    if [ "$N" = 1 ]; then cd -P -- "$HITS/megavibe-deliverables" && pwd; exit 0; fi
+    if [ "$N" -gt 1 ]; then   # most specific wins: the one inside every other (a repo inside its area); else a tie
+      BEST=$(printf '%s\n' "$HITS" | awk '{ r[NR] = $0 } END { for (i = 1; i <= NR; i++) { ok = 1
+        for (j = 1; j <= NR; j++) if (j != i && index(r[i], r[j] "/") != 1) ok = 0
+        if (ok) { print r[i]; exit } } }')
+      [ -z "$BEST" ] || { HITS=$BEST; N=1; }
+    fi
+    if [ "$N" = 1 ]; then area_note "$HITS"; cd -P -- "$HITS/megavibe-deliverables" && pwd; exit 0; fi
     if [ "$N" = 0 ]; then
       echo "error: no registered project named $2 (a project registers when a megavibe session starts in it, or with: deliverables-index.sh register PATH). Registered:" >&2
       registered | cut -f1 | LC_ALL=C sort -u | sed 's/^/  /' >&2
     else
-      echo "error: $N registered projects are named $2; pass the path instead:" >&2
+      echo "error: $N registered projects named $2 are equally specific (neither lies inside the other); pass the path instead:" >&2
       printf '%s\n' "$HITS" | sed 's/^/  /' >&2
     fi
     exit 1 ;;

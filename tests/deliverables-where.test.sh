@@ -52,6 +52,26 @@ bash "$DI" where "$T/nope/x" >/dev/null 2>&1 && bad "missing path must fail" || 
 mv "$T/src/Gamma-Two" "$T/src/gone"
 bash "$DI" where gamma-two >/dev/null 2>&1 && bad "moved project must not resolve" || ok "moved project not resolved"
 mv "$T/src/gone" "$T/src/Gamma-Two"
+# --- most specific wins: repo inside an area, area only, unknown, tie ---
+mkdir -p "$T/area/megavibe-deliverables" "$T/area/core/megavibe-deliverables" "$T/area/zeta/megavibe-deliverables" "$T/area/bare/src" "$T/zeta/megavibe-deliverables"
+mv "$T/area" "$T/zeta-area"
+A="$T/zeta-area"; mkdir -p "$A/zeta-area/megavibe-deliverables"
+( cd "$A/bare" && git init -q )
+for r in "$A" "$A/core" "$A/zeta-area"; do bash "$DI" register "$r"; done
+expect "repo inside area: path picks the repo" "$(bash "$DI" where "$A/core" 2>/dev/null)" "$A/core/megavibe-deliverables"
+expect "repo inside area: no area note" "$(bash "$DI" where "$A/core" 2>&1 >/dev/null)" ""
+expect "repo inside area: same name, nested match wins" "$(bash "$DI" where zeta-area 2>/dev/null)" "$A/zeta-area/megavibe-deliverables"
+expect "area only: repo without a folder falls back to the area" "$(bash "$DI" where "$A/bare/src" 2>/dev/null)" "$A/megavibe-deliverables"
+case "$(bash "$DI" where "$A/bare/src" 2>&1 >/dev/null)" in *"has no megavibe-deliverables/ folder"*"area around it"*) ok "area only: says so" ;; *) bad "area only note" ;; esac
+case "$(bash "$DI" where "$A" 2>&1 >/dev/null)" in *"area-level folder"*core*) ok "area path: says it is an area" ;; *) bad "area path note" ;; esac
+bash "$DI" where no-such-project >/dev/null 2>&1 && bad "unknown name must fail" || ok "unknown name refused"
+bash "$DI" register "$T/zeta"
+expect "nested name unaffected by an unrelated project" "$(bash "$DI" where zeta-area 2>/dev/null)" "$A/zeta-area/megavibe-deliverables"
+mkdir -p "$T/other/zeta-area/megavibe-deliverables"; bash "$DI" register "$T/other/zeta-area"
+bash "$DI" where zeta-area >/dev/null 2>&1 && bad "tie must fail" || ok "tie between equally specific matches refused"
+case "$(bash "$DI" where zeta-area 2>&1 >/dev/null)" in *"equally specific"*) ok "tie says why" ;; *) bad "tie text" ;; esac
+grep -vxF -e "$A" -e "$A/core" -e "$A/zeta-area" -e "$T/zeta" -e "$T/other/zeta-area" "$REG" > "$REG.tmp"; mv "$REG.tmp" "$REG"
+
 # the original subcommands still work and still need the folder
 ( cd "$T/src/alpha" && printf x > megavibe-deliverables/2026-01-01-a.md && expect "unsent unchanged" "$(bash "$DI" unsent)" "2026-01-01-a.md" )
 
