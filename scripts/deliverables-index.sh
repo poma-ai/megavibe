@@ -36,7 +36,8 @@
 # on stderr; a state is cut to one line of 200 printable characters.
 set -euo pipefail
 
-REGISTRY="${MEGAVIBE_HOME:-$HOME/.megavibe}/state/projects.list"
+unset CDPATH   # a user CDPATH would make `cd -P relative/path` jump to another tree
+REGISTRY="${MEGAVIBE_HOME:-${HOME:-}/.megavibe}/state/projects.list"
 
 project_root() {  # physical root of the most specific megavibe project holding $1: the nearest directory up
   local d top="" main="" common          # that has a megavibe-deliverables/ folder; a linked worktree counts as its main checkout
@@ -67,15 +68,28 @@ area_note() {  # stderr note when $1 is an area: it holds other registered proje
   [ -z "$inner" ] || echo "note: $1 is an area-level folder (registered projects inside it: $inner); no finer project matched" >&2
 }
 
-registered() {  # name<TAB>root for each registered root that still has a folder, first occurrence of a root wins
-  [ -f "$REGISTRY" ] || return 0
-  local r
+registered() {  # name<TAB>root for each registered root that still has a folder; one row per directory
+  [ -f "$REGISTRY" ] || return 0     # (dedupe by device:inode, so ALPHA and alpha on a case-insensitive volume are one)
+  local r id seen=" "
   awk '!seen[$0]++' "$REGISTRY" | while IFS= read -r r; do
     case "$r" in /*) ;; *) continue ;; esac
     case "$r" in *[[:cntrl:]]*) continue ;; esac
     [ -d "$r/megavibe-deliverables" ] || continue
+    id=$(stat -f '%d:%i' "$r" 2>/dev/null || stat -c '%d:%i' "$r" 2>/dev/null || printf '%s' "$r")
+    case "$seen" in *" $id "*) continue ;; esac
+    seen="$seen$id "
     printf '%s\t%s\n' "${r##*/}" "$r"
   done
+}
+
+resolve_name() {  # roots registered under NAME (case ignored), narrowed to the one inside every other when there is
+  local hits best   # one: one line = resolved, none = unknown, several = equally specific (a tie)
+  hits=$(registered | W="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" awk -F'\t' 'tolower($1) == ENVIRON["W"] { print $2 }')
+  [ -n "$hits" ] || return 0
+  best=$(printf '%s\n' "$hits" | awk '{ r[NR] = $0 } END { for (i = 1; i <= NR; i++) { ok = 1
+    for (j = 1; j <= NR; j++) if (j != i && index(r[i], r[j] "/") != 1) ok = 0
+    if (ok) { print r[i]; exit } } }')
+  printf '%s\n' "${best:-$hits}"
 }
 
 case "${1:-}" in
@@ -93,15 +107,8 @@ case "${1:-}" in
         case "$TOP" in "$R"/*) echo "note: the repository $TOP has no megavibe-deliverables/ folder; this is the folder of the area around it" >&2 ;; *) area_note "$R" ;; esac
         cd -P -- "$R/megavibe-deliverables" && pwd; exit 0 ;;
     esac
-    WANT=$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')
-    HITS=$(registered | W="$WANT" awk -F'\t' 'tolower($1) == ENVIRON["W"] { print $2 }')
+    HITS=$(resolve_name "$2")
     N=$(printf '%s' "$HITS" | grep -c . || true)
-    if [ "$N" -gt 1 ]; then   # most specific wins: the one inside every other (a repo inside its area); else a tie
-      BEST=$(printf '%s\n' "$HITS" | awk '{ r[NR] = $0 } END { for (i = 1; i <= NR; i++) { ok = 1
-        for (j = 1; j <= NR; j++) if (j != i && index(r[i], r[j] "/") != 1) ok = 0
-        if (ok) { print r[i]; exit } } }')
-      [ -z "$BEST" ] || { HITS=$BEST; N=1; }
-    fi
     if [ "$N" = 1 ]; then area_note "$HITS"; cd -P -- "$HITS/megavibe-deliverables" && pwd; exit 0; fi
     if [ "$N" = 0 ]; then
       echo "error: no registered project named $2 (a project registers when a megavibe session starts in it, or with: deliverables-index.sh register PATH). Registered:" >&2
@@ -129,7 +136,7 @@ case "${1:-}" in
     REL="${FD#"$OWNDIR"/megavibe-deliverables}/${F##*/}"
     if R=$(project_root "$OWNDIR"); then OWNDIR=$R; fi   # a worktree's own folder counts as its main checkout's
     OWN=$(printf '%s' "${OWNDIR##*/}" | tr '[:upper:]' '[:lower:]')
-    OTHERS=$(registered | OWN="$OWN" OD="$OWNDIR" awk -F'\t' 'length($1) >= 3 && tolower($1) != ENVIRON["OWN"] && $2 != ENVIRON["OD"]')
+    OTHERS=$(registered | OWN="$OWN" OD="$OWNDIR" awk -F'\t' 'tolower($1) != ENVIRON["OWN"] && $2 != ENVIRON["OD"]')
     [ -n "$OTHERS" ] || exit 0
     TEXT=""; [ -f "$F" ] && [ ! -L "$F" ] && TEXT=$(head -c 65536 -- "$F" 2>/dev/null | LC_ALL=C tr -d '\000' || true)
     printf '%s\n' "$TEXT" | OTHERS="$OTHERS" OWN="$OWN" REL="$REL" LC_ALL=C awk '
@@ -144,7 +151,9 @@ case "${1:-}" in
         return n
       }
       { body = body tolower($0) "\n"
-        if (title == "" && ($0 ~ /^#+[ \t]/ || tolower($0) ~ /<title>|<h1/)) title = tolower($0) }
+        if (title == "" && ($0 ~ /^#+[ \t]/ || tolower($0) ~ /<title>|<h1/)) title = tolower($0)
+        if (title == "" && NR == 2 && $0 ~ /^=+[ \t]*$/) title = prev   # a Setext title: text over a === line
+        prev = tolower($0) }
       END {
         name = tolower(ENVIRON["REL"]); own = ENVIRON["OWN"]
         k = split(ENVIRON["OTHERS"], rows, "\n")
@@ -153,11 +162,16 @@ case "${1:-}" in
           why = ""
           if (count(name, w)) why = "file name"
           else if (count(title, w)) why = "title"
-          else if (count(body, w) >= 5 && count(body, own) == 0) why = "text"
-          if (why != "") printf "%s\t%s\t%s\n", f[1], why, f[2]
+          else if (length(w) >= 3 && count(body, w) >= 5 && count(body, own) == 0) why = "text"
+          if (why != "") printf "%s\t%s\n", f[1], why
         }
-      }' | while IFS="$(printf '\t')" read -r N WHY ROOT; do
-        printf 'megavibe-deliverables%s is in %s, but its %s names the registered project %s. If the work is about %s, it belongs in %s/megavibe-deliverables/ (deliverables-index.sh where %s), with at most a pointer here; if it belongs here, carry on.\n' "$REL" "${OWNDIR##*/}" "$WHY" "$N" "$N" "$ROOT" "$N"
+      }' | while IFS="$(printf '\t')" read -r N WHY; do
+        ROOTS=$(resolve_name "$N")   # the same answer `where` gives, never just the first registry row
+        if [ "$(printf '%s\n' "$ROOTS" | grep -c .)" = 1 ]; then
+          printf 'megavibe-deliverables%s is in %s, but its %s names the registered project %s. If the work is about %s, it belongs in %s/megavibe-deliverables/ (deliverables-index.sh where '"'"'%s'"'"'), with at most a pointer here; if it belongs here, carry on.\n' "$REL" "${OWNDIR##*/}" "$WHY" "$N" "$N" "$ROOTS" "$N"
+        else
+          printf 'megavibe-deliverables%s is in %s, but its %s names %s, and several equally specific registered projects have that name (%s). If the work is about one of them, move it to that project'"'"'s megavibe-deliverables/ (deliverables-index.sh where PATH), with at most a pointer here; if it belongs here, carry on.\n' "$REL" "${OWNDIR##*/}" "$WHY" "$N" "$(printf '%s\n' "$ROOTS" | paste -sd, - | sed 's/,/, /g')"
+        fi
       done
     exit 0 ;;
 esac
@@ -235,5 +249,5 @@ case "$CMD" in
     printf '%s\t%s\n' "$NAME" "$STATE" >> "$LEDGER"
     build_index ;;
   -h|--help) awk 'NR >= 2 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$0" ;;
-  *) echo "usage: deliverables-index.sh unsent | mark NAME STATE... | index [--dir DIR first]" >&2; exit 2 ;;
+  *) echo "usage: deliverables-index.sh unsent | mark NAME STATE... | index [--dir DIR first] | where NAME|PATH | projects | register [PATH] | check FILE" >&2; exit 2 ;;
 esac

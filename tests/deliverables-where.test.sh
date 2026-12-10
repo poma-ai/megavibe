@@ -99,6 +99,29 @@ expect "check: outside a deliverables folder" "$(bash "$DI" check "$T/src/alpha/
 printf '# Beta\n' > "$T/src/beta/megavibe-deliverables/2026-01-09-beta.md"
 expect "check: right folder quiet" "$(bash "$DI" check "$T/src/beta/megavibe-deliverables/2026-01-09-beta.md")" ""
 
+# review fixes: the note names the folder `where` picks; ties, short names, Setext titles, CDPATH, case variants
+mkdir -p "$T/ar/kit/megavibe-deliverables" "$T/ar/kit/kit/megavibe-deliverables" "$T/ar/xy/megavibe-deliverables"
+bash "$DI" register "$T/ar/kit"; bash "$DI" register "$T/ar/kit/kit"; bash "$DI" register "$T/ar/xy"
+printf '# Kit review\n' > "$D/2026-01-10-k.md"
+case "$(bash "$DI" check "$D/2026-01-10-k.md")" in *"belongs in $T/ar/kit/kit/megavibe-deliverables/"*) ok "check: note names the nested repo, as where does" ;; *) bad "check same-name target: $(bash "$DI" check "$D/2026-01-10-k.md")" ;; esac
+mkdir -p "$T/ar2/kit/megavibe-deliverables"; bash "$DI" register "$T/ar2/kit"
+case "$(bash "$DI" check "$D/2026-01-10-k.md")" in *"several equally specific"*) ok "check: a tie is named as a tie" ;; *) bad "check tie" ;; esac
+printf 'x\n' > "$D/2026-01-11-xy.md"
+expect "check: a 2-letter name in the file name" "$(bash "$DI" check "$D/2026-01-11-xy.md" | grep -c 'registered project xy')" 1
+printf 'Xy plan\n=======\nbody\n' > "$D/2026-01-12-plan.md"
+expect "check: Setext title" "$(bash "$DI" check "$D/2026-01-12-plan.md" | grep -c 'its title names the registered project xy')" 1
+printf 'xy xy xy xy xy\n' > "$D/2026-01-13-body.md"
+expect "check: short names never match on body text alone" "$(bash "$DI" check "$D/2026-01-13-body.md")" ""
+mkdir -p "$T/cd/beta/megavibe-deliverables"
+expect "where: CDPATH ignored" "$(cd "$T/src" && CDPATH="$T/cd" bash "$DI" where beta/megavibe-deliverables)" "$T/src/beta/megavibe-deliverables"
+printf '# Beta deck\n' > "$D/2026-01-14-b.md"
+expect "check: through the worktree link, same note as the physical path" "$(bash "$DI" check "$T/wt-alpha/megavibe-deliverables/2026-01-14-b.md")" "$(bash "$DI" check "$D/2026-01-14-b.md")"
+[ -n "$(bash "$DI" check "$T/wt-alpha/megavibe-deliverables/2026-01-14-b.md")" ] && ok "check: through the worktree link, a note" || bad "check through link silent"
+if [ -d "$T/SRC/ALPHA" ]; then bash "$DI" register "$T/SRC/ALPHA"; expect "case variant: no false tie" "$(bash "$DI" where alpha 2>/dev/null)" "$T/src/alpha/megavibe-deliverables"; else ok "case variant: skipped (case-sensitive volume)"; fi
+expect "HOME unset: index still works" "$(cd "$T/src/alpha" && env -u HOME bash "$DI" index >/dev/null 2>&1; echo $?)" 0
+grep -vxF -e "$T/ar/kit" -e "$T/ar/kit/kit" -e "$T/ar/xy" -e "$T/ar2/kit" -e "$T/SRC/ALPHA" "$REG" > "$REG.tmp"; mv "$REG.tmp" "$REG"
+for f in "$D"/2026-01-1[0-4]-*.md; do mv "$f" "$T/"; done
+
 # --- after-edit.sh: note once per file per session, verify.sh still runs; silent for a single project ---
 mkdir -p "$HOME/.megavibe/scripts" "$T/src/alpha/.agent" "$T/src/alpha/.claude"
 cp "$DI" "$HOME/.megavibe/scripts/deliverables-index.sh"
