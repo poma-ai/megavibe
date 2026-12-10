@@ -58,6 +58,106 @@ explains() {
   local first=${WHY%%$'\n'*}
   case "$first" in *"$expected"*) ok ;; *) bad "$name (explanation: $first; expected: $expected)" ;; esac
 }
+f_start() { F_PASS=$PASS; F_FAIL=$FAIL; }
+f_result() { printf '%s: %s passed, %s failed\n' "$1" "$((PASS - F_PASS))" "$((FAIL - F_FAIL))"; }
+f_start
+# F2: exercise the complete hook with the same stubbed PATH and JSON input.
+if "$TEST_PYTHON" - "$HOOK" "$T/cwd" <<'PYTIME'
+import json, os, signal, subprocess, sys, time
+for prose in ('shell / prose ', 'ssh host.example prose ', 'ordinary prose '):
+    command = 'git commit -m "' + prose * (100000 // len(prose) + 1) + '"'
+    start = time.monotonic()
+    child = subprocess.Popen(['bash', sys.argv[1]], stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        out, _ = child.communicate(json.dumps({'tool_name': 'Bash', 'cwd': sys.argv[2],
+            'tool_input': {'command': command}}), timeout=2)
+        assert child.returncode == 0 and out == '', out[:200]
+        assert time.monotonic() - start < 2
+    except (subprocess.TimeoutExpired, AssertionError):
+        if child.poll() is None: os.killpg(child.pid, signal.SIGKILL)
+        child.communicate()
+        sys.exit(1)
+
+PYTIME
+then ok; else bad 'F2 100 KB prose must be silent within two seconds'; fi
+
+f_result F2
+f_start
+# F3: expansions in data and transport names in data are not commands.
+for COMMAND in \
+  'ssh host.example '\''echo $HOME'\''' \
+  'ssh host.example '\''ls $HOME/logs'\''' \
+  'ssh host.example '\''echo $(hostname)'\''' \
+  'ssh host.example '\''if [ -f /x ]; then echo y; fi'\''' \
+  'ssh -i "$KEY" host.example ls' \
+  'rsync -a "$SRC" host.example:/x/' \
+  'for h in a b; do ssh "$h" uptime; done' \
+  'tmux send-keys -t "$S" ls Enter' \
+  'GIT_SSH_COMMAND="ssh -o BatchMode=yes" /usr/bin/git ls-remote host.example:repo' \
+  '/bin/ls ~/.ssh'; do
+  passes "F3 $COMMAND" "$COMMAND"
+done
+printf '#!/bin/sh\n# screenshot ssh\necho "ssh host.example rm /x"\nf() { echo rsync; }\n' > "$T/cwd/build.sh"
+printf '#!/bin/sh\nrsync -a build/ out/\n' > "$T/cwd/localsync.sh"
+passes 'F3 script mentions are data' './build.sh'
+passes 'F3 local rsync' './localsync.sh'
+passes 'F3 transport substring is not a command' 'screenshot --help'
+passes 'F3 binary alongside remote read' 'ssh host.example ls; /usr/bin/git ls-remote host.example:repo'
+printf '#!/bin/sh\nssh host.example rm /srv/x\n' > "$T/cwd/absolute.sh"
+explains 'F3 absolute shell executable' "$T/cwd/absolute.sh" 'Deletes /srv/x on host.example over ssh'
+explains 'F3 unresolved command' 'ssh host.example "$CMD"' 'could not be resolved'
+explains 'F3 unresolved delete operand' 'ssh host.example "rm $TARGET"' 'Deletes'
+explains 'F3 backtick command' 'ssh host.example '\''`choose-command` /srv/x'\''' 'could not be resolved'
+explains 'F3 bracket command pattern' 'ssh host.example "[rx]m /srv/x"' 'could not be resolved'
+
+explains 'F3 unresolved lftp command' 'lftp -e "$CMD" host.example' 'could not be resolved'
+explains 'F3 unresolved rsync delete destination' 'rsync --delete -a build/ "$DEST"' 'could not be resolved'
+
+f_result F3
+f_start
+# F4: check the headline, never a repeated raw command in the details.
+explains 'F4 nested target' 'ssh jump.host.example "ssh inner.host.example rm /srv/a"' 'on inner.host.example over ssh'
+explains 'F4 unrelated local script' 'ssh host.example ls; bash missing.sh' 'local script'
+explains 'F4 rsync before ssh' "rsync -a build/ host.example:/srv/ && ssh other.host.example 'rm -f /srv/y'" 'on other.host.example over ssh'
+explains 'F4 tmux before ssh' 'tmux ls; ssh host.example rm /srv/x' 'on host.example over ssh'
+passes 'F4 identity option is a read' 'ssh -i k host.example ls'
+explains 'F4 unresolved pane' 'tmux send-keys -t "$S"' 'tmux window'
+explains 'F4 delete precedes data expansion' "ssh host.example 'rm -rf /srv/old; echo \$HOME'" 'Deletes /srv/old on host.example over ssh'
+
+explains 'F4 find delete before uncertainty' 'ssh host.example '\''find /srv/old -delete; $CMD'\''' 'recognised operation is find -delete'
+
+f_result F4
+f_start
+# F5: terminal launch arguments are executable commands.
+for COMMAND in \
+  'screen -dmS job ssh host.example rm -rf /srv/x' \
+  'screen -d -m ssh host.example rm -rf /srv/x' \
+  'tmux new-session -d ssh host.example rm -rf /srv/x' \
+  'tmux new-window "ssh host.example rm -rf /srv/x"' \
+  'tmux run-shell "ssh host.example rm -rf /srv/x"'; do
+  explains "F5 $COMMAND" "$COMMAND" 'Deletes /srv/x on host.example over ssh'
+done
+
+f_result F5
+f_start
+# F1: every simple command can launch a local script.
+for COMMAND in \
+  'chmod +x run.sh && ./run.sh' 'cd /p && bash ./run.sh' \
+  'echo go; bash ./run.sh' 'FOO=1 ./run.sh' 'set -e; ./run.sh' \
+  'sudo ./run.sh' 'nohup ./run.sh &' 'time ./run.sh' \
+  'timeout 60 bash ./run.sh' 'env X=1 bash ./run.sh' \
+  'source ./run.sh' '. ./run.sh' 'if [ -f x ]; then ./run.sh; fi' \
+  'false || ./run.sh' 'echo go | bash ./run.sh' $'echo go\n./run.sh' \
+  'for x in a; do ./run.sh; done' 'if false; then :; else ./run.sh; fi' \
+  'nice -n 5 ./run.sh' 'command ./run.sh' 'exec ./run.sh'; do
+  case "$COMMAND" in
+    cd*) explains "F1 $COMMAND" "$COMMAND" 'working directory changed' ;;
+    *) explains "F1 $COMMAND" "$COMMAND" 'Deletes build out on host.example over ssh' ;;
+  esac
+done
+
+f_result F1
 if [ "${REMOTE_DELETE_CASES:-}" != existing ]; then
 mkdir -p "$T/cwd/deploy"
 printf 'ls /srv\n' > "$T/cwd/script.sh"
