@@ -508,6 +508,9 @@ fi
 #      only what is certain, and one credit, since a second one returns nothing until use rises again)
 #   5. no points left per day on either side, credits counted (a lapsing credit is capacity, so a side over the target
 #      with one is not "over" here), or a tie (within 1e-9 relative): the lower forecast (both known), else the lower used, else Claude
+#   6. a side ranked first only by its credit (at or over the target) has no room until the owner redeems the credit: the
+#      unit goes to the other side when that one has room (below the target and 100%, actual points left, five-hour window
+#      fine), and the reason says "redeem the <side> credit to use it"; otherwise it stays, with the same hint
 # Equal unit costs: a caller with an expensive unit still checks cost and reserve in that window.
 # Reads the two forecast rows into $c and $x first (read_rows), so a caller that also renders them reads each once.
 read_rows() {
@@ -526,6 +529,8 @@ pick_line() {
   LC_ALL=C awk -F'|' -v target="$TARGET" -v now="$NOW" '
   function num(v) { return v ~ /^[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?$/ }   # jq prints a tiny days_left as 3.4e-05
   function label(s) { return s == "codex" ? "Codex" : "Claude" }
+  # room for work without redeeming anything: below the target and 100%, actual points left per day, five-hour window fine
+  function hasroom(s) { return (ok[s] && used[s] < target && used[s] < 100 && act[s] > 0 && fhok[s]) ? 1 : 0 }
   $1 == "credit" { if (num($3)) { n = ++nexp[$2]; cexp[$2, n] = $3 + 0 }; next }
   $1 == "claude" || $1 == "codex" {
     s = $1; seen[s] = 1
@@ -566,9 +571,15 @@ pick_line() {
         why = ((ppd["claude"] > 0 || ppd["codex"] > 0) ? "equal points left per day; " : "both at or over the target; ") why
       }
     }
-    # a credit changes the ranking, not the room: redeeming it is the owner'"'"'s manual step, so a side at the target has none
-    room = (ok[p] && used[p] < target && used[p] < 100 && ppd[p] > 0 && fhok[p]) ? 1 : 0   # 100: a target set above it never gives room
-    if (cr[p] > 0 && used[p] >= target) why = why "; it is over the target until its lapsing reset credit is redeemed (the owner does that)"
+    # a side ranked first only by its lapsing credit (at or over the target) has no room until the owner redeems it: the
+    # unit, required or optional, goes to the other side when that one has room; the reason names the credit to redeem
+    if (cr[p] > 0 && used[p] >= target) {
+      q = (p == "claude" ? "codex" : "claude")
+      if (hasroom(q)) why = label(p) " ranks first only by a lapsing reset credit and has no room until it is redeemed, so " label(q) " has room; redeem the " label(p) " credit to use it"
+      else why = why "; " label(p) " is over the target until its lapsing reset credit is redeemed; redeem the " label(p) " credit to use it"
+      if (hasroom(q)) p = q
+    }
+    room = hasroom(p)
     printf "%s|%d|%s|%s|%s\n", p, room, why, txt["claude"], txt["codex"]
   }' <<<"$c
 $x${credits:+
@@ -601,7 +612,9 @@ if [ "$MODE" = balance ]; then
   $1 == "codex" { xt = describe("Codex") }
   END {
     who = (pref == "codex" ? "Codex" : "the Claude subagents")
-    if (room == 1) printf "%s|usage balance: %s; %s. Lean optional work (digests, exploration, second opinions) on %s for equal task costs; check cost and reserve in each window. The review floor does not move.\n", pref, ct, xt, who
+    # after a hand-off from a credit side, keep the hint: the credit lapses unless the owner redeems it
+    hint = ""; if (index(why, "redeem the ") > 0) { hint = substr(why, index(why, "redeem the ")); hint = " R" substr(hint, 2) "." }
+    if (room == 1) printf "%s|usage balance: %s; %s. Lean optional work (digests, exploration, second opinions) on %s for equal task costs; check cost and reserve in each window. The review floor does not move.%s\n", pref, ct, xt, who, hint
     else printf "%s|usage balance: %s; %s. The picked subscription has no room for optional work by this measure: defer it until a reset; a unit that must run goes to %s (%s). The review floor does not move.\n", pref, ct, xt, who, why
   }' <<<"$c
 $x"

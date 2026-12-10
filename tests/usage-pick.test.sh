@@ -56,7 +56,11 @@ cases=(
   "a credit outlasting the reset does not count|$(row claude 80 110 2)|$(row codex 60 140 5)|$(credit codex weekly available $((NOW + 6 * 86400)))|claude|more points left per day"
   "an expired credit does not count|$(row claude 80 110 2)|$(row codex 60 140 5)|$(credit codex weekly expired $((NOW - 60)))|claude|more points left per day"
   "a five-hour credit does not count|$(row claude 80 110 2)|$(row codex 60 140 5)|$(credit codex five-hour available $((NOW + 86400)))|claude|more points left per day"
-  "a credit lets a side over the target outrank one under it|$(row claude 99 130 2)|$(row codex 90 100 5)|$(credit claude weekly available $((NOW + 3600)))|claude|more points left per day"
+  "a side ranked first only by its credit hands the unit to the other side with room|$(row claude 99 130 2)|$(row codex 90 100 5)|$(credit claude weekly available $((NOW + 3600)))|codex|redeem the Claude credit to use it"
+  "the late-review example: Claude 97% with a credit lapsing in 1 h, Codex 50% with 3 days|$(row claude 97 120 3)|$(row codex 50 80 3)|$(credit claude weekly available $((NOW + 3600)))|codex|redeem the Claude credit to use it"
+  "exactly at the target with a credit counts as no room: the unit goes to the other side|$(row claude 95 110 2)|$(row codex 50 80 5)|$(credit claude weekly available $((NOW + 3600)))|codex|redeem the Claude credit to use it"
+  "a credit side stays when the other side has no room either, with the redeem hint|$(row claude 99 130 2)|$(row codex 99.5 100 5)|$(credit claude weekly available $((NOW + 3600)))|claude|redeem the Claude credit to use it"
+  "a credit side stays when the other side is hot in its five-hour window|$(row claude 99 130 2)|$(row codex 50 80 5 fresh 90 fresh)|$(credit claude weekly available $((NOW + 3600)))|claude|redeem the Claude credit to use it"
   "a tie up to float noise: the lower forecast|claude|94|0|98.1|0|0|elapsed-window||1|0.2916666666666667|3.4285714285714284|estimate|fresh||missing|codex|90|0|113.7|0|0|elapsed-window||5|1.4583333333333333|3.428571428571429|estimate|fresh||missing||claude|lower forecast"
   "a reading seconds before its reset (days in exponent notation) is still readable|claude|40|0|40|0|0|elapsed-window||55|3.472222222222222e-05|1584000|estimate|fresh||missing|$(row codex 70 99 2.5)||claude|more points left per day"
   "a tie in daily budget: the lower forecast|$(row claude 55 100 4)|$(row codex 55 120 4)||claude|equal points left per day; lower forecast"
@@ -88,7 +92,9 @@ check 'balance: exponent-notation days still render the budget' '[[ "$b" == "cla
 
 # A credit ranks a side over the target first, but gives it no room for optional work (redeeming is a manual step).
 b=$(PICK_CLAUDE="$(row claude 99 130 2)" PICK_CODEX="$(row codex 99.5 100 5)" PICK_CREDITS="$(credit claude weekly available $((NOW + 3600)))" bash "$R" balance)
-check 'balance: a credit on a side over the target names it, defers optional work and says the credit must be redeemed' '[[ "$b" == "claude|"*"defer it until a reset"*"until its lapsing reset credit is redeemed"* ]]'
+check 'balance: a credit side with no room anywhere else names it, defers optional work and gives the redeem hint' '[[ "$b" == "claude|"*"defer it until a reset"*"redeem the Claude credit to use it"* ]]'
+b=$(PICK_CLAUDE="$(row claude 97 120 3)" PICK_CODEX="$(row codex 50 80 3)" PICK_CREDITS="$(credit claude weekly available $((NOW + 3600)))" bash "$R" balance)
+check 'balance: the late-review example leans optional work on Codex, nothing deferred, and keeps the redeem hint' '[[ "$b" == "codex|"*"Lean optional work"*"does not move. Redeem the Claude credit to use it." ]] && [[ "$b" != *"defer it"* ]]'
 
 # A side at 100 never has room, even with a target configured above 100; at exactly 1 actual point a day a credit
 # does not push the five-hour rule over by float residue.
