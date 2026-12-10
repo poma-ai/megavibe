@@ -11,8 +11,8 @@ PASS=0; FAIL=0
 check() { if eval "$2"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); printf 'FAIL: %s\n' "$1"; fi; }
 ph() { env -u CLAUDE_CODE_SESSION_ID MEGAVIBE_HOME="$T" bash "$S" "$@" 2>/dev/null; }
 SID=11111111-2222-3333-4444-555555555555; F="$T/phase/$SID"
-instr() { [ "$(wc -l < "$1" | tr -d " ")" = 1 ] && grep -q "^Work phase (MEGAVIBE_PHASE=1" "$1" && grep -q "megavibe phase <phase>" "$1"; }
-mode() { stat -f %Lp "$1" 2>/dev/null || stat -c %a "$1"; }
+instr() { [ "$(wc -l < "$1" | tr -d " ")" = 1 ] && [ "$(wc -c < "$1" | tr -d " ")" -le 600 ] && grep -q "^Work phase (MEGAVIBE_PHASE=1" "$1" && grep -q "megavibe phase <phase>" "$1"; }
+mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }   # GNU first: its `stat -f` succeeds with file-system output, so a BSD-first order never falls back (see launch-record.test.sh)
 
 ph build "$SID"
 check "valid phase writes <epoch>TAB<phase>" '[[ $(cat "$F") =~ ^[0-9]+$'"'\t'"'build$ ]]'

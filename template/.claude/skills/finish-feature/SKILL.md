@@ -11,7 +11,7 @@ argument-hint: "[base-ref, e.g. main]"
 
 Start this skill only when the user types `/finish-feature`. The model may offer the command, but must not invoke the skill itself.
 
-Phase marker (best effort, ignore a failure): run `megavibe phase done` when the PR step is finished or declined.
+Phase marker (only when the session-start context carries the "Work phase" line, otherwise make no call; best effort, ignore a failure): run `megavibe phase done` when the PR step is finished or declined.
 
 The other half of `/init-feature`. That skill predicts; this one measures, and puts the two side by side. An estimate nobody scores never improves.
 

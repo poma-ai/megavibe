@@ -14,7 +14,7 @@ After significant docs or code edits that change the documentation surface — `
 
 ## Steps
 
-0. Phase marker (best effort, ignore a failure): `megavibe phase review` now, `megavibe phase chat` after the synthesis.
+0. Phase marker (only when the session-start context carries the "Work phase" line, otherwise make no call; best effort, ignore a failure): `megavibe phase review` now, `megavibe phase chat` after the synthesis.
 
 1. **Gather the MD set.** From the project root:
    ```sh
