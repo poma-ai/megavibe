@@ -1140,9 +1140,53 @@ cp "$T/cwd/s.sh" "$T/cwd/sub/d.sh"; cp "$T/cwd/s.sh" "$T/home/h.sh"
 printf '%s\n' 's.sh' > "$T/cwd/list.txt"
 printf '%s\n' 'a' 'b' > "$T/cwd/hosts.txt"
 printf '%s\n' '#!/bin/bash' 'echo hi' 'make all' > "$T/cwd/plain2.sh"
+# This fixture must not inherit F3's transport-bearing build.sh in a combined run.
+cp "$T/cwd/plain2.sh" "$T/cwd/build.sh"
 printf '%s\n' '#!/bin/bash' '# deploys over ssh, see the wiki' 'make all' > "$T/cwd/cmt.sh"
 printf '%s\n' '#!/bin/bash' 'echo p' > "$T/cwd/sub/p.sh"
 chmod +x "$T/cwd/s.sh" "$T/cwd/sub/d.sh" "$T/home/h.sh" "$T/cwd/plain2.sh" "$T/cwd/cmt.sh" "$T/cwd/sub/p.sh"
+
+# Screen session selectors must not hide the control command.
+for OPTIONS in '-x name' '-r name' '-rd x' '-D -r x' '-x 1234.name' '-r x -p 0' '-S x' '-R x' '-RR x'; do
+  explains "lead: screen $OPTIONS control" "screen $OPTIONS -X stuff \$'rm -rf /srv/x\\n'" 'Sends keystrokes to screen window'
+  passes "lead: screen $OPTIONS read" "screen $OPTIONS -X stuff \$'ls /srv\\n'"
+done
+for COMMAND in \
+  'SSH="ssh user@host.example"; $SSH rm /x' \
+  'SSH="ssh -o BatchMode=yes user@host.example"; $SSH '\''rm -rf /srv/old'\''' \
+  'export SSH="ssh host.example"; $SSH "rm /x"' \
+  'declare SSH="ssh host.example"; ${SSH} "rm /x"' \
+  'local SSH="ssh host.example"; $SSH "rm /x"' \
+  'readonly SSH="ssh host.example"; $SSH "rm /x"' \
+  'typeset SSH="ssh host.example"; $SSH "rm /x"' \
+  'read SSH <<< "ssh host.example"; $SSH "rm /x"'; do
+  explains "lead: variable transport $COMMAND" "$COMMAND" 'Runs a command held in shell variable SSH that contains ssh;'
+done
+explains 'lead: REMOTE transport' 'REMOTE="ssh host.example"; $REMOTE "rm /x"' 'Runs a command held in shell variable REMOTE that contains ssh;'
+explains 'lead: whole variable command' 'cmd="ssh host.example rm /x"; $cmd' 'Runs a command held in shell variable cmd that contains ssh;'
+passes 'lead: variable read operand' 'D=/srv/x; ssh host.example ls $D'
+passes 'lead: transport variable as data' 'SSH="ssh host.example"; echo "$SSH"'
+for FILTER in '.items[] as $item | {name: $item.name}' 'reduce .[] as $x (0; . + $x)' '. as [$a,$b] | $a + $b' '. as {a:$a} | $a' 'foreach .[] as $x (0; . + $x)' 'def f($x): $x; f(1)' '$ENV' '$__loc__' '$__prog_args'; do
+  ESCAPED_FILTER=${FILTER//\$/\\\$}
+  passes "lead: jq bound $FILTER" "ssh host.example \"jq '$ESCAPED_FILTER' /srv/data.json\""
+  explains "lead: jq local expansion $FILTER" "ssh host.example \"jq '$FILTER' /srv/data.json\"" 'could not be resolved'
+done
+explains 'lead: jq unbound variable' 'ssh host.example "jq '\''$missing'\'' /srv/data.json"' 'could not be resolved'
+for CHANGE in 'cd -P' 'cd -L' 'cd --' 'cd -e' 'pushd -n' 'pushd --'; do
+  EXPECTED='Deletes /srv/old on host.example over ssh, which has no Trash'
+  [ "$CHANGE" != 'pushd -n' ] || EXPECTED='working directory changed, so the script path could not be resolved'
+  explains "lead: $CHANGE script" "$CHANGE sub && ./d.sh" "$EXPECTED"
+done
+cp "$T/cwd/s.sh" "$T/cwd/stack.sh"; cp "$T/cwd/plain2.sh" "$T/cwd/sub/stack.sh"
+explains 'lead: pushd -n must not assume a directory change' 'pushd -n sub && ./stack.sh' 'working directory changed, so the script path could not be resolved'
+cp "$T/cwd/plain2.sh" "$T/home/input.sh"
+passes 'lead: tracked dollar in input path' 'ssh host.example bash -s < "$HOME/input.sh"'
+passes 'lead: yq filter binding' 'ssh host.example "yq '\''. as \$x | \$x'\'' /srv/data.json"'
+explains 'lead: jq escaped unbound variable' 'ssh host.example "jq '\''\$missing'\'' /srv/data.json"' 'could not be resolved'
+explains 'lead: nested jq local expansion' 'ssh host.example "sh -c \"jq '\''. as $x | $x'\'' /srv/data.json\""' 'could not be resolved'
+mkdir -p "$T/remoteonly"
+ln -s "$(command -v jq)" "$T/remoteonly/jq"; [ -z "$TEST_PYTHON" ] || ln -s "$TEST_PYTHON" "$T/remoteonly/python3"
+PATH="$T/remoteonly:/usr/bin:/bin" explains 'lead: literal dollar heredoc delimiter' $'ssh host.example bash -s <<$END\nrm /srv/old\n$END' 'Deletes /srv/old on host.example over ssh'
 
 # every line of the sweep: the decision and the first sentence
 explains 'lead: cd sub && ./d.sh' 'cd sub && ./d.sh' 'Deletes /srv/old on host.example over ssh, which has no Trash'
@@ -1469,6 +1513,11 @@ QUIET
 mkdir -p "$T/noperl"
 for f in /bin/* /usr/bin/*; do case "${f##*/}" in perl*) ;; *) ln -s "$f" "$T/noperl/${f##*/}" 2>/dev/null ;; esac; done
 ln -sf "$(command -v jq)" "$T/noperl/jq"; [ -z "$TEST_PYTHON" ] || ln -sf "$TEST_PYTHON" "$T/noperl/python3"
+for CHANGE in 'cd -P' 'cd -L' 'cd --' 'cd -e' 'pushd -n' 'pushd --'; do
+  EXPECTED='Deletes /srv/old on host.example over ssh, which has no Trash'
+  [ "$CHANGE" != 'pushd -n' ] || EXPECTED='working directory changed, so the script path could not be resolved'
+  PATH="$T/noperl" explains "lead: no perl $CHANGE script" "$CHANGE sub && ./d.sh" "$EXPECTED"
+done
 for COMMAND in 'cd sub && ./d.sh' 'bash ~/h.sh' 'bash <(cat s.sh)' 'xargs -n1 bash < list.txt' 'find . -name s.sh -exec bash {} \;'; do
   OUT=$(jq -n --arg c "$COMMAND" --arg d "$T/cwd" '{tool_name:"Bash",cwd:$d,tool_input:{command:$c}}' | PATH="$T/noperl" /bin/bash "$HOOK" 2>/dev/null)
   if printf '%s' "$OUT" | jq -e '.hookSpecificOutput.permissionDecision == "ask"' >/dev/null 2>&1; then ok; else bad "no perl: $COMMAND"; fi

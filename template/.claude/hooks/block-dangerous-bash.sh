@@ -1714,7 +1714,9 @@ _rd_local_script_has_transport() {
     my @bases = ($cwd);
     for (my $n = 0; $n < @all; $n++) {
       next unless $all[$n] eq "cd" || $all[$n] eq "pushd";
-      for my $t (($n + 1 < @all ? $all[$n + 1] : ()), "~") {
+      my $j = $n + 1;
+      while ($j < @all && ($all[$j] eq "--" || $all[$j] =~ /^-[PLe\@]+$/ || ($all[$n] eq "pushd" && $all[$j] eq "-n"))) { $j++; }
+      for my $t (($j < @all ? $all[$j] : ()), "~") {
         for my $e (xps($t)) {
           my $p = xp($e);
           if (!defined $p) {
@@ -1824,6 +1826,8 @@ _rd_remote_ask() {    # $1: host<TAB>finding<TAB>paths; $2: optional parser fail
        "Defines a shell function alongside " + $transport + "; what it sends to " + $host + " could not be resolved."
      elif $findings | contains("shell alias") then
        "Defines a shell alias alongside " + $transport + "; what it sends to " + $host + " could not be resolved."
+     elif $findings | contains("command held in shell variable") then
+       "Runs a " + ($first[1] | short) + "; the command could not be resolved."
      elif ($findings | contains("a local script cannot read")) and ($findings | contains("working directory changed") | not) then
        "Runs a local script whose content could not be read; the remote operations could not be resolved."
      elif $findings | contains("working directory changed") then
@@ -2661,13 +2665,28 @@ def ansi_c(text):
     return "".join(out)
 
 
-def segs(text, bodies=None):
+class ShellWord(str):
+    """A decoded word with the variable names its shell would expand."""
+    def __new__(cls, text):
+        obj = super().__new__(cls, text.replace("\x08", "$"))
+        obj.expansions = set(re.findall(r"\x08\{?([A-Za-z_]\w*)", text))
+        return obj
+
+
+def segs(text, bodies=None, track_expansions=False):
     """The simple commands of a shell text, in order: (words, the operator before it, [(redirection, target)]).
     A newline ends a command only outside quotes: inside a quoted word it belongs to the text that
     word carries (a remote script), which is parsed on its own, comments included. An escaped \\; is
     a word (find's terminator), not a separator. Each heredoc redirection gets its own body, in order
     of appearance, as ("<<body", text)."""
     t, subs = mask_subs(ansi_c(text.replace("\\\n", "")))
+    if track_expansions:
+        # Preserve local-shell expansion before shlex removes the payload's outer quotes.
+        single, quoted = quoted_mask(t, single_only=True), quoted_mask(t)
+        escaped = set(m.start() + 1 for m in re.finditer(r"\\.", t))
+        t = "".join("" if c == "\\" and k + 1 in escaped and t[k + 1:k + 2] == "$" and quoted[k] and not single[k]
+                    else "\x08" if c == "$" and not single[k] and k not in escaped else c
+                    for k, c in enumerate(t))
     inq = quoted_mask(t)
     # both only outside quotes: inside a quoted word they belong to the text that word carries
     def piece(k, c):
@@ -2687,10 +2706,12 @@ def segs(text, bodies=None):
     for tok in toks:
         if op:
             if op in ("<<", "<<-") and bodies is not None:
-                b = bodies.get(tok) or bodies.get(tok.lstrip("-")) or [""]      # <<-EOF arrives as << and -EOF
+                marker = tok.replace("\x08", "$") if track_expansions else tok
+                b = bodies.get(marker) or bodies.get(marker.lstrip("-")) or [""]      # <<-EOF arrives as << and -EOF
                 red.append(("<<body", b.pop(0) if len(b) > 1 else b[0]))
             else:
-                red.append((op, back(tok).lstrip("\x07")))
+                value = back(tok).lstrip("\x07")
+                red.append((op, ShellWord(value) if track_expansions else value))
             op = None
             if tok.endswith("(") and set(tok) <= PUNCT:       # < <(cmd): unreadable input, and cmd is a command of its own
                 out.append((cur, pre, red)); cur, red, pre = [], [], "("
@@ -2705,7 +2726,7 @@ def segs(text, bodies=None):
                 else:
                     pre = (pre + " " + tok).strip()
             continue
-        word = back(tok)
+        word = ShellWord(back(tok)) if track_expansions else back(tok)
         cur.append(word)
     if cur or red: out.append((cur, pre, red))
     return out
@@ -3089,20 +3110,38 @@ def sed_dels(source, depth):
 JQ_DEFINES = {"--arg": 2, "--argjson": 2, "--slurpfile": 2, "--rawfile": 2}
 
 
-def jq_unresolved(args):
-    """The words of a jq/yq call that may hold a shell expansion. A $name the filter defines itself
-    with --arg/--argjson/--slurpfile/--rawfile (and jq's own $ENV, $ARGS) is jq text, not shell input;
-    the value given to such an option is data."""
+def jq_unresolved(args, outer_expansions=()):
+    """Filter bindings, option-defined variables and builtins are jq text unless the enclosing
+    shell expands them. Values supplied by --arg-like options are ordinary data."""
     names, rest, j = set(), [], 0
     while j < len(args):
         if args[j] in JQ_DEFINES and j + 2 < len(args):
             names.add(args[j + 1]); j += 3; continue
         rest.append(args[j]); j += 1
-    known = "|".join(re.escape(n) for n in names | {"ENV", "__loc__", "__prog_args", "ARGS"} if re.fullmatch(r"\w+", n))
-    return [re.sub(r"\$(?:" + known + r")\b", "", x) for x in rest]
+    result, filter_seen = [], False
+    for x in rest:
+        if x.startswith("-") or filter_seen:
+            result.append(x); continue
+        filter_seen = True
+        # Strings and comments cannot introduce bindings. Destructuring may nest.
+        source = re.sub(r'"(?:[^"\\]|\\.)*"|#[^\n]*', "", x)
+        bound = set(re.findall(r"\bas\s+\$([A-Za-z_]\w*)", source))
+        for m in re.finditer(r"\bas\s+([\[{])", source):
+            stack, end = [m.group(1)], m.end()
+            while end < len(source) and stack:
+                c = source[end]
+                if c in "[{": stack.append(c)
+                elif c in "]}": stack.pop()
+                end += 1
+            if not stack: bound.update(re.findall(r"\$([A-Za-z_]\w*)", source[m.end():end]))
+        for m in re.finditer(r"\bdef\s+\w+\s*\(([^)]*)\)\s*:", source):
+            bound.update(re.findall(r"\$([A-Za-z_]\w*)", m.group(1)))
+        known = (names | bound | {"ENV", "__loc__", "__prog_args", "ARGS"}) - set(outer_expansions) - getattr(x, "expansions", set())
+        result.append(re.sub(r"\$([A-Za-z_]\w*)", lambda m: "" if m.group(1) in known else m.group(0), x))
+    return result
 
 
-def script_dels(text, depth=0, inspect_unknown=True):
+def script_dels(text, depth=0, inspect_unknown=True, outer_expansions=()):
     """Deletes in a shell text that runs on the remote side: [(what, paths)]."""
     found = []
     if not text.strip(): return found
@@ -3110,18 +3149,19 @@ def script_dels(text, depth=0, inspect_unknown=True):
     code, bodies = heredocs(text)
     uncertainty = shell_uncertainty(code)
     if uncertainty: return [(uncertainty, [])]
-    ss = segs(code, bodies)
+    ss = segs(code, bodies, track_expansions=True)
     if ss is None: return [("the command could not be parsed", [])]
     for sub in live_subs(code):
-        found += script_dels(sub, depth + 1, inspect_unknown)
+        found += script_dels(sub, depth + 1, inspect_unknown, outer_expansions)
     for k, (w, pre, red) in enumerate(ss):
         i = remote_command_start(w, inspect_paths=inspect_unknown)
         if i is None: continue
         b, args = os.path.basename(w[i]), w[i + 1:]
         fed = any(os.path.basename(x) in ("xargs", "parallel") for x in w[:i])
+        expansions = set(outer_expansions).union(*(getattr(a, "expansions", set()) for a in args))
         if w[i] != "[" and re.search(r"[$`*?\[]", w[i]):
             found.append(("part of the remote command could not be resolved", []))
-        if b in {"jq", "yq"} and any(re.search(r"[$`]", a) for a in jq_unresolved(args)):
+        if b in {"jq", "yq"} and any(re.search(r"[$`]", a) for a in jq_unresolved(args, outer_expansions)):
             found.append(("the filter script could not be resolved", []))
         if inspect_unknown and remote_script_path(w[i]):
             found.append(("the guard cannot read a script stored on the remote host", [w[i]]))
@@ -3138,14 +3178,14 @@ def script_dels(text, depth=0, inspect_unknown=True):
                     for y in args[n + 1:]:
                         if y in (";", "+"): break
                         sub.append(y)
-                    for what, _ in script_dels(join(sub), depth + 1, inspect_unknown):
+                    for what, _ in script_dels(join(sub), depth + 1, inspect_unknown, expansions):
                         found.append(("find " + a + " " + what, [" ".join(w[i:])]))
         elif b == "fd":
             for n, a in enumerate(args):
                 if a in ("-x", "--exec", "-X", "--exec-batch"):
                     sub = args[n + 1:]
                     if ";" in sub: sub = sub[:sub.index(";")]
-                    for what, _ in script_dels(join(sub), depth + 1, inspect_unknown):
+                    for what, _ in script_dels(join(sub), depth + 1, inspect_unknown, expansions):
                         found.append(("fd " + a + " " + what, [" ".join(w[i:])]))
                     break
         elif b == "git":
@@ -3167,15 +3207,15 @@ def script_dels(text, depth=0, inspect_unknown=True):
         elif b in ("su", "runuser", "flock"):
             for n, a in enumerate(args[:-1]):
                 if a in ("-c", "--command", "--session-command"):
-                    found += script_dels(args[n + 1], depth + 1, inspect_unknown); break
+                    found += script_dels(args[n + 1], depth + 1, inspect_unknown, expansions); break
         elif b == "eval":
-            found += script_dels(" ".join(args), depth + 1, inspect_unknown)
+            found += script_dels(" ".join(args), depth + 1, inspect_unknown, expansions)
         elif b == "trap" and operands(args):
-            found += [("trap: " + what, p) for what, p in script_dels(operands(args)[0], depth + 1, inspect_unknown)]
+            found += [("trap: " + what, p) for what, p in script_dels(operands(args)[0], depth + 1, inspect_unknown, expansions)]
         elif b in SHELL_NAMES:
             kind, source = shell_input(w[i:])
             if kind == "command":
-                found += script_dels(source, depth + 1, inspect_unknown)
+                found += script_dels(source, depth + 1, inspect_unknown, expansions)
             elif kind == "stdin":
                 for _, t in stdin_texts(ss, k, REMOTE_FILE):
                     if t: found += script_dels(t, depth + 1, inspect_unknown)
@@ -3293,8 +3333,15 @@ def terminal_target(args, tool):
     return target
 
 
+def screen_command_start(args):
+    # Reattach selectors have optional session operands, unlike ordinary option values.
+    # An explicit control marker identifies a control invocation regardless of selectors.
+    i = args.index("-X") + 1 if "-X" in args else 0
+    return i + option_end(args[i:], {"-S", "-p", "-c", "-t", "-s", "-e", "-h", "-T"})
+
+
 def screen_input(args):
-    i = option_end(args, {"-S", "-p"})
+    i = screen_command_start(args)
     if "-X" in args[:i] and args[i:i + 1] == ["stuff"] and i + 1 < len(args):
         return args[i + 1].replace("\r", "\n")
     return ""
@@ -3477,6 +3524,7 @@ def env_splits(w, i):
 def cd_target(b, args, cwd):
     """The directory a literal cd/pushd names, or None when the guard cannot follow it."""
     if b == "popd" or cwd is REMOTE_FILE: return None
+    # pushd -n changes only the stack; leave that form unresolved, not a simulated cd.
     a = [x for x in args if x != "--" and not re.fullmatch(r"-[PLe@]+", x)]
     if not a: return (HOME_DIR if HOME_OK[0] else None) if b == "cd" else None
     if len(a) != 1 or a[0] == "-" or re.fullmatch(r"[+-]\d+", a[0]): return None
@@ -3585,7 +3633,10 @@ def files_hit(text, cwd):
     bases = [base0]
     for n, x in enumerate(allw):
         if x in ("cd", "pushd"):
-            for t in (allw[n + 1:n + 2] + ["~"]):
+            j = n + 1
+            while j < len(allw) and (allw[j] == "--" or re.fullmatch(r"-[PLe@]+", allw[j]) or (x == "pushd" and allw[j] == "-n")):
+                j += 1
+            for t in (allw[j:j + 1] + ["~"]):
                 for e in xps(t):
                     p = xp(e)
                     if p is None:
@@ -3643,7 +3694,7 @@ def remote_findings(text, cwd, depth=0):
     if uncertainty:
         REACH[0] = True
         return [("?", uncertainty, [])]
-    ss = segs(code, bodies)
+    ss = segs(code, bodies, track_expansions=True)
     if ss is None:
         if TRANSPORT_WORD.search(code): REACH[0] = True
         return [("?", "the command could not be parsed", [])]
@@ -3665,7 +3716,7 @@ def remote_findings(text, cwd, depth=0):
                 else: part.append(arg)
         else: expanded.append((w, pre, red))
     ss = expanded
-    cwds = []
+    cwds, transport_vars = [], {}
     outer_home, perm_home, paren, cd_paren = HOME_OK[0], HOME_OK[0], 0, None
     for k, (w, pre, red) in enumerate(ss):
         paren += pre.count("(") - pre.count(")")
@@ -3673,6 +3724,27 @@ def remote_findings(text, cwd, depth=0):
         cwds.append(cwd)
         pcwd = cwds[k - 1] if k else cwd
         i = remote_command_start(w)
+        # Assignments count only when a subsequent command position uses their variable.
+        assignment_words = w[:i] if i is not None else w
+        if i is not None and w[i] in {"export", "declare", "local", "readonly", "typeset"}:
+            assignment_words += w[i + 1:]
+        for word in assignment_words:
+            assignment = re.match(r"([A-Za-z_]\w*)=(.*)$", word, re.S)
+            if assignment:
+                name, value = assignment.groups()
+                transport = FN_TRANSPORT.search(value)
+                if transport: transport_vars[name] = transport.group(0)
+        if i is not None and w[i] == "read":
+            value = " ".join(v for _, v in red)
+            transport = FN_TRANSPORT.search(value)
+            if transport:
+                for name in w[i + 1:]:
+                    if re.fullmatch(r"[A-Za-z_]\w*", name): transport_vars[name] = transport.group(0)
+        if i is not None:
+            for name in re.findall(r"\$\{?([A-Za-z_]\w*)", w[i]):
+                if name in transport_vars:
+                    REACH[0] = True
+                    out.append(("?", "command held in shell variable " + name + " that contains " + transport_vars[name], []))
         prefix_set = [x for x in (w if i is None else w[:i]) if re.match(r"(?:HOME|PWD)\+?=", x)]
         arg_set = [x for x in (w[i + 1:] if i is not None else []) if re.match(r"(?:HOME|PWD)\+?=", x)]
         if (i is None and prefix_set) or arg_set: perm_home = False         # a bare assignment or export HOME=...
@@ -3721,7 +3793,8 @@ def remote_findings(text, cwd, depth=0):
                 payload = " ".join(rest)           # ssh itself joins the words with spaces
             if host is None: continue
             got = []
-            for what, paths in script_dels(payload, depth):
+            expansions = set().union(*(getattr(word, "expansions", set()) for word in rest))
+            for what, paths in script_dels(payload, depth, outer_expansions=expansions):
                 nested = re.search(r" \(on (.*?), through this host\)", what)
                 target = nested.group(1) if nested else host
                 got.append((target, what, paths))
@@ -3825,7 +3898,7 @@ def remote_findings(text, cwd, depth=0):
                     out.append(("?", "the guard cannot decode tmux send-keys hex input (the pane may hold a remote shell)", [join(params)]))
                     continue
             else:
-                j = option_end(args, {"-S", "-p", "-c", "-t", "-s", "-e", "-h", "-T"})
+                j = screen_command_start(args)
                 if "-X" in args[:j] and args[j:j + 1] in (["screen"], ["exec"]):
                     out += scan_args(args[j + 1:], cwd, depth)
                     continue
