@@ -268,7 +268,7 @@ plans expose the same fields.
   and sprint advice, with watch-window state in `tick/`. The installed
   `template/CLAUDE.md` protocol externalizes memory and uses usage for allocation;
   it supplies no credit-expiry registry. This prototype adds the private ledger
-  and user-only tick line, leaving routing and subscription behavior unchanged.
+  and user-only tick line; `usage-route.sh pick` and `balance` also read the ledger, read-only, and count a weekly credit that lapses before the reset in their ranking (README, Pick). Bands, launch routing and subscriptions are unchanged.
 
 ## Limits and verification
 

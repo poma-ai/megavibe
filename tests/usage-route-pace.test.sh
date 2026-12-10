@@ -139,7 +139,7 @@ chmod +x "$T/bin/gh"
 printf '{"claudeAiOauth":{"expiresAt":%s,"refreshTokenExpiresAt":%s}}\n' "$(((NOW + 86400) * 1000))" "$(((NOW + WEEK) * 1000))" > "$T/credentials.json"
 o=$(MEGAVIBE_TICK_CONF="$T/no.conf" MEGAVIBE_GH="$T/bin/gh" MEGAVIBE_CLAUDE_CREDENTIALS="$T/credentials.json" TICK_LINEAR=0 /bin/bash "$REPO/scripts/tick.sh" --no-mark fixture/repo)
 usage=$(printf '%s\n' "$o" | grep '^usage:')
-check 'tick keeps first-line and one usage-line format with both projections' '[[ "$o" == "tick default: quiet | window "* ]] && [[ "$usage" == "usage: Claude 95% used"*"~190%"*"recent estimate ~109%"*" | Codex 9% used"*"[linear estimate ~64%]"*" | lean optional work on codex" ]] && [ "$(printf "%s\n" "$usage" | wc -l | tr -d " ")" = 1 ]'
+check 'tick keeps first-line and one usage-line format with both projections' '[[ "$o" == "tick default: quiet | window "* ]] && [[ "$usage" == "usage: Claude 95% used"*"~190%"*"recent estimate ~109%"*" | Codex 9% used"*"[linear estimate ~64%]"*" | pick: codex (more points left per day to the target)" ]] && [ "$(printf "%s\n" "$usage" | wc -l | tr -d " ")" = 1 ]'
 
 # Exact display contract: a recent projection always includes its non-negative rate.
 tick_usage() {
@@ -150,7 +150,7 @@ expected_balance() {
   printf 'codex|usage balance: Claude 95%% used; 0.00 points to 95%%, 3.50 days left, 0.00 points/day before reserve; forecast ~190%% [estimate; advisory only]; Codex 9%% used; 86.00 points to 95%%, 6.02 days left, 14.29 points/day before reserve; forecast ~64.2%% [unreliable-early-window; advisory only]. Lean optional work (digests, exploration, second opinions) on Codex for equal task costs; check cost and reserve in each window. The review floor does not move.'
 }
 expected_tick() {
-  printf 'usage: Claude 95%% used; 0.00 points to 95%%, 3.50 days left, 0.00 points/day before reserve (forecast ~190%% [estimate; advisory only]) (linear estimate ~190%% by week end)%s, resets in 3d [over] | Codex 9%% used; 86.00 points to 95%%, 6.02 days left, 14.29 points/day before reserve (forecast ~64.2%% [unreliable-early-window; advisory only]) [linear estimate ~64%%], resets in 6d | lean optional work on codex' "$1"
+  printf 'usage: Claude 95%% used; 0.00 points to 95%%, 3.50 days left, 0.00 points/day before reserve (forecast ~190%% [estimate; advisory only]) (linear estimate ~190%% by week end)%s, resets in 3d [over] | Codex 9%% used; 86.00 points to 95%%, 6.02 days left, 14.29 points/day before reserve (forecast ~64.2%% [unreliable-early-window; advisory only]) [linear estimate ~64%%], resets in 6d | pick: codex (more points left per day to the target)' "$1"
 }
 
 o=$(pace)
@@ -213,13 +213,13 @@ for stage in raw status band reason decision history row stream; do
     o=$(PACE_FAULT_STAGE=$stage PACE_FAULT_MODE=$fault route balance --peek)
     check "$stage $fault: balance never invents Claude capacity" '[[ "$o" == codex\|* ]]'
     o=$(PACE_FAULT_STAGE=$stage PACE_FAULT_MODE=$fault tick_usage)
-    check "$stage $fault: tick no Claude reading, valid Codex budget" '[[ "$o" == "usage: Claude: no reading | Codex 9% used; 86.00 points"*" | lean optional work on codex" ]]'
+    check "$stage $fault: tick no Claude reading, valid Codex budget" '[[ "$o" == "usage: Claude: no reading | Codex 9% used; 86.00 points"*" | pick: codex ("*")" ]]'
   done
 done
 # With Codex hot, a shifted Claude record used to invent spare Claude capacity.
 codex "$NOW" 95 "$((NOW + WEEK / 2))" > "$T/codex/sessions/x/rollout-1.jsonl"
 o=$(PACE_FAULT_STAGE=status route balance --peek)
-check 'failed Claude status cannot recommend Claude when Codex is hot' '[ "$o" = "-|" ]'
+check 'both at the target (a failed status stage does not touch the forecast): a side is named and optional work deferred' '[[ "$o" == claude\|*"defer it until a reset"* ]]'
 codex "$NOW" 9 "$RESET" > "$T/codex/sessions/x/rollout-1.jsonl"
 for fault in fail empty partial; do
   o=$(PACE_FAULT_STAGE=status PACE_FAULT_MODE=$fault route status --peek); rc=$?
