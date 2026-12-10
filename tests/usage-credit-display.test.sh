@@ -95,10 +95,12 @@ class CreditDisplay(unittest.TestCase):
                 "sprint": b"claude|-|48.0|40|||||outside|\n",
                 "status": b"normal|40|56|172800|0|7d 40% used, resets in 2d\n",
                 "pace": b"claude|40|71.429|56|24|88|2\n",
-                "balance": b"-|\n",
             }.items():
                 with self.subTest(provider=provider, mode=mode):
                     self.assertEqual(self.run_route(mode, provider), output.replace(b"claude", provider.encode()))
+            # equal budgets on both sides: the pick names a side (Claude on an exact tie), never "-"
+            with self.subTest(provider=provider, mode="balance"):
+                self.assertTrue(self.run_route("balance", provider).startswith(b"claude|usage balance: "))
         self.assertEqual(self.snapshot(), before)
 
     def test_each_provider_uses_own_credit_and_weekly_reset(self):

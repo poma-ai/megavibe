@@ -22,13 +22,16 @@ BAND=$(bash "$UR" band 2>/dev/null)
 FLAG=".agent/LOGS/.usage-band.$SID"
 PREVKEY=""; [ -f "$FLAG" ] && PREVKEY=$(cat "$FLAG" 2>/dev/null)   # regular files only: a FIFO here must not hang a hook
 case "$PREVKEY" in *:*) ;; ?*) PREVKEY="$PREVKEY:-" ;; esac     # a flag from before the balance existed is a bare band
-# Flag = band:prefer:claude-bucket:codex-bucket. A flag with fewer fields is a legacy one and counts as changed.
+# Flag = band:prefer:claude-bucket:codex-bucket (prefer: claude, codex, claude-defer, codex-defer or -). A flag with fewer fields is a legacy one and counts as changed.
 # A fifth field (s + c and/or x) is there only while a subscription is in its end-of-window sprint.
 IFS=: read -r PB PP _ _ PS _ <<<"$PREVKEY"
 # Which subscription should optional work lean on? "prefer|sentence", prefer = claude | codex | -
 # Actual remaining points/day supplies the equal-cost preference.
 BAL=$(MEGAVIBE_BALANCE_PREV="$PP" bash "$UR" balance 2>/dev/null); PREF="${BAL%%|*}"; BALMSG="${BAL#*|}"
 case "$PREF" in claude|codex) ;; *) PREF="-"; BALMSG="" ;; esac
+# A named side with no room for optional work (balance says to defer it) is a different preference: losing the room
+# must replace the earlier "lean optional work" advice, not leave it standing.
+case "$BALMSG" in *"defer it until a reset"*) PREF="$PREF-defer" ;; esac
 KEY="$BAND:$PREF"
 # Actual weekly budgets lead; forecast quality is part of the notification key.
 # Each call is bounded and writes to a file so a lingering child cannot hold the hook open.
@@ -133,7 +136,16 @@ case "$BAND" in over|under) MSG=$(bash "$UR" advisory 2>/dev/null) ;; esac
 # preference that is gone) must not linger in the session. A flag from before the balance existed is a bare band.
 RETRACT=""
 case "$PB" in over|under) [ "$BAND" = normal ] && RETRACT="Claude usage is back in the normal range; the earlier subagent model advice no longer applies." ;; esac
-case "$PP" in claude|codex) [ "$PREF" = "-" ] && RETRACT="${RETRACT:+$RETRACT }The earlier balance advice (which subscription optional work should lean on) no longer applies." ;; esac
+# Any other change of preference is told in one short line too: retractions are never cut, the balance sentence can be
+# (complete sprint instructions come first), and a cut sentence would leave the earlier advice standing.
+if [ -n "$PP" ] && [ "$PP" != "-" ] && [ "$PREF" != "-" ] && [ "$PREF" != "$PP" ]; then
+  _who() { case "$1" in codex*) echo Codex ;; *) echo "the Claude subagents" ;; esac; }
+  case "$PREF" in
+    *-defer) RETRACT="${RETRACT:+$RETRACT }The earlier balance advice no longer applies: the picked subscription has no room for optional work now; defer optional work until a reset (a unit that must run goes to $(_who "$PREF"))." ;;
+    *) RETRACT="${RETRACT:+$RETRACT }The earlier balance advice no longer applies: lean optional work on $(_who "$PREF") now." ;;
+  esac
+fi
+case "$PP" in claude|codex|claude-defer|codex-defer) [ "$PREF" = "-" ] && RETRACT="${RETRACT:+$RETRACT }The earlier balance advice (which subscription optional work should lean on) no longer applies." ;; esac
 # A subscription that was sprinting and no longer is: say so by name (the other one may still be).
 case "${PS:-}" in sc|sx|scx)
   GONE=""

@@ -6,9 +6,11 @@
 #   usage-route.sh band       just the band name (over | normal | under)
 #   usage-route.sh codex      the same line for Codex: band||effort|reason (effort is always empty: reviews use the config's own)
 #   usage-route.sh codex-band just the Codex band name
-#   usage-route.sh balance    one line: prefer|sentence — which subscription optional work (digests, exploration,
-#                             second opinions) should lean on; prefer is claude, codex or - (no preference)
-#                             compares fresh actual points left/day; checks actual five-hour pressure, no forecast veto
+#   usage-route.sh pick       one line: `claude|codex <reason>` — which subscription the next unit of work goes to (rule at
+#                             pick_line below); `- <reason>` only when neither side has a fresh weekly reading
+#   usage-route.sh balance    one line: prefer|sentence — the pick worded for optional work (digests, exploration,
+#                             second opinions); prefer is - only when neither side is readable. When the picked side
+#                             has no room either, the sentence says to defer optional work
 #   usage-route.sh status     band|used|proj|rem|stale|reason for the weekly window of $MEGAVIBE_ROUTER_PROVIDER (claude, default, or codex)
 #   usage-route.sh pace       provider|used|elapsed_pct|linear_proj|recent_pts_per_day|recent_proj|remaining_days
 #                             display only; linear from 5% elapsed, recent from samples within the last 6h that span at least 2h
@@ -40,8 +42,8 @@
 # history is a time-bucketed sample of the last 8 days of rollout files under a byte and time budget (see _rollout_sample),
 # so a heavy account loses resolution, not the baselines; the 2-minute Codex cache (15 s when empty) can hold a figure from before
 # the newest reading. The forecast is clipped at 999.
-# The bands still decide on the straight-line projection (hysteresis and the `under` guard were tuned on it); balance
-# uses actual daily budgets. Status and pace retain their field contracts.
+# The bands still decide on the straight-line projection (hysteresis and the `under` guard were tuned on it); pick and
+# balance use actual daily budgets. Status and pace retain their field contracts.
 #
 #
 # End-of-window sprint (added 2026-11-23; advice only, no band, launch or balance decision reads it): quota left at a
@@ -107,7 +109,7 @@ CREDIT_DISPLAY=0
 if [ "$MODE" = forecast ]; then
   for opt in "${@:2}"; do [ "$opt" != --credit-display ] || CREDIT_DISPLAY=1; done
 fi
-case "$MODE" in pace|forecast|sprint|sprint-advice) PEEK=1 ;; esac   # display must never update routing state or trim history
+case "$MODE" in pace|forecast|sprint|sprint-advice|pick) PEEK=1 ;; esac   # display must never update routing state or trim history
 FCMODE=0; case "$MODE" in forecast|sprint|redeemed) FCMODE=1 ;; esac          # modes that sample the longer Codex rollout history
 FSTALE=""; SPRINT_BURST=0                                            # set by sprint mode only, never taken from the environment
 SPRINT_FRESH=0; [ "$MODE" = sprint ] && [ "${_MEGAVIBE_SPRINT_FRESH:-}" = 1 ] && SPRINT_FRESH=1   # internal: sprint re-running itself past the Codex cache
@@ -232,7 +234,7 @@ none() {   # no evidence: the normal band, in the shape of the mode asked for
     fresh=$(_MEGAVIBE_SPRINT_FRESH=1 MEGAVIBE_ROUTER_PROVIDER=codex bash "$0" sprint 2>/dev/null)
     case "$fresh" in codex\|*) printf '%s\n' "$fresh"; exit 0 ;; esac
   fi
-  case "$MODE" in advisory) ;; status-pace) printf 'normal||||||%s||||||\n' "$PROVIDER" ;; pace) printf '%s||||||\n' "$PROVIDER" ;; forecast) printf '%s|||||||||||unavailable|unavailable||missing\n' "$PROVIDER" ;; sprint) printf '%s|-||||||||\n' "$PROVIDER" ;; sprint-advice) ;; band|codex-band) echo normal ;; status) echo 'normal|||||' ;; balance) echo '-|' ;; *) printf 'normal|||\n' ;; esac
+  case "$MODE" in advisory) ;; status-pace) printf 'normal||||||%s||||||\n' "$PROVIDER" ;; pace) printf '%s||||||\n' "$PROVIDER" ;; forecast) printf '%s|||||||||||unavailable|unavailable||missing\n' "$PROVIDER" ;; sprint) printf '%s|-||||||||\n' "$PROVIDER" ;; sprint-advice) ;; band|codex-band) echo normal ;; status) echo 'normal|||||' ;; balance) echo '-|' ;; pick) echo '- no usage reading (jq or the clock unavailable)' ;; *) printf 'normal|||\n' ;; esac
   exit 0
 }
 # Pace has no routing fallback: without jq it is silent, and never blocks a caller.
@@ -413,7 +415,7 @@ emit_forecast() {
 }
 
 # Optional display only. Read validated saved credits; never import observations,
-# write receipts, or use credit metadata in the weekly forecast or decisions.
+# write receipts, or use credit metadata in the weekly forecast or bands (pick_line counts a lapsing credit, read-only).
 credit_forecast_text() {
   local directory="${MEGAVIBE_QUOTA_DIR:-$MV/personal/quota-resets}" helper credits deadline expiry stamp rate used reset
   case "$directory" in \~) directory="$HOME" ;; \~/*) directory="$HOME/${directory#\~/}" ;; esac
@@ -489,12 +491,103 @@ if [ "$MODE" = sprint-advice ]; then
   exit 0
 fi
 
-if [ "$MODE" = balance ]; then
-  # Equal-cost preference only; callers still check task cost and reserve in each window.
+# The per-unit pick, shared by `pick` and `balance`: one line side|room|reason|claude text|codex text.
+#   side   claude or codex; - only when neither side has a fresh weekly reading
+#   room   1 when the picked side has room for optional work (below the target, points left per day > 0, five-hour
+#          window below 85% or not reported), else 0
+# Rule, in order, among the sides with a fresh weekly reading (a stale or missing one is unknown, never spare):
+#   1. only one readable: that one (the reason says the other is unknown)
+#   2. hard backstop: a side at or over 100% is not picked while the other is below 100%
+#   3. a side whose five-hour window is at 85% or more, or stale, is not picked while the other's is fine and the other
+#      has at least one actual point left per day, credit not counted (a hot five-hour window clears within hours; a
+#      nearly full week does not)
+#   4. the side with more points left per day: (target - used + credit) / days left to its reset, signed, so a
+#      side over the target ranks below one under it. credit: a reset credit for that weekly window that lapses
+#      before the reset (quota-resets.sh list, status available) is use-it-or-lose-it capacity; it counts as the
+#      used percent now, what redeeming it now would return (later spending could make it worth more; the pick counts
+#      only what is certain, and one credit, since a second one returns nothing until use rises again)
+#   5. no points left per day on either side, credits counted (a lapsing credit is capacity, so a side over the target
+#      with one is not "over" here), or a tie (within 1e-9 relative): the lower forecast (both known), else the lower used, else Claude
+# Equal unit costs: a caller with an expensive unit still checks cost and reserve in that window.
+# Reads the two forecast rows into $c and $x first (read_rows), so a caller that also renders them reads each once.
+read_rows() {
   c=$(MEGAVIBE_ROUTER_PROVIDER=claude bash "$0" forecast 2>/dev/null)
   x=$(MEGAVIBE_ROUTER_PROVIDER=codex bash "$0" forecast 2>/dev/null)
-  LC_ALL=C awk -F'|' -v target="$TARGET" '
-  function num(v) { return v ~ /^[0-9]+([.][0-9]+)?$/ }
+}
+pick_line() {
+  local credits=""
+  local qd="${MEGAVIBE_QUOTA_DIR:-$MV/personal/quota-resets}"
+  case "$qd" in \~) qd="$HOME" ;; \~/*) qd="$HOME/${qd#\~/}" ;; esac
+  if [ -d "$qd" ]; then
+    # bounded: balance runs inside the advisory hook; a helper that does not answer in 3 s counts no credit
+    credits=$(MEGAVIBE_NOW="$NOW" perl -e 'alarm 3; exec @ARGV' bash "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/quota-resets.sh" list 2>/dev/null </dev/null \
+      | jq -r '.credits[]? | select(.window == "weekly" and .status == "available" and (.provider == "claude" or .provider == "codex") and (.expires_at | type) == "number") | "credit|\(.provider)|\(.expires_at)"' 2>/dev/null) || credits=""
+  fi
+  LC_ALL=C awk -F'|' -v target="$TARGET" -v now="$NOW" '
+  function num(v) { return v ~ /^[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?$/ }   # jq prints a tiny days_left as 3.4e-05
+  function label(s) { return s == "codex" ? "Codex" : "Claude" }
+  $1 == "credit" { if (num($3)) { n = ++nexp[$2]; cexp[$2, n] = $3 + 0 }; next }
+  $1 == "claude" || $1 == "codex" {
+    s = $1; seen[s] = 1
+    ok[s] = ($13 == "fresh" && num($2) && num($10) && $10 > 0)
+    used[s] = $2 + 0; days[s] = $10 + 0; p9[s] = $9 + 0; p11[s] = $11; fc[s] = (num($4) ? $4 + 0 : ""); fh[s] = $14; fhs[s] = $15
+    fhok[s] = ($15 == "missing" || ($15 == "fresh" && num($14) && $14 < 85))
+  }
+  END {
+    for (i = 0; i < 2; i++) {
+      s = (i == 0 ? "claude" : "codex")
+      cr[s] = 0
+      if (ok[s]) { for (k = 1; k <= nexp[s]; k++) if (cexp[s, k] > now && cexp[s, k] < now + days[s] * 86400) { cr[s] = used[s]; break } }
+      # the router own unrounded points/day where it has one (under the target), else signed from used and days
+      ppd[s] = !ok[s] ? 0 : ((num(p11[s]) && p9[s] > 0) ? p11[s] + cr[s] / days[s] : (target - used[s] + cr[s]) / days[s])
+      # actual points left per day, without the credit (redeeming it is a manual step), computed directly: no float residue
+      act[s] = !ok[s] ? 0 : ((num(p11[s]) && p9[s] > 0) ? p11[s] + 0 : (target - used[s]) / days[s])
+      if (!ok[s]) txt[s] = label(s) ": no fresh reading (unknown)"
+      else {
+        txt[s] = sprintf("%s %s%% used, %.2f days left, %.2f points/day to %s%%", label(s), used[s], days[s], ppd[s], target)
+        if (cr[s] > 0) txt[s] = txt[s] sprintf(" (incl. a reset credit lapsing before the reset, counted as %s points)", used[s])
+        if (fc[s] != "") txt[s] = txt[s] sprintf(", forecast ~%s%%", fc[s])
+        if (fhs[s] == "fresh" && num(fh[s])) txt[s] = txt[s] sprintf(", five-hour %s%%", fh[s])
+        else if (fhs[s] == "stale") txt[s] = txt[s] ", five-hour stale"
+      }
+    }
+    if (!ok["claude"] && !ok["codex"]) { printf "-|0|no fresh weekly reading for either subscription|%s|%s\n", txt["claude"], txt["codex"]; exit }
+    if (ok["claude"] != ok["codex"]) { p = ok["claude"] ? "claude" : "codex"; why = "only readable side; " (p == "claude" ? "Codex" : "Claude") " is unknown" }
+    else if ((used["claude"] >= 100) != (used["codex"] >= 100)) { p = used["claude"] >= 100 ? "codex" : "claude"; why = "backstop: " (p == "claude" ? "Codex" : "Claude") " is at or over 100%" }
+    else if (fhok["claude"] != fhok["codex"] && act[fhok["claude"] ? "claude" : "codex"] >= 1) { p = fhok["claude"] ? "claude" : "codex"; why = "the other side'"'"'s five-hour window is at 85% or more, or stale" }
+    else {
+      d = ppd["claude"] - ppd["codex"]
+      # equal within float noise (two divisions of the same budget) is a tie, decided by the forecast
+      tol = 1e-9 * ((ppd["claude"] < 0 ? -ppd["claude"] : ppd["claude"]) + (ppd["codex"] < 0 ? -ppd["codex"] : ppd["codex"]))
+      if ((ppd["claude"] > 0 || ppd["codex"] > 0) && (d > tol || d < -tol)) { p = d > 0 ? "claude" : "codex"; why = "more points left per day to the target" }
+      else {
+        if (fc["claude"] != "" && fc["codex"] != "" && fc["claude"] != fc["codex"]) { p = fc["claude"] < fc["codex"] ? "claude" : "codex"; why = "lower forecast" }
+        else { p = used["claude"] <= used["codex"] ? "claude" : "codex"; why = "lower used percent" }
+        why = ((ppd["claude"] > 0 || ppd["codex"] > 0) ? "equal points left per day; " : "both at or over the target; ") why
+      }
+    }
+    # a credit changes the ranking, not the room: redeeming it is the owner'"'"'s manual step, so a side at the target has none
+    room = (ok[p] && used[p] < target && used[p] < 100 && ppd[p] > 0 && fhok[p]) ? 1 : 0   # 100: a target set above it never gives room
+    if (cr[p] > 0 && used[p] >= target) why = why "; it is over the target until its lapsing reset credit is redeemed (the owner does that)"
+    printf "%s|%d|%s|%s|%s\n", p, room, why, txt["claude"], txt["codex"]
+  }' <<<"$c
+$x${credits:+
+$credits}"
+}
+
+if [ "$MODE" = pick ]; then
+  # One line: claude|codex <reason>, or "- <reason>" only when neither side has a fresh weekly reading.
+  read_rows; IFS='|' read -r side _ why ct xt < <(pick_line) || true
+  printf '%s %s (%s; %s)\n' "${side:--}" "${why:-no reading}" "${ct:-Claude: no reading}" "${xt:-Codex: no reading}"
+  exit 0
+fi
+
+if [ "$MODE" = balance ]; then
+  # The pick, worded for optional work. Equal-cost preference only; callers still check task cost and reserve in each window.
+  read_rows; IFS='|' read -r side room why _ < <(pick_line) || true
+  case "$side" in claude|codex) ;; *) echo '-|'; exit 0 ;; esac
+  LC_ALL=C awk -F'|' -v target="$TARGET" -v pref="$side" -v room="$room" -v why="$why" '
+  function num(v) { return v ~ /^[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?$/ }
   function describe(label, text) {
     if (!num($2)) return label ": no reading"
     text = sprintf("%s %s%% used", label, $2)
@@ -504,17 +597,12 @@ if [ "$MODE" = balance ]; then
     if (num($4)) text = text sprintf("; forecast ~%s%% [%s; advisory only]", $4, $12)
     return text
   }
-  {
-    eligible = ($13 == "fresh" && num($2) && $2 < 100 && num($9) && $9 > 0 && num($11) && $11 > 0 && ($15 == "missing" || ($15 == "fresh" && num($14) && $14 < 85)))
-    if ($1 == "claude") { ce = eligible; cr = $11; ct = describe("Claude") }
-    if ($1 == "codex") { xe = eligible; xr = $11; xt = describe("Codex") }
-  }
+  $1 == "claude" { ct = describe("Claude") }
+  $1 == "codex" { xt = describe("Codex") }
   END {
-    pref = "-"
-    if (ce && (!xe || cr + 0 > xr + 0)) pref = "claude"
-    else if (xe && (!ce || xr + 0 > cr + 0)) pref = "codex"
-    if (pref == "-") { print "-|"; exit }
-    printf "%s|usage balance: %s; %s. Lean optional work (digests, exploration, second opinions) on %s for equal task costs; check cost and reserve in each window. The review floor does not move.\n", pref, ct, xt, (pref == "codex" ? "Codex" : "the Claude subagents")
+    who = (pref == "codex" ? "Codex" : "the Claude subagents")
+    if (room == 1) printf "%s|usage balance: %s; %s. Lean optional work (digests, exploration, second opinions) on %s for equal task costs; check cost and reserve in each window. The review floor does not move.\n", pref, ct, xt, who
+    else printf "%s|usage balance: %s; %s. The picked subscription has no room for optional work by this measure: defer it until a reset; a unit that must run goes to %s (%s). The review floor does not move.\n", pref, ct, xt, who, why
   }' <<<"$c
 $x"
   exit 0
