@@ -43,7 +43,9 @@ jq --arg status '/opt/status/.claude/hooks/status.sh' --arg custom "$PROJECT/.cl
 cp "$T/settings" "$SETTINGS"
 jq -j '.statusLine.command' "$SETTINGS" > "$T/status-before"
 jq -j '.hooks.UserPromptSubmit[0].hooks[0].command' "$SETTINGS" > "$T/custom-before"
-jq -S . "$SETTINGS" > "$T/before"
+# the phase-state registrations are not what this test is about; tests/phase.test.sh asserts them explicitly
+NOPHASE='(.hooks.SessionStart, .hooks.SessionEnd) |= (map(.hooks |= map(select(.command | contains("phase-state.sh") | not))) | map(select(.hooks | length > 0)))'
+jq -S "$NOPHASE" "$SETTINGS" > "$T/before"
 
 # Exercise setup's actual full-template copy, including the new hook file.
 {
@@ -62,7 +64,7 @@ check 'preserved absolute statusLine is byte-identical after re-init' 'cmp -s "$
 check 'preserved custom hook command is byte-identical after re-init' 'cmp -s "$T/custom-before" "$T/custom-after"'
 jq -S --arg runner "$runner" \
     '.hooks.SessionStart |= map(select(any(.hooks[]; .command | contains("restart-pickup.sh")) | not))
-  | '"$unwrap_env_guard" "$SETTINGS" > "$T/after"
+  | '"$NOPHASE"' | '"$unwrap_env_guard" "$SETTINGS" > "$T/after"
 check 'upgrade changes only the resume and environment guard registrations' 'cmp -s "$T/before" "$T/after"'
 env_guard=$(jq -er '.hooks.PreToolUse[].hooks[].command | select(contains("/env-dump-guard.sh"))' "$SETTINGS")
 mv "$PROJECT/.claude/hooks/env-dump-guard.sh" "$T/env-dump-guard.sh"

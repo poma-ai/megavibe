@@ -111,6 +111,11 @@
             "type": "command",
             "command": ".claude/hooks/scratch-tmpdir.sh",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": ".claude/hooks/phase-state.sh",
+            "timeout": 5
           }
         ]
       },
@@ -227,6 +232,11 @@
             "type": "command",
             "command": ".claude/hooks/scratch-end.sh",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": ".claude/hooks/phase-state.sh",
+            "timeout": 5
           }
         ]
       }

@@ -16,6 +16,7 @@ share() { sed -n 's/.*start-budget share: \([0-9][0-9]*\).*/\1/p' "$HOOKS/$1" | 
 
 # 1. Static: which SessionStart hooks write model context, and their shares.
 start_hooks=$(jq -r '.hooks.SessionStart[] | select((.matcher // "") | split("|") | index("startup")) | .hooks[].command' "$REPO/template/.claude/settings.json" | sed 's#.*/##; s/"//g' | sort -u)
+# phase-state.sh is a deliberate exemption: opt-in (MEGAVIBE_PHASE=1) plain stdout of one line, capped at 600 characters in tests/phase.test.sh; it has no marker below, so this scan does not see it.
 speakers=""
 for h in $start_hooks; do grep -Eq 'additionalContext|start-budget format: plain' "$HOOKS/$h" 2>/dev/null && speakers="$speakers $h"; done
 check "startup speakers are exactly the budgeted four (got:$speakers)" '[ "$(echo $speakers | tr " " "\n" | sort | tr "\n" " ")" = "disk-check.sh on-session-start.sh status-sync.sh usage-advisory.sh " ]'
