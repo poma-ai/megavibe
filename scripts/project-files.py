@@ -309,6 +309,28 @@ def parse_settings_object(content):
     return settings
 
 
+def find_jq():
+    """First jq that supports decimal literals; Apple's /usr/bin/jq does not."""
+    seen = []
+    override = os.environ.get("MEGAVIBE_JQ")
+    dirs = os.environ.get("PATH", "").split(os.pathsep) + [
+        "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
+    for cand in ([override] if override else []) + [os.path.join(d, "jq") for d in dirs if d]:
+        if (cand in seen or not os.path.isabs(cand)
+                or not (os.path.isfile(cand) and os.access(cand, os.X_OK))):
+            continue
+        seen.append(cand)
+        try:
+            probe = subprocess.run([cand, "-n", "have_decnum"], stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if probe.returncode == 0 and probe.stdout.strip() == b"true":
+            return cand
+    raise ValueError("no jq with decimal number support found (tried: "
+                     + (", ".join(seen) or "none") + "); brew install jq")
+
+
 def merge_user_settings(original_path, defaults, jq_filter):
     """Apply a setup filter to one locked snapshot, following dotfile links."""
     path = original_path.resolve()
@@ -325,7 +347,7 @@ def merge_user_settings(original_path, defaults, jq_filter):
                     'elif have_decnum then .[0] '
                     'else error("jq must support decimal number literals") end')
         result = subprocess.run(
-            ["jq", "-es", "--argjson", "mv", defaults, f"{validate} | ({jq_filter})"],
+            [find_jq(), "-es", "--argjson", "mv", defaults, f"{validate} | ({jq_filter})"],
             input=source, stdout=subprocess.PIPE, check=True,
         )
         content = result.stdout
