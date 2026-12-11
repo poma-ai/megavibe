@@ -596,7 +596,7 @@ retro_pipeline_ok() {
   cmd=$(grep -o 'jq -cR --argjson a[^`]*' "$skill")
   [ -n "$sel" ] && [ -n "$cmd" ] || return 1
   local long straddle run
-  long=$(printf 'word %.0s' {1..90}); straddle="$(printf 'word %.0s' {1..78})password"; run=$(printf 'a%.0s' {1..60})
+  long=$(printf 'word %.0s' {1..90}); straddle="$(printf 'word %.0s' {1..90})password"; run=$(printf 'a%.0s' {1..60})
   printf '%s\n' \
     '{"type":"user","message":{"content":"plain user text"}}' \
     '{"type":"assistant","message":{"content":[{"type":"text","text":"array text"}]}}' \
@@ -608,6 +608,13 @@ retro_pipeline_ok() {
     '{"type":"user","message":{"content":"curl -fsSu fake3:demo https://localhost/"}}' \
     '{"type":"user","message":{"content":"curl\t-ufake4:demo"}}' \
     '{"type":"user","message":{"content":"password hunter2"}}' \
+    '{"type":"user","message":{"content":"curl x\r-ufake7:demo"}}' \
+    '{"type":"user","message":{"content":"curl\t--user x:y"}}' \
+    '{"type":"user","message":{"content":"x\n--user a:b"}}' \
+    '{"type":"user","message":{"content":"curl --key k.pem"}}' \
+    '{"type":"user","message":{"content":"curl -E c.pem:pass"}}' \
+    '{"type":"user","message":{"content":"sshpass -p demo ssh h"}}' \
+    '{"type":"user","message":{"content":"key 0123456789abcdef0123456789abcdef"}}' \
     '{"type":"user","message":{"content":"curl --proxy-user demo:dummy"}}' \
     '{"type":"user","message":{"content":"Cookie: sid=demo"}}' \
     "{\"type\":\"user\",\"message\":{\"content\":\"curl '--user=demo5:x'\"}}" \
