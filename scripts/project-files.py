@@ -316,11 +316,15 @@ def find_jq():
     dirs = os.environ.get("PATH", "").split(os.pathsep) + [
         "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
     for cand in ([override] if override else []) + [os.path.join(d, "jq") for d in dirs if d]:
-        if cand in seen or not (os.path.isfile(cand) and os.access(cand, os.X_OK)):
+        if (cand in seen or not os.path.isabs(cand)
+                or not (os.path.isfile(cand) and os.access(cand, os.X_OK))):
             continue
         seen.append(cand)
-        probe = subprocess.run([cand, "-n", "have_decnum"], stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL)
+        try:
+            probe = subprocess.run([cand, "-n", "have_decnum"], stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
         if probe.returncode == 0 and probe.stdout.strip() == b"true":
             return cand
     raise ValueError("no jq with decimal number support found (tried: "
