@@ -1,10 +1,11 @@
 #!/bin/bash
 # Read-only template checker and scratch-copy mutations. Compatible with Bash 3.2.
 # Front matter supports single-line scalars; YAML collections/multiline values
-# are explicitly unsupported. No launcher, skill command or backend is run.
+# are explicitly unsupported. No launcher or backend is run; the one skill command it
+# executes is /retro's documented transcript pipeline, on a synthetic fixture.
 set -eu
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-INVENTORY='catchup clip compaction-lifecycle delegation disk-and-trash doc-review finish-feature init-feature megavibe-restart process-discipline prod-access-discipline rehydrate spinouts watch'
+INVENTORY='catchup clip compaction-lifecycle debugging delegation disk-and-trash doc-review finish-feature init-feature megavibe-restart process-discipline prod-access-discipline rehydrate retro spinouts watch'
 
 validate_skill() {
   awk -v skill="$2" '
@@ -18,6 +19,8 @@ validate_skill() {
       # Arbitrary Bash is needed for project-specific implementation and verification on the user-chosen vibe route.
       golden["init-feature"]="Bash"
       golden["megavibe-restart"]=""
+      golden["retro"]=""
+      golden["debugging"]=""
       golden["rehydrate"]=""
       # Procedure skills moved out of the eager rules: read-only text, no grants.
       golden["compaction-lifecycle"]=""
@@ -39,7 +42,6 @@ validate_skill() {
       tools["megavibe-restart"]=""
       tools["process-discipline"]=""
       tools["prod-access-discipline"]=""
-      tools["prune-context"]="Read, Write, Edit, Glob"
       tools["rehydrate"]=""
       tools["spinouts"]=""
       tools["watch"]="Read, CronCreate, CronDelete, CronList"
@@ -145,9 +147,9 @@ validate_skill() {
       for(g in acttool) if(!(g in exptool)) fail("unexpected tool grant: " g)
       for(g in exptool) if(!(g in acttool)) fail("missing tool grant: " g)
       if(value["user-invocable"] == "false") fail(skill " must remain user-invocable")
-      if(skill ~ /^(rehydrate|catchup|doc-review|init-feature|watch|compaction-lifecycle|delegation|disk-and-trash|process-discipline|prod-access-discipline|spinouts)$/ && value["disable-model-invocation"] == "true")
+      if(skill ~ /^(rehydrate|catchup|doc-review|init-feature|watch|compaction-lifecycle|delegation|disk-and-trash|process-discipline|prod-access-discipline|spinouts|debugging)$/ && value["disable-model-invocation"] == "true")
         fail(skill " must remain model-invocable")
-      if(skill ~ /^(megavibe-restart|finish-feature)$/ && value["disable-model-invocation"] != "true")
+      if(skill ~ /^(megavibe-restart|finish-feature|retro)$/ && value["disable-model-invocation"] != "true")
         fail(skill " must remain manual-only")
       if(skill ~ /^(megavibe-restart|finish-feature)$/ && value["user-invocable"] != "true")
         fail(skill " must remain user-invocable")
@@ -170,7 +172,7 @@ validate_docs() {
     if ! awk -v readme="$root/README.md" '
       # One sentence or clause at a time, so a negation or offer exempts only its own.
       function judge(s,   re,pre,rest,bad1,i,N,verbs,neg,offer) {
-        names="(megavibe-restart|finish-feature)"
+        names="(megavibe-restart|finish-feature|retro)"
         verbs="(run|invoke|start|launch|call|execute|use|trigger)"
         neg="(must not|do not|don.t|never|should not|cannot|not)"
         re="(^|[^[:alnum:]_-])" verbs "[ \t]+(the )?/?" names "([^[:alnum:]_-]|$)"
@@ -185,8 +187,8 @@ validate_docs() {
         # "yourself", "automatically" and "Claude runs ... itself" are judged per command,
         # and a negated verb+command pair exempts only that command.
         offer=(s ~ /(model|claude) may offer/)
-        for(i=1;i<=2;i++) {
-          N=(i == 1) ? "megavibe-restart" : "finish-feature"
+        for(i=1;i<=3;i++) {
+          N=(i == 1) ? "megavibe-restart" : (i == 2) ? "finish-feature" : "retro"
           if(s !~ ("/" N "([^[:alnum:]_-]|$)") || offer) continue
           if(s ~ ("(must not|do not|don.t|never|should not|cannot)[ \t]+(the model[ \t]+)?" verbs "[ \t]+(the )?/?" N)) continue
           if(s ~ ("/" N "[^.;]{0,40}[^[:alnum:]_](yourself|automatically)([^[:alnum:]_]|$)") ||
@@ -330,7 +332,7 @@ for name in rehydrate catchup doc-review init-feature watch; do
     check "$name rejects manual-only value: $value" expect_failure 'must remain model-invocable'
   done
 done
-for name in megavibe-restart finish-feature; do
+for name in megavibe-restart finish-feature retro; do
   reset_fixture
   set_field "$name" disable-model-invocation 'false # model may start it'
   check "$name rejects model invocation" expect_failure 'must remain manual-only'
@@ -492,7 +494,7 @@ for entry in \
   check "manual-only review reproduction: $sentence" expect_failure 'model must not invoke manual-only command'
 done
 for path in CLAUDE.md template/CLAUDE.md README.md README-watcher.md template/.claude/skills/delegation/SKILL.md template/.claude/skills/clip/SKILL.md; do
-  for command in /megavibe-restart /finish-feature; do
+  for command in /megavibe-restart /finish-feature /retro; do
     for verb in run invoke start launch; do
       reset_fixture
       printf '\nThen %s `%s`.\n' "$verb" "$command" >> "$FIXTURE/$path"
@@ -502,7 +504,8 @@ for path in CLAUDE.md template/CLAUDE.md README.md README-watcher.md template/.c
 done
 for sentence in \
   'Use `/megavibe-restart` automatically.' \
-  'Use `/finish-feature` yourself.'; do
+  'Use `/finish-feature` yourself.' \
+  'After a costly session, invoke `/retro` automatically.'; do
   reset_fixture
   printf '\n%s\n' "$sentence" >> "$FIXTURE/template/CLAUDE.md"
   check "same-line manual-only violation: $sentence" expect_failure 'model must not invoke manual-only command'
@@ -584,6 +587,52 @@ for grant in 'Bash(gh pr merge *)' 'Bash(gh pr merge)' 'Bash(gh pr merge --admin
   set_field finish-feature allowed-tools "$grant" '# Even an explanation must not pre-approve a merge.'
   check "finish-feature rejects merge through $grant" expect_failure 'must not pre-approve gh pr merge'
 done
+
+# The retro transcript command is run as written: it once shipped with an unbalanced
+# parenthesis that jq hid behind 2>/dev/null, so every page came back empty.
+retro_pipeline_ok() {
+  local skill="$REPO/template/.claude/skills/retro/SKILL.md" sel cmd out f="$SCRATCH/retro.jsonl"
+  sel=$(grep -o 'select with `[^`]*`' "$skill" | sed 's/^select with `//; s/`$//')
+  cmd=$(grep -o 'jq -cR --argjson a[^`]*' "$skill")
+  [ -n "$sel" ] && [ -n "$cmd" ] || return 1
+  local long straddle run
+  long=$(printf 'word %.0s' {1..90}); straddle="$(printf 'word %.0s' {1..90})password"; run=$(printf 'a%.0s' {1..60})
+  printf '%s\n' \
+    '{"type":"user","message":{"content":"plain user text"}}' \
+    '{"type":"assistant","message":{"content":[{"type":"text","text":"array text"}]}}' \
+    'not json at all' \
+    '{"type":"user","message":{"content":[{"type":"tool_result","content":"tool output"}]}}' \
+    '{"type":"mode"}' \
+    '{"type":"user","message":{"content":"curl -ufake:demo https://localhost/"}}' \
+    '{"type":"user","message":{"content":"curl x\n-ufake2:demo"}}' \
+    '{"type":"user","message":{"content":"curl -fsSu fake3:demo https://localhost/"}}' \
+    '{"type":"user","message":{"content":"curl\t-ufake4:demo"}}' \
+    '{"type":"user","message":{"content":"password hunter2"}}' \
+    '{"type":"user","message":{"content":"curl x\r-ufake7:demo"}}' \
+    '{"type":"user","message":{"content":"curl\t--user x:y"}}' \
+    '{"type":"user","message":{"content":"x\n--user a:b"}}' \
+    '{"type":"user","message":{"content":"curl --key k.pem"}}' \
+    '{"type":"user","message":{"content":"curl -E c.pem:pass"}}' \
+    '{"type":"user","message":{"content":"sshpass -p demo ssh h"}}' \
+    '{"type":"user","message":{"content":"key 0123456789abcdef0123456789abcdef"}}' \
+    '{"type":"user","message":{"content":"curl --proxy-user demo:dummy"}}' \
+    '{"type":"user","message":{"content":"Cookie: sid=demo"}}' \
+    "{\"type\":\"user\",\"message\":{\"content\":\"curl '--user=demo5:x'\"}}" \
+    "{\"type\":\"user\",\"message\":{\"content\":\"curl '-udemo6:x'\"}}" \
+    '{"type":"user","message":{"content":"curl --cert client.pem:demo2 --proxy-pass demo3"}}' \
+    '{"type":"user","message":{"content":"rg --count README.md"}}' \
+    '{"type":"user","message":{"content":"git status --untracked-files=no"}}' \
+    '{"type":"user","message":{"content":"python report.py --output /var/log/report.json"}}' \
+    '{"type":"user","message":{"content":"npm test --quiet"}}' \
+    '{"type":"user","message":{"content":[{"type":"tool_result"}]}}' \
+    "{\"type\":\"user\",\"message\":{\"content\":\"$long\"}}" \
+    "{\"type\":\"user\",\"message\":{\"content\":\"$straddle\"}}" \
+    "{\"type\":\"user\",\"message\":{\"content\":\"$run\"}}" > "$f"
+  cmd=${cmd//<selector>/$sel}; cmd=${cmd//<start>/0}; cmd=${cmd//<end>/100}; cmd=${cmd//<file>/$f}
+  out=$(eval "$cmd")
+  [ "$(printf '%s\n' "$out" | grep -c .)" = 10 ] && grep -q 'plain user text' <<<"$out" && grep -q -- '--count' <<<"$out" && grep -q -- '--untracked-files' <<<"$out" && grep -q -- '--output' <<<"$out" && grep -q -- '--quiet' <<<"$out" && grep -q 'array text' <<<"$out" && grep -q 'tool output' <<<"$out" && ! grep -qE 'fake|hunter2|demo|password|aaaa' <<<"$out" && grep -q '\[cut\]' <<<"$out"
+}
+check "retro transcript command runs and filters as documented" retro_pipeline_ok
 
 printf 'passed=%s failed=%s negative=%s\n' "$PASS" "$FAIL" "$NEGATIVE"
 [ "$FAIL" -eq 0 ]

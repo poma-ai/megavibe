@@ -501,7 +501,7 @@ A subagent's prompt cache lives 5 minutes by default (the main thread's usually 
 
 ### Slash commands
 
-Inside a megavibe session, type the commands below. `/megavibe-restart` and `/finish-feature` are manual-only: Claude may offer them, but only a command typed by the user starts the skill. `/rehydrate`, `/catchup`, `/doc-review`, `/init-feature`, and `/watch` remain model-invocable; Claude still runs `/rehydrate` itself when post-compaction recovery requires it.
+Inside a megavibe session, type the commands below. `/megavibe-restart`, `/finish-feature` and `/retro` are manual-only: Claude may offer them, but only a command typed by the user starts the skill. `/rehydrate`, `/catchup`, `/doc-review`, `/init-feature`, and `/watch` remain model-invocable; Claude still runs `/rehydrate` itself when post-compaction recovery requires it.
 
 | Command | When to use |
 |---------|------------|
@@ -511,6 +511,7 @@ Inside a megavibe session, type the commands below. `/megavibe-restart` and `/fi
 | `/megavibe-restart [--model M] [--effort E]` | Update megavibe and restart the session so new hooks/rules/skills apply. When an update landed, the resumed session's start-up message carries a short note of what it changed (see [Updating](#updating)). With `--model` and/or `--effort` the conversation resumes on that model and effort; when the model changes, the launcher first compacts it headless with the model it ran on (read from the status line's `~/.megavibe/sessions-state/<session id>.json`), so the new model reads a summary rather than the whole transcript, and starts it with `/rehydrate`. An unknown old model or a failed compaction (bounded at 10 minutes, log in `~/.megavibe/logs/switch-compact.log`) switches without compacting and says so. To change only the effort inside a running session, use `/effort` and pick "this session only" with `s`: typing `/effort LEVEL` saves that level as the model's default in your settings |
 | `/init-feature <description \| issue link>` | **Before starting a feature** — takes prose or a GitHub issue link; produces a scoped summary and a complexity/token estimate you confirm or send back, then you pick: write a spec or vibe it, and whether to post the result to that ticket or open a new one |
 | `/finish-feature [base]` | **After finishing one** — measures turns, tool calls and tokens actually spent from the transcript, scores them against what `/init-feature` predicted, comments the result on the PR and offers to merge it |
+| `/retro [session]` | **After a session that went badly or slowly** — manual-only. Reads the transcript, `.agent/events/` and LESSONS.md and proposes environment changes (pointers, checks, hooks, reviewer rules, steering cuts) as a ranked list; changes no steering file, hook or lesson |
 | `/clip` | Copy content to the clipboard, formatted for the target (Slack, Markdown, plain text) |
 | `/watch [interval] [org/repo ...]` | **Before leaving a session unattended** — schedules `tick.sh` as a recurring prompt (30 min default): review requests, pushes, reviews and comments from others on the watched repos, Linear comments, orphaned sessions, the login lifetime, both subscriptions' usage; the session acts on it. `/watch status`, `/watch off`. See "Unattended windows" |
 | `/rc` | Get a QR code to connect from your phone (Claude app) |
@@ -649,7 +650,7 @@ Not in your home directory: there `.claude/` is your user-level config, so hooks
 | Project hooks, including the Stop check, periodic report and SessionEnd cleanup | `.claude/hooks/` |
 | Rules (3 files) | `.claude/rules/`: the `shared-memory` stub (eager) and two path-scoped rules (`deliverables`, `claude-md-authoring`). Rule files megavibe used to ship there (`delegation`, `spinouts`, `process-discipline`, `prod-access-discipline`) are now skills; `rules-dedupe.sh --init` removes their untracked copies (those still carrying megavibe's heading) from the project and from megavibe parents. Claude Code also loads the rules of every parent directory, so a megavibe project nested in another (`~/dev/proj` under `~/dev`) keeps no copy of the rules the parent carries: `rules-dedupe.sh` (run by `init.sh` and on session start and resume) removes the project's untracked copies (identical ones at session start, any under `init.sh`, which always overwrote them) and reinstalls one, from the next session, if no copy exists anywhere up the tree. Copies tracked by git, linked, or edited (outside `init.sh`) are kept |
 | Plan storage | `.agent/PLANS/` (native `plansDirectory`) |
-| Skills (9 commands, 6 procedures) | `.claude/skills/`. A skill's description is listed in every session; its body loads only when the task matches it |
+| Skills (9 commands, 7 procedures) | `.claude/skills/`. A model-invocable skill's description is listed in every session and its body loads only when the task matches it; a manual-only skill (such as `retro`) is not offered to the model and loads when the user types it |
 | Agents (1 fallback) | `.claude/agents/` |
 | Hook config | `.claude/settings.json` |
 | Context structure | `.agent/` |
@@ -680,7 +681,7 @@ poma-memory uses brute-force cosine similarity on numpy arrays — no external v
 
 ### What every session loads
 
-Everything in the protocol (`~/.claude/CLAUDE.md`) and every unscoped file in `.claude/rules/` enters context when a session opens and again after every compaction. Megavibe therefore keeps there only the invariants (verification, the review floor and ship gate, never dropping uncommitted changes, deletions to the Trash, the public-push gate, production access, process hygiene) plus a "load the X skill before Y" pointer for each procedure. The procedures themselves are skills, whose description is listed in every session and whose body loads only when a task matches it:
+Everything in the protocol (`~/.claude/CLAUDE.md`) and every unscoped file in `.claude/rules/` enters context when a session opens and again after every compaction. Megavibe therefore keeps there only the invariants (verification, the review floor and ship gate, never dropping uncommitted changes, deletions to the Trash, the public-push gate, production access, process hygiene) plus a "load the X skill before Y" pointer for each procedure except `debugging`, which loads by description only. The procedures themselves are skills, whose description is listed in every session and whose body loads only when a task matches it:
 
 | Skill | Holds | Loaded before |
 |-------|-------|---------------|
@@ -690,10 +691,11 @@ Everything in the protocol (`~/.claude/CLAUDE.md`) and every unscoped file in `.
 | `prod-access-discipline` | exec is a write, request classification, staging on production data, incident response | touching a live production system |
 | `compaction-lifecycle` | the readiness check, compaction hooks, nudges, the watcher, which command when | `compact-readiness.sh`, `agent-log.sh fold` |
 | `disk-and-trash` | disk thresholds, session temp, worktree audit, startup sweep, Trash review | low disk, scratch over budget, a Trash review |
+| `debugging` | building a red feedback loop before hypotheses, running shell as the product runs it, fixing the shared cause, verifying | a bug, regression or flaky result that is not obvious on first read (no protocol pointer: loads by description only) |
 
-`deliverables` and `claude-md-authoring` stay rules but are path-scoped (`paths:` front matter): Claude Code loads them when a matching file (`megavibe-deliverables/**`, a `CLAUDE.md`) is read. The protocol carries the deliverables rules a session needs before that (the `Asked for` row, D-blocks, the phone copy).
+`deliverables` and `claude-md-authoring` stay rules but are path-scoped (`paths:` front matter): Claude Code loads them when a matching file (`megavibe-deliverables/**`, a `CLAUDE.md`, a `SKILL.md`) is read. The protocol carries the deliverables rules a session needs before that (the `Asked for` row, D-blocks, the phone copy).
 
-Measured on this repository's template (bytes of text loaded eagerly into a downstream project; tokens from `/context`, which counted the 54,287-byte protocol as 19.1k tokens, about 2.84 bytes per token):
+Measured on this repository's template before `debugging` added its description to the skill listing (bytes of text loaded eagerly into a downstream project; tokens from `/context`, which counted the 54,287-byte protocol as 19.1k tokens, about 2.84 bytes per token):
 
 | | Protocol | Unscoped rules | Skill listing | Style prompt | Total |
 |---|---|---|---|---|---|
