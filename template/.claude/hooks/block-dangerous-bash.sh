@@ -3692,7 +3692,8 @@ def remote_findings(text, cwd, depth=0):
     code, bodies = heredocs(text)
     uncertainty = shell_uncertainty(code, False)
     if uncertainty:
-        REACH[0] = True
+        # HOTFIX 2026-12-11: only when this text names a transport, as at the two sites beside it.
+        if TRANSPORT_WORD.search(code): REACH[0] = True
         return [("?", uncertainty, [])]
     ss = segs(code, bodies, track_expansions=True)
     if ss is None:
@@ -4018,7 +4019,11 @@ if REMOTE or os.environ.get("RD_PROBE") == "1":
         remote = remote_findings(ORIG, cwd)
         # Findings count only where a transport is reachable: one named as a command (or looked through
         # a launcher), a function that holds one, or a local file this line names that uses one.
-        if not (TRANSPORTS or REACH[0] or filehit): remote = []
+        # HOTFIX 2026-12-11: a file hit alone no longer escalates. The prefilter matches any named file
+        # (logs, data, files mentioned inside them) whose text says ssh/tmux/screen, so ordinary
+        # unresolved words ($P -m pytest, a shell function, a cd) became remote-delete prompts.
+        # TODO: narrow files_hit to files the line can run, then restore it here.
+        if not (TRANSPORTS or REACH[0]): remote = []
         REMOTE = bool(remote)
     except Exception:
         # The transport gate already fired. Any parser failure must ask.
