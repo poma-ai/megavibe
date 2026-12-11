@@ -1739,7 +1739,9 @@ _rd_local_script_has_transport() {
       return undef if !defined $b || index(substr($b, 0, 256), "\0") >= 0;
       return $b;
     }
-    sub hits { my ($b) = @_; return $b =~ /^(?![ \t]*#)[^\n]*\b(?:ssh|sftp|lftp|rsync|tmux|mosh|screen|autossh)\b/mi; }
+    sub hits { my ($b) = @_; return $b =~ /^(?![ \t]*#)(?:[^\n]*?(?:[;&|({`"\x27]|\$\(|\b(?:then|do|else|if|while|until|exec|sudo|env|command|nohup|time|xargs|watch)\s))?[ \t]*(?:\S*\/)?(?:ssh|sftp|lftp|rsync|tmux|mosh|screen|autossh)\b/m; }
+    my %runb = map { $_ => 1 } qw(bash sh zsh ksh dash source . exec xargs parallel nohup sudo env time timeout);
+    sub runnable { my ($p, $prev) = @_; $prev = "" unless defined $prev; $prev =~ s{.*/}{}; return (-x $p) || $p =~ /\.(?:sh|bash|zsh|ksh|dash|command)$/ || $runb{$prev}; }
     sub cands {
       my ($x) = @_; my @out;
       for my $e0 (xps($x)) {
@@ -1754,18 +1756,23 @@ _rd_local_script_has_transport() {
       }
       return @out;
     }
-    my $seen = 0;
-    for my $x (@all) {
-      for my $p (cands($x)) {
-        if (++$seen > 400) { print ""; exit 0; }
+    my ($seen, $stats) = (0, 0);
+    my $lists = $text =~ /\b(?:xargs|parallel)\b|\bwhile\s+(?:IFS=\S*\s+)?read\b/;
+    for my $n (0 .. $#all) {
+      for my $p (cands($all[$n])) {
+        if (++$stats > 20000) { print ""; exit 0; }
         my $b = body($p); next unless defined $b;
-        if (hits($b)) { print substr($b, 0, 3000); exit 0; }
+        my $run = runnable($p, $n ? $all[$n - 1] : "");
+        next unless $run || $lists;
+        if (++$seen > 400) { print ""; exit 0; }
+        if ($run && hits($b)) { print substr($b, 0, 3000); exit 0; }
         my @ws = split(" ", $b); splice(@ws, 200) if @ws > 200;
-        for my $y (@ws) {
-          for my $q (cands($y)) {
+        for my $m (0 .. $#ws) {
+          for my $q (cands($ws[$m])) {
+            if (++$stats > 20000) { print ""; exit 0; }
+            my $c = body($q); next unless defined $c && runnable($q, $m ? $ws[$m - 1] : "");
             if (++$seen > 400) { print ""; exit 0; }
-            my $c = body($q);
-            if (defined $c && hits($c)) { print substr($c, 0, 3000); exit 0; }
+            if (hits($c)) { print substr($c, 0, 3000); exit 0; }
           }
         }
       }
@@ -3583,7 +3590,16 @@ def curl_quotes(args):
     return vals
 
 
-TRANSPORT_FILE = re.compile(r"^(?![ \t]*#)[^\n]*\b(?:ssh|sftp|lftp|rsync|tmux|mosh|screen|autossh)\b", re.M | re.I)
+# A transport in command position (line start, after ; & | ( { ` " ' $( or a launcher word), never a prose
+# mention: logs and notes that say "tmux" made every line naming them a remote prompt (2026-12-11).
+TRANSPORT_FILE = re.compile(r"^(?![ \t]*#)(?:[^\n]*?(?:[;&|({`\"\x27]|\$\(|\b(?:then|do|else|if|while|until|exec|sudo|env|command|nohup|time|xargs|watch)\s))?[ \t]*(?:\S*/)?(?:ssh|sftp|lftp|rsync|tmux|mosh|screen|autossh)\b", re.M)
+RUN_SUFFIX = (".sh", ".bash", ".zsh", ".ksh", ".dash", ".command")
+RUN_BEFORE = {"bash", "sh", "zsh", "ksh", "dash", "source", ".", "exec", "xargs", "parallel", "nohup", "sudo", "env", "time", "timeout"}
+
+
+def runnable(p, prev):
+    """A file this line could run: executable, a shell-script name, or the operand of a shell or launcher."""
+    return os.access(p, os.X_OK) or p.endswith(RUN_SUFFIX) or os.path.basename(prev or "") in RUN_BEFORE
 
 
 def files_hit(text, cwd):
@@ -3666,20 +3682,29 @@ def files_hit(text, cwd):
                     out += glob.glob(q)[:20] if re.search(r"[*?\[]", q) else [q]
         return out
 
-    seen = 0
-    for x in allw:
+    seen, stats = 0, 0
+    lists = re.search(r"\b(?:xargs|parallel)\b|\bwhile\s+(?:IFS=\S*\s+)?read\b", text)     # a file of script names fed to a runner
+    for n, x in enumerate(allw):
         for p in cands(x):
-            seen += 1
-            if seen > 400: return True
+            stats += 1
+            if stats > 20000: return True
             body = hit(p)
             if body is None: continue
-            if TRANSPORT_FILE.search(body): return True
-            for y in body.split()[:200]:
+            run = runnable(p, allw[n - 1] if n else "")
+            if not (run or lists): continue
+            seen += 1
+            if seen > 400: return True
+            if run and TRANSPORT_FILE.search(body): return True
+            ws = body.split()[:200]
+            for m, y in enumerate(ws):
                 for q in cands(y):
+                    stats += 1
+                    if stats > 20000: return True
+                    b2 = hit(q)
+                    if b2 is None or not runnable(q, ws[m - 1] if m else ""): continue
                     seen += 1
                     if seen > 400: return True
-                    b2 = hit(q)
-                    if b2 is not None and TRANSPORT_FILE.search(b2): return True
+                    if TRANSPORT_FILE.search(b2): return True
     return False
 
 
@@ -4019,11 +4044,9 @@ if REMOTE or os.environ.get("RD_PROBE") == "1":
         remote = remote_findings(ORIG, cwd)
         # Findings count only where a transport is reachable: one named as a command (or looked through
         # a launcher), a function that holds one, or a local file this line names that uses one.
-        # HOTFIX 2026-12-11: a file hit alone no longer escalates. The prefilter matches any named file
-        # (logs, data, files mentioned inside them) whose text says ssh/tmux/screen, so ordinary
-        # unresolved words ($P -m pytest, a shell function, a cd) became remote-delete prompts.
-        # TODO: narrow files_hit to files the line can run, then restore it here.
-        if not (TRANSPORTS or REACH[0]): remote = []
+        # A file hit counts only for a file the line can run whose text uses a transport as a command
+        # (files_hit); logs, notes and prose mentions do not (2026-12-11).
+        if not (TRANSPORTS or REACH[0] or filehit): remote = []
         REMOTE = bool(remote)
     except Exception:
         # The transport gate already fired. Any parser failure must ask.
