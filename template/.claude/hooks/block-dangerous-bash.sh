@@ -1741,7 +1741,7 @@ _rd_local_script_has_transport() {
     }
     sub hits { my ($b) = @_; return $b =~ /^(?![ \t]*#)(?:[^\n]*?(?:[;&|({`"\x27]|\$\(|\b(?:then|do|else|if|while|until|exec|sudo|env|command|nohup|time|xargs|watch)\s))?[ \t]*(?:\S*\/)?(?:ssh|sftp|lftp|rsync|tmux|mosh|screen|autossh)\b/m; }
     my %runb = map { $_ => 1 } qw(bash sh zsh ksh dash source . exec xargs parallel nohup sudo env time timeout);
-    sub runnable { my ($p, $prev) = @_; $prev = "" unless defined $prev; $prev =~ s{.*/}{}; return (-x $p) || $p =~ /\.(?:sh|bash|zsh|ksh|dash|command)$/ || $runb{$prev}; }
+    sub runnable { my ($p, $prev, $w) = @_; $prev = "" unless defined $prev; $prev =~ s{.*/}{}; return 1 if $runb{$prev} || $p =~ /\.(?:sh|bash|zsh|ksh|dash|command)$/; return ($w =~ m{[/\$]} && -x $p) ? 1 : 0; }
     sub cands {
       my ($x) = @_; my @out;
       for my $e0 (xps($x)) {
@@ -1762,7 +1762,7 @@ _rd_local_script_has_transport() {
       for my $p (cands($all[$n])) {
         if (++$stats > 20000) { print ""; exit 0; }
         my $b = body($p); next unless defined $b;
-        my $run = runnable($p, $n ? $all[$n - 1] : "");
+        my $run = runnable($p, $n ? $all[$n - 1] : "", $all[$n]);
         next unless $run || $lists;
         if (++$seen > 400) { print ""; exit 0; }
         if ($run && hits($b)) { print substr($b, 0, 3000); exit 0; }
@@ -1770,7 +1770,7 @@ _rd_local_script_has_transport() {
         for my $m (0 .. $#ws) {
           for my $q (cands($ws[$m])) {
             if (++$stats > 20000) { print ""; exit 0; }
-            my $c = body($q); next unless defined $c && runnable($q, $m ? $ws[$m - 1] : "");
+            my $c = body($q); next unless defined $c && runnable($q, $m ? $ws[$m - 1] : "", $ws[$m]);
             if (++$seen > 400) { print ""; exit 0; }
             if (hits($c)) { print substr($c, 0, 3000); exit 0; }
           }
@@ -3597,9 +3597,12 @@ RUN_SUFFIX = (".sh", ".bash", ".zsh", ".ksh", ".dash", ".command")
 RUN_BEFORE = {"bash", "sh", "zsh", "ksh", "dash", "source", ".", "exec", "xargs", "parallel", "nohup", "sudo", "env", "time", "timeout"}
 
 
-def runnable(p, prev):
-    """A file this line could run: executable, a shell-script name, or the operand of a shell or launcher."""
-    return os.access(p, os.X_OK) or p.endswith(RUN_SUFFIX) or os.path.basename(prev or "") in RUN_BEFORE
+def runnable(p, prev, word):
+    """A file this line could run: executable, a shell-script name, or the operand of a shell or launcher.
+    A bare word (no slash) is never run from the directory by PATH lookup, so the executable bit counts
+    only for a word with a slash: prose like "megavibe" must not match ./megavibe (2026-12-11)."""
+    if os.path.basename(prev or "") in RUN_BEFORE or p.endswith(RUN_SUFFIX): return True
+    return ("/" in word or "$" in word) and os.access(p, os.X_OK)
 
 
 def files_hit(text, cwd):
@@ -3690,7 +3693,7 @@ def files_hit(text, cwd):
             if stats > 20000: return True
             body = hit(p)
             if body is None: continue
-            run = runnable(p, allw[n - 1] if n else "")
+            run = runnable(p, allw[n - 1] if n else "", x)
             if not (run or lists): continue
             seen += 1
             if seen > 400: return True
@@ -3701,7 +3704,7 @@ def files_hit(text, cwd):
                     stats += 1
                     if stats > 20000: return True
                     b2 = hit(q)
-                    if b2 is None or not runnable(q, ws[m - 1] if m else ""): continue
+                    if b2 is None or not runnable(q, ws[m - 1] if m else "", y): continue
                     seen += 1
                     if seen > 400: return True
                     if TRANSPORT_FILE.search(b2): return True
