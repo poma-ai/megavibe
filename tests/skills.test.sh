@@ -585,5 +585,13 @@ for grant in 'Bash(gh pr merge *)' 'Bash(gh pr merge)' 'Bash(gh pr merge --admin
   check "finish-feature rejects merge through $grant" expect_failure 'must not pre-approve gh pr merge'
 done
 
+phase_gate_ok() {
+  local s
+  for s in init-feature doc-review finish-feature; do
+    grep -q 'only when the session-start context carries the "Work phase" line, otherwise make no call' "$REPO/template/.claude/skills/$s/SKILL.md" || return 1
+  done
+}
+check "phase skills stay gated on the Work phase line" phase_gate_ok
+
 printf 'passed=%s failed=%s negative=%s\n' "$PASS" "$FAIL" "$NEGATIVE"
 [ "$FAIL" -eq 0 ]
