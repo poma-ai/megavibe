@@ -95,7 +95,7 @@ for name in ("python3", "jq", "rmtrash"):
 no_perl_env = dict(os.environ, PATH=str(noperl))
 check("100 KB quote pairs without Perl", "./heavy.sh", env=no_perl_env)
 # Time the Python prefilter itself, separately from loading the full typed parser.
-source = hook.read_text().split("_RD_PY <<'PY' || true\n", 1)[1].split("\nPY\n", 1)[0]
+source = hook.read_text().split("exec 3<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
 names = {"script_logical_lines", "script_transport_hit", "files_hit", "runnable",
          "TRANSPORT_NAMES", "PSSH_LIKE", "RUN_SUFFIX", "RUN_BEFORE"}
 nodes = [node for node in ast.parse(source).body
@@ -117,6 +117,20 @@ for command, tool in (("tools/session-ctl list --all", None), ("tools/status-rep
                       ("./tools/floor-router", "ssh"), ("./tools/floor-noise-comment", None),
                       ("./tools/floor-noise-url", None), ("./tools/floor-noise-term", None)):
     check("without Perl " + command, command, tool, env=no_perl_env)
+# Every fixture must keep its decision without Python, with and without Perl.
+for name in list(noperl.iterdir()):
+    if name.name.startswith("python"):
+        name.unlink()
+for with_perl in (False, True):
+    if with_perl:
+        (noperl / "perl").symlink_to(shutil.which("perl"))
+    for command in ("cat ./tools/floor-literal", "echo ./tools/floor-literal"):
+        check("script path as data " + command, command, env=no_perl_env)
+    for name, body, tool in cases:
+        filename = name if name in {"session-ctl", "session-list", "status-report"} else "floor-" + name
+        for command in (f"./tools/{filename}", f"cd sub && ./tools/{filename}",
+                        f"bash tools/{filename}", f"source tools/{filename}"):
+            check(f"without Python (Perl={with_perl}) " + command, command, tool, env=no_perl_env)
 for body in (b"#!/bin/bash\r\nssh host.example uptime\r\n",
              b"#!/bin/bash\n# \xff\xfe\nssh host.example uptime\n"):
     heavy.write_bytes(body)

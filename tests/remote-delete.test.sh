@@ -67,6 +67,12 @@ if [ "${REMOTE_DELETE_CASES:-}" = floor ]; then
   . "$T/floor-cases.sh"
   exit $?
 fi
+if [ "${REMOTE_DELETE_CASES:-}" = parser ]; then
+  sed -n '/^# BEGIN PARSER CASES$/,/^# END PARSER CASES$/p' "$REPO/tests/$(basename "$0")" > "$T/parser-cases.sh"
+  . "$T/parser-cases.sh"
+  printf 'remote-delete parser cases: %s passed, %s failed\n' "$PASS" "$FAIL"
+  [ "$FAIL" = 0 ]; exit $?
+fi
 if [ "${REMOTE_DELETE_CASES:-}" = lead ]; then
   sed -n '/^# BEGIN LEAD CASES$/,/^# END LEAD CASES$/p' "$REPO/tests/$(basename "$0")" > "$T/lead-cases.sh"
   . "$T/lead-cases.sh"
@@ -235,10 +241,11 @@ passes "O1 ordinary tmux read" 'tmux send-keys -t sess ls Enter'
 passes "O1 ordinary tmux sequence" 'tmux list-windows \; send-keys -t sess ls Enter'
 passes "O1 ordinary rsync copy" 'rsync -a ./build/ host.example:/srv/build/'
 
+# BEGIN PARSER CASES
 # Stub every PATH dependency; no transport is ever executed. The timeout stub
 # exercises the real alarm handler; the empty stub checks the completion marker.
 mkdir -p "$T/o1-bin" "$T/o1-badpy"
-for TOOL in bash cat jq grep tr sed dirname basename readlink head perl; do
+for TOOL in bash cat jq grep tr sed dirname basename readlink head perl awk; do
   TOOL_PATH=$(command -v "$TOOL")
   [ -z "$TOOL_PATH" ] || ln -sf "$TOOL_PATH" "$T/o1-bin/$TOOL"
 done
@@ -255,8 +262,7 @@ for MODE in absent failed timeout empty; do
 #!/bin/bash
 # Exercise the real parser's alarm handler, forwarding all unrelated checks.
 if [[ ${2:-} == *'TRANSPORTS = []'* ]]; then
-  SOURCE=${2/'ORIG = sys.stdin.read()'/'signal.raise_signal(signal.SIGALRM)'}
-  exec "$O1_REAL_PY" -c "$SOURCE"
+  exec "$O1_REAL_PY" -c 'import sys; exec(sys.argv[1].replace("ORIG = sys.stdin.read()", "signal.raise_signal(signal.SIGALRM)"))' "$2"
 fi
 exec "$O1_REAL_PY" "$@"
 STUB
@@ -270,9 +276,13 @@ STUB
     'ssh host.example "tar --remove-files -czf a.tgz a"' \
     'ssh host.example "zip -m a.zip a"' \
     'ssh host.example "git worktree remove /srv/app-old"' 'ssh host.example ls'; do
-    PATH="$O1_PATH" explains "O1 parser $MODE: $COMMAND" "$COMMAND" 'Parser unavailable:'
+    EXPECTED='Parser unavailable:'
+    [ "$COMMAND" != 'bash ./run.sh' ] || EXPECTED='Runs a local script that sends a delete through ssh; the destination may have no Trash.'
+    PATH="$O1_PATH" explains "O1 parser $MODE: $COMMAND" "$COMMAND" "$EXPECTED"
   done
+  PATH="$O1_PATH" passes "O1 parser $MODE: read-only local script" 'bash ./list.sh'
 done
+# END PARSER CASES
 if [ "${REMOTE_DELETE_CASES:-}" = new ]; then
   printf 'remote-delete new: %s passed, %s failed\n' "$PASS" "$FAIL"
   [ "$FAIL" = 0 ]; exit $?
