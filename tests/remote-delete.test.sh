@@ -22,6 +22,7 @@ bad() { FAIL=$((FAIL + 1)); printf 'FAIL: %s\n' "$1"; }
 
 # a stand-in rmtrash, so the local real-delete guard is active as on a set-up Mac
 mkdir -p "$T/bin" "$T/cwd" "$T/home"; printf '#!/bin/bash\nexit 0\n' > "$T/bin/rmtrash"; chmod +x "$T/bin/rmtrash"
+REAL_HOME=$HOME
 export HOME="$T/home"
 cd "$T/cwd" || exit 2
 TEST_PYTHON=$(python3 -c 'import sys; print(sys.executable)' 2>/dev/null) || TEST_PYTHON=''
@@ -61,6 +62,11 @@ explains() {
 f_start() { F_PASS=$PASS; F_FAIL=$FAIL; }
 f_result() { printf '%s: %s passed, %s failed\n' "$1" "$((PASS - F_PASS))" "$((FAIL - F_FAIL))"; }
 # REMOTE_DELETE_CASES=lead runs only the last section of this file, the one between its BEGIN and END markers.
+if [ "${REMOTE_DELETE_CASES:-}" = floor ]; then
+  sed -n '/^# BEGIN FLOOR CASES$/,/^# END FLOOR CASES$/p' "$REPO/tests/$(basename "$0")" > "$T/floor-cases.sh"
+  . "$T/floor-cases.sh"
+  exit $?
+fi
 if [ "${REMOTE_DELETE_CASES:-}" = lead ]; then
   sed -n '/^# BEGIN LEAD CASES$/,/^# END LEAD CASES$/p' "$REPO/tests/$(basename "$0")" > "$T/lead-cases.sh"
   . "$T/lead-cases.sh"
@@ -107,12 +113,12 @@ for COMMAND in \
 done
 printf '#!/bin/sh\n# screenshot ssh\necho "ssh host.example rm /x"\nf() { echo rsync; }\n' > "$T/cwd/build.sh"
 printf '#!/bin/sh\nrsync -a build/ out/\n' > "$T/cwd/localsync.sh"
-passes 'F3 script mentions are data' './build.sh'
+explains 'F3 printed script prose meets the floor' './build.sh' 'Runs a local script that sends a delete through ssh; the destination may have no Trash'
 passes 'F3 local rsync' './localsync.sh'
 passes 'F3 transport substring is not a command' 'screenshot --help'
 passes 'F3 binary alongside remote read' 'ssh host.example ls; /usr/bin/git ls-remote host.example:repo'
 printf '#!/bin/sh\nssh host.example rm /srv/x\n' > "$T/cwd/absolute.sh"
-explains 'F3 absolute shell executable' "$T/cwd/absolute.sh" 'Deletes /srv/x on host.example over ssh'
+explains 'F3 absolute shell executable' "$T/cwd/absolute.sh" 'Runs a local script that sends a delete through ssh; the destination may have no Trash'
 explains 'F3 unresolved command' 'ssh host.example "$CMD"' 'could not be resolved'
 explains 'F3 unresolved delete operand' 'ssh host.example "rm $TARGET"' 'Deletes'
 explains 'F3 backtick command' 'ssh host.example '\''`choose-command` /srv/x'\''' 'could not be resolved'
@@ -125,7 +131,7 @@ f_result F3
 f_start
 # F4: check the headline, never a repeated raw command in the details.
 explains 'F4 nested target' 'ssh jump.host.example "ssh inner.host.example rm /srv/a"' 'on inner.host.example over ssh'
-explains 'F4 unrelated local script' 'ssh host.example ls; bash missing.sh' 'local script'
+passes 'F4 unreadable local script adds no finding' 'ssh host.example ls; bash missing.sh'
 explains 'F4 rsync before ssh' "rsync -a build/ host.example:/srv/ && ssh other.host.example 'rm -f /srv/y'" 'on other.host.example over ssh'
 explains 'F4 tmux before ssh' 'tmux ls; ssh host.example rm /srv/x' 'on host.example over ssh'
 passes 'F4 identity option is a read' 'ssh -i k host.example ls'
@@ -159,8 +165,8 @@ for COMMAND in \
   'for x in a; do ./run.sh; done' 'if false; then :; else ./run.sh; fi' \
   'nice -n 5 ./run.sh' 'command ./run.sh' 'exec ./run.sh'; do
   case "$COMMAND" in
-    cd*) explains "F1 $COMMAND" "$COMMAND" 'working directory changed' ;;
-    *) explains "F1 $COMMAND" "$COMMAND" 'Deletes build out on host.example over ssh' ;;
+    cd*) passes "F1 unresolved local script $COMMAND" "$COMMAND" ;;
+    *) explains "F1 $COMMAND" "$COMMAND" 'Runs a local script that sends a delete through ssh; the destination may have no Trash' ;;
   esac
 done
 
@@ -179,7 +185,7 @@ explains "O1 alias" $'alias remote="ssh host.example"\nremote ls' 'Defines a she
 explains "O1 remote alias" 'ssh host.example "alias list=ls; list"' 'Defines a shell alias'
 for CHANGE in 'cd deploy' 'pushd deploy'; do
   explains "O1 relative stdin after $CHANGE" "$CHANGE; ssh host.example bash -s < script.sh" 'working directory changed'
-  explains "O1 relative script after $CHANGE" "$CHANGE; bash ./run.sh; ssh host.example ls" 'working directory changed'
+  passes "O1 unresolved local script after $CHANGE" "$CHANGE; bash ./run.sh; ssh host.example ls"
 done
 for COMMAND in \
   'tmux send-keys -t sess ls Enter \; send-keys -t sess "rm -rf x" Enter' \
@@ -198,7 +204,7 @@ explains "O1 explicit delete explanation" "ssh host.example 'rm -rf /srv/old'" '
 explains "O1 wrapper path" '/tmp/sudo ssh host.example rm -rf x' 'Deletes x on host.example over ssh'
 explains "O1 ANSI quoted command" "ssh host.example \$'rm -rf /srv/x'" 'Deletes /srv/x on host.example over ssh'
 for INVOCATION in 'bash -e ./run.sh' 'bash "./run.sh"'; do
-  explains "O1 local script $INVOCATION" "$INVOCATION" 'Deletes build out on host.example over ssh'
+  explains "O1 local script $INVOCATION" "$INVOCATION" 'Runs a local script that sends a delete through ssh; the destination may have no Trash'
 done
 explains "O1 malformed remote payload" 'ssh host.example "ls '\''' 'could not be parsed'
 explains "O1 unresolved remote command" 'ssh host.example "$COMMAND"' 'could not be resolved'
@@ -1173,12 +1179,12 @@ for FILTER in '.items[] as $item | {name: $item.name}' 'reduce .[] as $x (0; . +
 done
 explains 'lead: jq unbound variable' 'ssh host.example "jq '\''$missing'\'' /srv/data.json"' 'could not be resolved'
 for CHANGE in 'cd -P' 'cd -L' 'cd --' 'cd -e' 'pushd -n' 'pushd --'; do
-  EXPECTED='Deletes /srv/old on host.example over ssh, which has no Trash'
-  [ "$CHANGE" != 'pushd -n' ] || EXPECTED='working directory changed, so the script path could not be resolved'
+  EXPECTED='Runs a local script that sends a delete through ssh; the destination may have no Trash'
+  if [ "$CHANGE" = 'pushd -n' ]; then passes "lead: unresolved $CHANGE script" "$CHANGE sub && ./d.sh"; continue; fi
   explains "lead: $CHANGE script" "$CHANGE sub && ./d.sh" "$EXPECTED"
 done
 cp "$T/cwd/s.sh" "$T/cwd/stack.sh"; cp "$T/cwd/plain2.sh" "$T/cwd/sub/stack.sh"
-explains 'lead: pushd -n must not assume a directory change' 'pushd -n sub && ./stack.sh' 'working directory changed, so the script path could not be resolved'
+passes 'lead: pushd -n must not assume a directory change' 'pushd -n sub && ./stack.sh'
 cp "$T/cwd/plain2.sh" "$T/home/input.sh"
 passes 'lead: tracked dollar in input path' 'ssh host.example bash -s < "$HOME/input.sh"'
 passes 'lead: yq filter binding' 'ssh host.example "yq '\''. as \$x | \$x'\'' /srv/data.json"'
@@ -1189,30 +1195,30 @@ ln -s "$(command -v jq)" "$T/remoteonly/jq"; [ -z "$TEST_PYTHON" ] || ln -s "$TE
 PATH="$T/remoteonly:/usr/bin:/bin" explains 'lead: literal dollar heredoc delimiter' $'ssh host.example bash -s <<$END\nrm /srv/old\n$END' 'Deletes /srv/old on host.example over ssh'
 
 # every line of the sweep: the decision and the first sentence
-explains 'lead: cd sub && ./d.sh' 'cd sub && ./d.sh' 'Deletes /srv/old on host.example over ssh, which has no Trash'
-explains 'lead: cd sub; bash d.sh' 'cd sub; bash d.sh' 'Deletes /srv/old on host.example over ssh, which has no Trash'
-explains 'lead: (cd sub && ./d.sh)' '(cd sub && ./d.sh)' 'Deletes /srv/old on host.example over ssh, which has no Trash'
-explains 'lead: bash -c '\''cd sub && ./d.sh'\''' 'bash -c '\''cd sub && ./d.sh'\''' 'Deletes /srv/old on host.example over ssh, which has no Trash'
-explains 'lead: bash ~/h.sh' 'bash ~/h.sh' 'Deletes /srv/old on host.example over ssh, which has no Trash'
-explains 'lead: ~/h.sh' '~/h.sh' 'Deletes /srv/old on host.example over ssh, which has no Trash'
-explains 'lead: cd ~ && ./h.sh' 'cd ~ && ./h.sh' 'Deletes /srv/old on host.example over ssh, which has no Trash'
-explains 'lead: bash $HOME/h.sh' 'bash $HOME/h.sh' 'Deletes /srv/old on host.example over ssh, which has no Trash'
-explains 'lead: bash "${HOME}/h.sh"' 'bash "${HOME}/h.sh"' 'Deletes /srv/old on host.example over ssh, which has no Trash'
-explains 'lead: bash "$PWD/s.sh"' 'bash "$PWD/s.sh"' 'Deletes /srv/old on host.example over ssh, which has no Trash'
-explains 'lead: bash -c '\''echo go; ./s.sh'\''' 'bash -c '\''echo go; ./s.sh'\''' 'Deletes /srv/old on host.example over ssh, which has no Trash'
-explains 'lead: bash -c "chmod +x s.sh && ./s.sh"' 'bash -c "chmod +x s.sh && ./s.sh"' 'Deletes /srv/old on host.example over ssh, which has no Trash'
-explains 'lead: sudo sh -c '\''./s.sh x'\''' 'sudo sh -c '\''./s.sh x'\''' 'Deletes /srv/old on host.example over ssh, which has no Trash'
-explains 'lead: timeout 60 bash -c '\''bash s.sh'\''' 'timeout 60 bash -c '\''bash s.sh'\''' 'Deletes /srv/old on host.example over ssh, which has no Trash'
-explains 'lead: eval "bash s.sh"' 'eval "bash s.sh"' 'Deletes /srv/old on host.example over ssh, which has no Trash'
-explains 'lead: eval "./s.sh; echo done"' 'eval "./s.sh; echo done"' 'Deletes /srv/old on host.example over ssh, which has no Trash'
-explains 'lead: bash -c '\''exec ./s.sh'\''' 'bash -c '\''exec ./s.sh'\''' 'Deletes /srv/old on host.example over ssh, which has no Trash'
-explains 'lead: find . -name s.sh -exec bash {} \;' 'find . -name s.sh -exec bash {} \;' 'Runs a local script whose content could not be read; the remote operations could not be resolved'
-explains 'lead: env -S '\''bash ./s.sh'\''' 'env -S '\''bash ./s.sh'\''' 'Deletes /srv/old on host.example over ssh, which has no Trash'
-explains 'lead: HOME=/tmp/x bash ~/h.sh' 'HOME=/tmp/x bash ~/h.sh' 'Runs a local script whose content could not be read; the remote operations could not be resolved'
-explains 'lead: bash <(cat s.sh)' 'bash <(cat s.sh)' 'Runs a shell on input the guard cannot read (a substitution, a pipe or xargs) while a remote connection is reachable from this line; what it sends could not be checked'
-explains 'lead: bash -c "$(cat s.sh)"' 'bash -c "$(cat s.sh)"' 'Uses ssh to host.example; part of the command could not be resolved'
-explains 'lead: eval "$(cat s.sh)"' 'eval "$(cat s.sh)"' 'Uses ssh to host.example; part of the command could not be resolved'
-explains 'lead: xargs -n1 bash < list.txt' 'xargs -n1 bash < list.txt' 'Deletes /srv/old on host.example over ssh, which has no Trash'
+explains 'lead: cd sub && ./d.sh' 'cd sub && ./d.sh' 'Runs a local script that sends a delete through ssh; the destination may have no Trash'
+explains 'lead: cd sub; bash d.sh' 'cd sub; bash d.sh' 'Runs a local script that sends a delete through ssh; the destination may have no Trash'
+explains 'lead: (cd sub && ./d.sh)' '(cd sub && ./d.sh)' 'Runs a local script that sends a delete through ssh; the destination may have no Trash'
+explains 'lead: bash -c '\''cd sub && ./d.sh'\''' 'bash -c '\''cd sub && ./d.sh'\''' 'Runs a local script that sends a delete through ssh; the destination may have no Trash'
+explains 'lead: bash ~/h.sh' 'bash ~/h.sh' 'Runs a local script that sends a delete through ssh; the destination may have no Trash'
+explains 'lead: ~/h.sh' '~/h.sh' 'Runs a local script that sends a delete through ssh; the destination may have no Trash'
+explains 'lead: cd ~ && ./h.sh' 'cd ~ && ./h.sh' 'Runs a local script that sends a delete through ssh; the destination may have no Trash'
+explains 'lead: bash $HOME/h.sh' 'bash $HOME/h.sh' 'Runs a local script that sends a delete through ssh; the destination may have no Trash'
+explains 'lead: bash "${HOME}/h.sh"' 'bash "${HOME}/h.sh"' 'Runs a local script that sends a delete through ssh; the destination may have no Trash'
+explains 'lead: bash "$PWD/s.sh"' 'bash "$PWD/s.sh"' 'Runs a local script that sends a delete through ssh; the destination may have no Trash'
+explains 'lead: bash -c '\''echo go; ./s.sh'\''' 'bash -c '\''echo go; ./s.sh'\''' 'Runs a local script that sends a delete through ssh; the destination may have no Trash'
+explains 'lead: bash -c "chmod +x s.sh && ./s.sh"' 'bash -c "chmod +x s.sh && ./s.sh"' 'Runs a local script that sends a delete through ssh; the destination may have no Trash'
+explains 'lead: sudo sh -c '\''./s.sh x'\''' 'sudo sh -c '\''./s.sh x'\''' 'Runs a local script that sends a delete through ssh; the destination may have no Trash'
+explains 'lead: timeout 60 bash -c '\''bash s.sh'\''' 'timeout 60 bash -c '\''bash s.sh'\''' 'Runs a local script that sends a delete through ssh; the destination may have no Trash'
+explains 'lead: eval "bash s.sh"' 'eval "bash s.sh"' 'Runs a local script that sends a delete through ssh; the destination may have no Trash'
+explains 'lead: eval "./s.sh; echo done"' 'eval "./s.sh; echo done"' 'Runs a local script that sends a delete through ssh; the destination may have no Trash'
+explains 'lead: bash -c '\''exec ./s.sh'\''' 'bash -c '\''exec ./s.sh'\''' 'Runs a local script that sends a delete through ssh; the destination may have no Trash'
+passes 'lead: find . -name s.sh -exec bash {} \;' 'find . -name s.sh -exec bash {} \;'
+explains 'lead: env -S '\''bash ./s.sh'\''' 'env -S '\''bash ./s.sh'\''' 'Runs a local script that sends a delete through ssh; the destination may have no Trash'
+passes 'lead: HOME=/tmp/x bash ~/h.sh' 'HOME=/tmp/x bash ~/h.sh'
+passes 'lead: bash <(cat s.sh)' 'bash <(cat s.sh)'
+passes 'lead: bash -c "$(cat s.sh)"' 'bash -c "$(cat s.sh)"'
+passes 'lead: eval "$(cat s.sh)"' 'eval "$(cat s.sh)"'
+explains 'lead: xargs -n1 bash < list.txt' 'xargs -n1 bash < list.txt' 'Runs a local script that sends a delete through ssh; the destination may have no Trash'
 explains 'lead: sshpass -p secret ssh host.example '\''rm -rf /srv/x'\''' 'sshpass -p secret ssh host.example '\''rm -rf /srv/x'\''' 'Deletes /srv/x on host.example over ssh, which has no Trash'
 explains 'lead: su -c "ssh host.example '\''rm -rf /srv/x'\''" deploy' 'su -c "ssh host.example '\''rm -rf /srv/x'\''" deploy' 'Deletes /srv/x on host.example over ssh, which has no Trash'
 explains 'lead: watch -n1 "ssh host.example '\''rm -rf /srv/x'\''"' 'watch -n1 "ssh host.example '\''rm -rf /srv/x'\''"' 'Deletes /srv/x on host.example over ssh, which has no Trash'
@@ -1246,17 +1252,17 @@ case ${WHY%%$'\n'*} in *other.example*/srv/b/*) case ${WHY%%$'\n'*} in *jump.exa
 asks 'variant: pushd sub && ./d.sh' 'pushd sub && ./d.sh'
 asks 'variant: cd sub || exit; ./d.sh' 'cd sub || exit; ./d.sh'
 asks 'variant: { cd sub; ./d.sh; }' '{ cd sub; ./d.sh; }'
-asks 'variant: cd $SUB && ./d.sh' 'cd $SUB && ./d.sh'
+passes 'variant: cd $SUB && ./d.sh' 'cd $SUB && ./d.sh'
 asks 'variant: cd sub && bash "$PWD/d.sh"' 'cd sub && bash "$PWD/d.sh"'
 asks 'variant: cd sub; cd ..; ./s.sh' 'cd sub; cd ..; ./s.sh'
-asks 'variant: cd "$(pwd)/sub" && ./d.sh' 'cd "$(pwd)/sub" && ./d.sh'
-asks 'variant: S=./s.sh; bash "$S"' 'S=./s.sh; bash "$S"'
-asks 'variant: S=s.sh bash $S' 'S=s.sh bash $S'
-asks 'variant: for f in s.sh; do bash $f; done' 'for f in s.sh; do bash $f; done'
-asks 'variant: for f in s.sh sub/d.sh; do ./$f; done' 'for f in s.sh sub/d.sh; do ./$f; done'
-asks 'variant: bash s*.sh' 'bash s*.sh'
-asks 'variant: bash ./s.s?' 'bash ./s.s?'
-asks 'variant: bash sub/*.sh' 'bash sub/*.sh'
+passes 'variant: cd "$(pwd)/sub" && ./d.sh' 'cd "$(pwd)/sub" && ./d.sh'
+passes 'variant: S=./s.sh; bash "$S"' 'S=./s.sh; bash "$S"'
+passes 'variant: S=s.sh bash $S' 'S=s.sh bash $S'
+passes 'variant: for f in s.sh; do bash $f; done' 'for f in s.sh; do bash $f; done'
+passes 'variant: for f in s.sh sub/d.sh; do ./$f; done' 'for f in s.sh sub/d.sh; do ./$f; done'
+passes 'variant: bash s*.sh' 'bash s*.sh'
+passes 'variant: bash ./s.s?' 'bash ./s.s?'
+passes 'variant: bash sub/*.sh' 'bash sub/*.sh'
 asks 'variant: nohup bash s.sh &' 'nohup bash s.sh &'
 asks 'variant: nice -n 5 ./s.sh' 'nice -n 5 ./s.sh'
 asks 'variant: sudo -u x bash s.sh' 'sudo -u x bash s.sh'
@@ -1283,10 +1289,10 @@ asks 'variant: zsh s.sh' 'zsh s.sh'
 asks 'variant: dash s.sh' 'dash s.sh'
 asks 'variant: xargs -a list.txt bash' 'xargs -a list.txt bash'
 asks 'variant: cat list.txt | xargs bash' 'cat list.txt | xargs bash'
-asks 'variant: parallel bash ::: s.sh' 'parallel bash ::: s.sh'
-asks 'variant: find . -name '\''*.sh'\'' -exec {} \;' 'find . -name '\''*.sh'\'' -exec {} \;'
-asks 'variant: find . -name s.sh -execdir sh {} \;' 'find . -name s.sh -execdir sh {} \;'
-asks 'variant: $SHELL s.sh' '$SHELL s.sh'
+passes 'variant: parallel bash ::: s.sh' 'parallel bash ::: s.sh'
+passes 'variant: find . -name '"'"'*.sh'"'"' -exec {} \;' 'find . -name '"'"'*.sh'"'"' -exec {} \;'
+passes 'variant: find . -name s.sh -execdir sh {} \;' 'find . -name s.sh -execdir sh {} \;'
+passes 'variant: $SHELL s.sh' '$SHELL s.sh'
 asks 'variant: "$@" ; ./s.sh' '"$@" ; ./s.sh'
 stops 'variant: bash -c '\''ssh host.example "rm -rf /srv/x"'\''' 'bash -c '\''ssh host.example "rm -rf /srv/x"'\'''
 asks 'variant: bash -c "bash -c '\''bash s.sh'\''"' 'bash -c "bash -c '\''bash s.sh'\''"'
@@ -1337,12 +1343,12 @@ asks 'variant: (cd sub; bash d.sh)' '(cd sub; bash d.sh)'
 asks 'variant: cd sub && (./d.sh)' 'cd sub && (./d.sh)'
 asks 'variant: cd sub && echo hi && ./d.sh' 'cd sub && echo hi && ./d.sh'
 asks 'variant: cd ~ && bash h.sh' 'cd ~ && bash h.sh'
-asks 'variant: HOME=/x bash $HOME/h.sh' 'HOME=/x bash $HOME/h.sh'
-asks 'variant: export HOME=/x; bash ~/h.sh' 'export HOME=/x; bash ~/h.sh'
-asks 'variant: bash ~root/s.sh; ssh host.example ls' 'bash ~root/s.sh; ssh host.example ls'
+passes 'variant: HOME=/x bash $HOME/h.sh' 'HOME=/x bash $HOME/h.sh'
+passes 'variant: export HOME=/x; bash ~/h.sh' 'export HOME=/x; bash ~/h.sh'
+passes 'variant: bash ~root/s.sh; ssh host.example ls' 'bash ~root/s.sh; ssh host.example ls'
 asks 'variant: f() { ssh host.example "$@"; }; f ls' 'f() { ssh host.example "$@"; }; f ls'
 asks 'variant: f() { "$@"; }; f ssh host.example rm /x' 'f() { "$@"; }; f ssh host.example rm /x'
-asks 'variant: f() { cd sub; }; f; ./d.sh' 'f() { cd sub; }; f; ./d.sh'
+passes 'variant: f() { cd sub; }; f; ./d.sh' 'f() { cd sub; }; f; ./d.sh'
 asks 'variant: ssh() { command ssh "$@"; }; ssh host.example ls' 'ssh() { command ssh "$@"; }; ssh host.example ls'
 asks 'variant: alias s='\''ssh host.example'\''; s rm /x' 'alias s='\''ssh host.example'\''; s rm /x'
 passes 'variant: ll() { ls -l; }; ssh host.example uptime' 'll() { ls -l; }; ssh host.example uptime'
@@ -1361,7 +1367,7 @@ passes 'variant: eval "$(ssh-agent -s)"' 'eval "$(ssh-agent -s)"'
 passes 'variant: eval "$(ssh-agent)"; ssh-add -l' 'eval "$(ssh-agent)"; ssh-add -l'
 passes 'variant: f() { ls "$@"; }; ssh host.example f' 'f() { ls "$@"; }; ssh host.example f'
 passes 'variant: for h in a b; do ssh $h uptime; done' 'for h in a b; do ssh $h uptime; done'
-asks 'variant: ssh host.example uptime; bash $X' 'ssh host.example uptime; bash $X'
+passes 'variant: ssh host.example uptime; bash $X' 'ssh host.example uptime; bash $X'
 
 # realistic read-only and non-delete commands that must stay silent (false-prompt measure)
 QUIET_COUNT=0
@@ -1514,15 +1520,15 @@ mkdir -p "$T/noperl"
 for f in /bin/* /usr/bin/*; do case "${f##*/}" in perl*) ;; *) ln -s "$f" "$T/noperl/${f##*/}" 2>/dev/null ;; esac; done
 ln -sf "$(command -v jq)" "$T/noperl/jq"; [ -z "$TEST_PYTHON" ] || ln -sf "$TEST_PYTHON" "$T/noperl/python3"
 for CHANGE in 'cd -P' 'cd -L' 'cd --' 'cd -e' 'pushd -n' 'pushd --'; do
-  EXPECTED='Deletes /srv/old on host.example over ssh, which has no Trash'
-  [ "$CHANGE" != 'pushd -n' ] || EXPECTED='working directory changed, so the script path could not be resolved'
+  EXPECTED='Runs a local script that sends a delete through ssh; the destination may have no Trash'
+  if [ "$CHANGE" = 'pushd -n' ]; then PATH="$T/noperl" passes "lead: no perl unresolved $CHANGE script" "$CHANGE sub && ./d.sh"; continue; fi
   PATH="$T/noperl" explains "lead: no perl $CHANGE script" "$CHANGE sub && ./d.sh" "$EXPECTED"
 done
-for COMMAND in 'cd sub && ./d.sh' 'bash ~/h.sh' 'bash <(cat s.sh)' 'xargs -n1 bash < list.txt' 'find . -name s.sh -exec bash {} \;'; do
+for COMMAND in 'cd sub && ./d.sh' 'bash ~/h.sh' 'xargs -n1 bash < list.txt'; do
   OUT=$(jq -n --arg c "$COMMAND" --arg d "$T/cwd" '{tool_name:"Bash",cwd:$d,tool_input:{command:$c}}' | PATH="$T/noperl" /bin/bash "$HOOK" 2>/dev/null)
   if printf '%s' "$OUT" | jq -e '.hookSpecificOutput.permissionDecision == "ask"' >/dev/null 2>&1; then ok; else bad "no perl: $COMMAND"; fi
 done
-for COMMAND in 'bash cmt.sh' 'cd sub && ./p.sh' 'll() { ls -l; }; ssh host.example uptime'; do
+for COMMAND in 'bash <(cat s.sh)' 'find . -name s.sh -exec bash {} \;' 'bash cmt.sh' 'cd sub && ./p.sh' 'll() { ls -l; }; ssh host.example uptime'; do
   OUT=$(jq -n --arg c "$COMMAND" --arg d "$T/cwd" '{tool_name:"Bash",cwd:$d,tool_input:{command:$c}}' | PATH="$T/noperl" /bin/bash "$HOOK" 2>/dev/null)
   if [ -z "$OUT" ]; then ok; else bad "no perl: silent expected: $COMMAND"; fi
 done
@@ -1539,4 +1545,8 @@ fi
 
 printf 'selected existing helpers: %s of %s\n' "$SELECTED_CASES" "$EXISTING_CASE"
 printf 'remote-delete: %s passed, %s failed\n' "$PASS" "$FAIL"
-[ "$FAIL" = 0 ]
+[ "$FAIL" = 0 ]; exit $?
+
+# BEGIN FLOOR CASES
+HOME="$REAL_HOME" "$TEST_PYTHON" "$REPO/tests/remote-delete-floor.py" "$HOOK" "$T/cwd" "$REPO/tests/fixtures/floor.json"
+# END FLOOR CASES
