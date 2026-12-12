@@ -101,6 +101,8 @@ _RM_TOPLEVEL_TARGET='(^|[[:space:]])(\*|\.|\.\*|\.\/\*?|\/\*?|~\/?\*?|\$HOME\/?\
 # ; | & and newline all become segment boundaries; && and || yield an empty segment.
 while IFS= read -r _seg; do
   [ -n "$_seg" ] || continue
+  # Every match below contains literal rm; avoid one grep process per read-only segment.
+  [[ "$_seg" == *rm* ]] || continue
   # pad with a trailing space so end-of-segment behaves like a word boundary
   _seg="$_seg "
   if printf '%s' "$_seg" | grep -Eq "$_RM_INVOKED" \
@@ -1632,8 +1634,8 @@ _rd_trash_ready() { command -v rmtrash &>/dev/null; }      # the same condition 
 # Remote deletes and unresolved remote operations ask for permission: no remote Trash.
 # Parse literal commands and readable local input. Functions and aliases are not expanded
 # (one that can matter asks); a literal cd is followed for script paths, as are ~, $HOME and
-# $PWD. A transport reachable from the line (as a command, behind a launcher, in a script the
-# line runs or names) plus unresolved input, a parser failure, or the recursion limit asks.
+# $PWD. A typed transport plus unresolved input, a parser failure, or the recursion limit asks.
+# Local scripts contribute only same-logical-line lexical transport/delete matches.
 # Existing local real-delete denials still win.
 # Inspect ssh/autossh/mosh, sftp/lftp, pssh-style tools, curl on sftp/ftp URLs, docker over
 # ssh, deleting rsync operations, and tmux/screen input.
@@ -1641,13 +1643,17 @@ _rd_trash_ready() { command -v rmtrash &>/dev/null; }      # the same condition 
 # User startup files and SSH configuration are outside this command-text boundary.
 # ---------------------------------------------------------------------------
 _RD_LOCAL=0; _RD_REMOTE=0; _RD_CONTEXT=""
-[ "${MEGAVIBE_ALLOW_REAL_DELETE:-0}" != "1" ] && _rd_trash_ready && _rd_gate && _RD_LOCAL=1
+# Literal commit-message data cannot delete locally or run a script.
+_RD_MESSAGE='^[[:space:]]*git[[:space:]]+commit[[:space:]]+-m[[:space:]]+("[^"$`\\]*"|'"'"'[^'"'"']*'"'"')[[:space:]]*$'
+_RD_LITERAL=0
+[[ "$COMMAND" =~ $_RD_MESSAGE ]] && _RD_LITERAL=1
+[ "$_RD_LITERAL" = 0 ] && [ "${MEGAVIBE_ALLOW_REAL_DELETE:-0}" != "1" ] && _rd_trash_ready && _rd_gate && _RD_LOCAL=1
 # A linear literal-word prefilter avoids starting Python for transport-free
 # scripts. It over-approximates the files a line can run: every word and sub-word that
 # names a file, relative to the directory and to each directory a cd names (an unresolved
 # cd tries the parent and the subdirectories), with ~, $HOME, $PWD, simple NAME=value and
 # for-loop variables and globs expanded, and the words of such a file once more (a script
-# list). Python applies the exact analysis; findings count only where a transport is reachable.
+# list). Python resolves executed files and applies their lexical floor separately.
 # No command or file is evaluated. Reads are bounded to one MiB per file.
 _rd_local_script_has_transport() {
   _RD_CONTEXT=$(printf '%s' "$COMMAND" | RD_CWD="${_TRASH_CWD:-.}" perl -e '
@@ -1739,7 +1745,32 @@ _rd_local_script_has_transport() {
       return undef if !defined $b || index(substr($b, 0, 256), "\0") >= 0;
       return $b;
     }
-    sub hits { my ($b) = @_; return $b =~ /^(?![ \t]*#)(?:[^\n]*?(?:[;&|({`"\x27]|\$\(|\b(?:then|do|else|if|while|until|exec|sudo|env|command|nohup|time|xargs|watch)\s))?[ \t]*(?:\S*\/)?(?:ssh|sftp|lftp|rsync|tmux|mosh|screen|autossh)\b/m; }
+    sub hits {
+      my ($b) = @_;
+      $b =~ s/\\\r?\n//g;
+      my ($quote, $escape, $comment, $clean) = ("", 0, 0, "");
+      for (my $i = 0; $i < length($b); $i++) {
+        my $c = substr($b, $i, 1);
+        if ($c eq "\n") { $comment = 0; $escape = 0; }
+        elsif ($comment) { next; }
+        elsif ($escape) { $escape = 0; }
+        elsif ($c eq "\\" && $quote ne chr(39)) { $escape = 1; }
+        elsif (length($quote)) { $quote = "" if $c eq $quote; }
+        elsif ($c eq chr(39) || $c eq q{"}) { $quote = $c; }
+        elsif ($c eq "#" && ($i == 0 || substr($b, $i - 1, 1) =~ /\s/)) { $comment = 1; next; }
+        $clean .= $c;
+      }
+      my ($position, $quoted, $launcher) = (1, 0, 0);
+      while ($clean =~ /([;&|({`"\x27\n])|([^\s;&|({`"\x27\n]+)/g) {
+        if (defined $1) { $position = 1; $launcher = 0; $quoted = !$quoted if $1 eq chr(39) || $1 eq q{"}; next; }
+        my $w = $2;
+        return 1 if ($position || $quoted || $launcher) && $w =~ m{^(?:[^\s:]+/)?(?:ssh|autossh|mosh|sftp|lftp|rsync|tmux|screen|parallel-ssh|pssh|pscp|prsync|pslurp|pnuke|pdsh|pdcp|clush|dsh|rsh|remsh|mssh|cssh|csshx|assh)(?:$|[)\\])};
+        next if $position && ($w =~ /^[A-Za-z_]\w*=/ || $w =~ /^-/ || $w =~ /^\d+$/);
+        $position = $w =~ /^(?:then|do|else|if|while|until|exec|sudo|env|command|nohup|time|timeout|nice|xargs|watch|sshpass)$/;
+        $launcher = 1 if $position;
+      }
+      return 0;
+    }
     my %runb = map { $_ => 1 } qw(bash sh zsh ksh dash source . exec xargs parallel nohup sudo env time timeout);
     sub runnable { my ($p, $prev, $w) = @_; $prev = "" unless defined $prev; $prev =~ s{.*/}{}; return 1 if $runb{$prev} || $p =~ /\.(?:sh|bash|zsh|ksh|dash|command)$/; return ($w =~ m{[/\$]} && -x $p) ? 1 : 0; }
     sub cands {
@@ -1784,15 +1815,13 @@ _RD_PROBE=0; _RD_FILEHIT=0
 case $_TE in
   *ssh*|*ftp*|*rsync*|*tmux*|*mosh*|*screen*|*scp:*|*pdsh*|*pdcp*|*clush*|*rsh*|*remsh*|*dsh*) _RD_REMOTE=1 ;;
   *sh*|*/*|*source*|*'. '*)
-    if command -v perl &>/dev/null; then
+    if [ "$_RD_LITERAL" = 1 ]; then :
+    elif command -v perl &>/dev/null; then
       _rd_local_script_has_transport && { _RD_REMOTE=1; _RD_FILEHIT=1; }
     else
       _RD_PROBE=1
     fi ;;
 esac
-if ! command -v python3 &>/dev/null && [ "$_RD_PROBE" = 1 ]; then
-  _RD_REMOTE=1    # neither parser nor the literal-file prefilter is available
-fi
 _rd_remote_ask() {    # $1: host<TAB>finding<TAB>paths; $2: optional parser failure
   # This formatter never decides whether to ask. It describes the recognised facts,
   # keeping a short explanation separate from the detailed findings and command.
@@ -1821,6 +1850,8 @@ _rd_remote_ask() {    # $1: host<TAB>finding<TAB>paths; $2: optional parser fail
     (if $failure != "" then
        "Parser unavailable: could not check what this " + $transport + " command" +
        (if $transport == "tmux" or $transport == "screen" then " sends" else " to " + $host + " deletes" end) + "."
+     elif $first[1] == "code that deletes (local script lexical floor)" then
+       "Runs a local script that sends a delete through " + $transport + "; the destination may have no Trash."
      elif ($first[1] | deletion) and ($transport == "tmux" or $transport == "screen") then
        "Sends keystrokes to " + $transport + " window " + (if $pane == "" then "with an unresolved target" else $pane end) + " that include a delete."
      elif ($first[1] | test("^(rm|rmdir|unlink|shred|srm)( |$)")) and ($transport != "tmux" and $transport != "screen") then
@@ -1874,11 +1905,123 @@ _rd_remote_ask() {    # $1: host<TAB>finding<TAB>paths; $2: optional parser fail
   ' 2>/dev/null || printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"Uses a remote connection; the command could not be checked or its details displayed."}}'
   exit 0
 }
-if ! command -v python3 &>/dev/null && [ "$_RD_REMOTE" = 1 ]; then
+# The parser-independent floor reads only literal candidate paths. jq is already
+# required by this hook; awk keeps comment stripping linear even for large files.
+_rd_script_floor() {
+  local word prev='' base="${_TRASH_CWD:-.}" path first hit position=1 operand=0 candidate skip=0
+  while IFS= read -r word; do
+    case "$word" in
+      ';'|'&&'|'||'|'|'|'(' | ')') prev=''; position=1; operand=0; continue ;;
+    esac
+    if [ "$skip" = 1 ]; then skip=0; continue; fi
+    if [ "$prev" = cd ]; then
+      case "$word" in --|-[PLe]*) continue ;; esac
+    fi
+    candidate=$((position + 2 * operand))
+    if [ "$position" = 1 ]; then
+      case "${word##*/}" in
+        bash|sh|zsh|dash|ksh|source|.) operand=1; position=0; prev=$word; continue ;;
+        sudo|env|exec|command|nohup|time) prev=$word; continue ;;
+        *=*) prev=$word; continue ;;
+        -u|-g|-C|-h|-p|-n|-s|-k) skip=1; continue ;;
+        -*) continue ;;
+        *) operand=0 ;;
+      esac
+    fi
+    position=0
+    case "$word" in -*) ;; *) operand=0 ;; esac
+    case "$word" in
+      '~/'*) word="$HOME/${word:2}" ;;
+      '$HOME/'*) word="$HOME/${word:6}" ;;
+      '${HOME}/'*) word="$HOME/${word:8}" ;;
+      '$PWD/'*) word="$base/${word:5}" ;;
+      '${PWD}/'*) word="$base/${word:7}" ;;
+    esac
+    case "$word" in *'$'*|*'`'*|*'*'*|*'?'*|*'['*)
+      [ "$prev" != cd ] || base=''
+      prev="$word"; continue ;;
+    esac
+    case "$word" in /*) path=$word ;; *) path="$base/$word" ;; esac
+    if [ "$prev" = cd ]; then
+      if [ -n "$base" ] && [ -d "$path" ]; then base=$path; else base=''; fi
+      prev=''; continue
+    fi
+    if [ "$candidate" -gt 0 ] && [ -n "$base" ] && [ -f "$path" ] && [ -r "$path" ]; then
+      if [ "$candidate" -lt 2 ]; then
+        case "$word" in */*) [ -x "$path" ] || { prev="$word"; continue; } ;;
+          *) prev="$word"; continue ;; esac
+      fi
+      # Do not scan executable binaries as shell text.
+      if head -c 256 "$path" | jq -Rse 'contains("\u0000")' >/dev/null 2>&1; then
+        prev=$word; continue
+      fi
+      IFS= read -r first < "$path" || true
+      case "$first" in '#!'*)
+        [[ "$first" =~ (bash|sh|zsh|dash|ksh|fish|csh)([[:space:]]|$) ]] || { prev="$word"; continue; } ;;
+      esac
+      hit=$({ head -c 1048576 "$path"; printf '\n'; } | awk '
+        function whole(s, words) { return s ~ ("(^|[^[:alnum:]_.-])(" words ")([^[:alnum:]_.-]|$)") }
+        function inspect(s,    t,n,a,i,last,src,dst) {
+          t="ssh|autossh|mosh|sftp|lftp|rsync|tmux|screen|parallel-ssh|pssh|pscp|prsync|pslurp|pnuke|pdsh|pdcp|clush|dsh|rsh|remsh|mssh|cssh|csshx|assh"
+          if (!whole(s,t)) return
+          if (!(whole(s,"rm|rmdir|unlink|shred|srm|rimraf|rmtree|remove_tree|removeSync|emptyDirSync|unlinkSync|rmSync|rmdirSync|-delete|--remove-files|--remove-source-files|--remove-sent-files|--del|--delete(-before|-during|-delay|-after|-excluded|-missing-args)?") ||
+                s ~ /(os|Deno|File|FileUtils|fs|shutil)\.(remove|unlink|rmdir|removedirs|rm|delete|rmtree)/ ||
+                s ~ /\.(unlink|rmdir)\(/ ||
+                (whole(s,"git") && whole(s,"clean|worktree[[:space:]]+remove")) ||
+                (whole(s,"zip") && whole(s,"--move|-[[:alnum:]]*m[[:alnum:]]*")) ||
+                (whole(s,"sftp|lftp") && whole(s,"delete|mdelete|mrm|mrmdir")) ||
+                (s ~ /(^|[^[:alnum:]_.\/-])\/[[:alnum:]_-]+[[:space:]]/ && whole(s,"remove|delete|reset-configuration|erase|format")) || s ~ /:delete/)) return
+          # Plain rsync copies and pulls can delete only on the local side.
+          if (s ~ /^[[:space:]]*([^[:space:]:]+\/)?rsync[[:space:]]/ && s !~ /[$`;&|(){}"\047]/) {
+            n=split(s,a,/[[:space:]]+/); last=""; src=0; dst=0
+            for(i=1;i<=n;i++) if(a[i] !~ /^-/ && a[i] != "") {src=src || last ~ /:/; last=a[i]}
+            dst=last ~ /:/
+            if (!(s ~ /--del/ && dst) && !(s ~ /--remove-(source|sent)-files/ && src)) return
+          }
+          match(s,"(^|[^[:alnum:]_.-])(" t ")([^[:alnum:]_.-]|$)")
+          t=substr(s,RSTART,RLENGTH); sub(/^[^[:alnum:]_]/,"",t); sub(/[^[:alnum:]_-]$/,"",t)
+          print t; exit
+        }
+        { sub(/\r$/, ""); pending=pending $0
+          if (pending ~ /\\$/) {sub(/\\$/, "", pending); next}
+          clean=""; escape=0
+          for(i=1;i<=length(pending);i++) {
+            c=substr(pending,i,1)
+            if(escape) escape=0
+            else if(c=="\\" && quote!="\047") escape=1
+            else if(quote!="") {if(c==quote) quote=""}
+            else if(c=="\047" || c=="\"") quote=c
+            else if(c=="#" && (i==1 || substr(pending,i-1,1) ~ /[[:space:]]/)) break
+            clean=clean c
+          }
+          inspect(clean); pending=""
+        }
+      ')
+      if [ -n "$hit" ]; then
+        _RD_TOOL=$hit
+        _rd_remote_ask "?"$'\t'"code that deletes (local script lexical floor)"$'\t'"$word"
+      fi
+    fi
+    case "$word" in -c|--command) operand=0 ;; esac
+    prev=$word
+  done < <(printf '%s' "$COMMAND" | jq -Rrs '
+    scan("(?:[^\\s;|&()\"\u0027]+|\"[^\"]*\"|\u0027[^\u0027]*\u0027)+|&&|\\|\\||[;|()]") |
+    gsub("[\"\u0027]"; "")' 2>/dev/null)
+}
+if ! command -v python3 &>/dev/null; then
+  _rd_script_floor
+fi
+if ! command -v python3 &>/dev/null && [ "$_RD_REMOTE" = 1 ] && [ "$_RD_FILEHIT" = 0 ]; then
   _rd_remote_ask "?"$'\t'"parser unavailable; analysis INCOMPLETE" "missing"
 fi
 if command -v python3 &>/dev/null && [ "$_RD_LOCAL$_RD_REMOTE$_RD_PROBE" != 000 ]; then
-  read -r -d '' _RD_PY <<'PY' || true
+  # Still launch Python and require CHECKED, so parser failures retain the typed
+  # rule. A single literal message needs no shell tokenization or script scan.
+  if [ "$_RD_LITERAL" = 1 ]; then
+    _RD_PY=$'import sys\nORIG = sys.stdin.read()\nprint("CHECKED")'
+  else
+  # A descriptor-backed read avoids Bash reading the large parser one byte at a time.
+  exec 3<<'PY'
 import os, re, shlex, signal, sys
 
 # Coarse on purpose. Six review rounds of finer checks here each found new spellings, so
@@ -2373,6 +2516,11 @@ RSYNC_VAL = {"-e", "--rsh", "--exclude", "--include", "-f", "--filter", "--files
              "--only-write-batch", "--early-input", "--protocol", "--checksum-choice", "--compress-choice",
              "--log-file-format", "--max-delete", "--delay-updates-dir", "--files-from", "--from0-file", "--copy-as"}
 DEL_VERBS = {"rm", "rmdir", "unlink", "shred", "srm", "rimraf"}
+RSYNC_DELETE_OPTION = re.compile(r"^--del(ete(-(before|during|delay|after|excluded|missing-args))?)?$")
+RSYNC_SOURCE_OPTIONS = {"--remove-source-files", "--remove-sent-files"}
+ZIP_MOVE_OPTION = re.compile(r"^-[A-Za-z0-9]*m[A-Za-z0-9]*$")
+FIND_DELETE_OPTION = "-delete"
+TAR_REMOVE_OPTION = "--remove-files"
 HD_RE = r"(?<!<)<<(?!<)-?\s*(\\?[\x27\"]?)([^\s;|&<>()\x27\"]+)[\x27\"]?"
 REMOTE_FILE, MOVED = False, None      # read_local: a path on the other host; a relative path after a cd
 ESC = {";": "\x02", "(": "\x05", ")": "\x06"}      # escaped \; \( \): words of find, not shell operators
@@ -2906,8 +3054,8 @@ def rsync_dels(args):
         else: pos.append(args[j]); j += 1
     if any(a in ("--dry-run", "--list-only") or re.match(r"^-[A-Za-z]*n[A-Za-z]*$", a) for a in opts): return False, False, []
     args = opts
-    dest = any(re.match(r"^--del(ete(-(before|during|delay|after|excluded|missing-args))?)?$", a) for a in args)
-    src = "--remove-source-files" in args or "--remove-sent-files" in args
+    dest = any(RSYNC_DELETE_OPTION.match(a) for a in args)
+    src = bool(RSYNC_SOURCE_OPTIONS.intersection(args))
     return dest, src, pos
 
 
@@ -3178,7 +3326,7 @@ def script_dels(text, depth=0, inspect_unknown=True, outer_expansions=()):
             elif fed: paths.append("(names from stdin)")
             found.append((b, paths))
         elif b in ("find", "gfind"):
-            if "-delete" in args: found.append(("find -delete", [" ".join(w[i:])]))
+            if FIND_DELETE_OPTION in args: found.append(("find -delete", [" ".join(w[i:])]))
             for n, a in enumerate(args):
                 if a in ("-exec", "-execdir", "-ok", "-okdir"):
                     sub = []
@@ -3206,10 +3354,10 @@ def script_dels(text, depth=0, inspect_unknown=True, outer_expansions=()):
             here = (dest and len(pos) > 1 and not far(pos[-1])) or (src and any(not far(p) for p in pos[:-1]))
             if here and len(pos) > 1: found.append(("rsync with a deleting option", [" ".join(w[i:])]))
         elif b in ("tar", "gtar", "bsdtar"):
-            if any(a.startswith("--remove-files") for a in args):
+            if any(a.startswith(TAR_REMOVE_OPTION) for a in args):
                 found.append(("tar --remove-files (deletes what it archived)", [" ".join(w[i:])]))
         elif b == "zip":
-            if any(a == "--move" or re.match(r"^-[A-Za-z0-9]*m[A-Za-z0-9]*$", a) for a in args):
+            if any(a == "--move" or ZIP_MOVE_OPTION.match(a) for a in args):
                 found.append(("zip -m (deletes what it archived)", [" ".join(w[i:])]))
         elif b in ("su", "runuser", "flock"):
             for n, a in enumerate(args[:-1]):
@@ -3590,9 +3738,91 @@ def curl_quotes(args):
     return vals
 
 
-# A transport in command position (line start, after ; & | ( { ` " ' $( or a launcher word), never a prose
-# mention: logs and notes that say "tmux" made every line naming them a remote prompt (2026-12-11).
-TRANSPORT_FILE = re.compile(r"^(?![ \t]*#)(?:[^\n]*?(?:[;&|({`\"\x27]|\$\(|\b(?:then|do|else|if|while|until|exec|sudo|env|command|nohup|time|xargs|watch)\s))?[ \t]*(?:\S*/)?(?:ssh|sftp|lftp|rsync|tmux|mosh|screen|autossh)\b", re.M)
+# Candidate transports at command boundaries, in quoted payloads, or after launchers.
+# Neither this filter nor its Perl twin interprets script statements.
+def script_logical_lines(text):
+    """Linear comment stripping and continuation joining; heredocs are ordinary lines."""
+    text = text.replace("\r\n", "\n").replace("\\\n", "")
+    quote, escaped, comment, line = "", False, False, []
+    for c in text:
+        if c == "\n":
+            yield "".join(line)
+            line, comment, escaped = [], False, False
+            continue
+        if comment: continue
+        if escaped: escaped = False
+        elif c == "\\" and quote != "\x27": escaped = True
+        elif quote:
+            if c == quote: quote = ""
+        elif c in "\x27\"": quote = c
+        elif c == "#" and (not line or line[-1].isspace()):
+            comment = True
+            continue
+        line.append(c)
+    yield "".join(line)
+
+
+FLOOR_TRANSPORT_WORD = re.compile(r"(?<![\w.-])(?:" +
+    "|".join(sorted(TRANSPORT_NAMES | PSSH_LIKE, key=len, reverse=True)) + r")(?![\w.-])")
+FLOOR_DELETE_WORD = re.compile(r"(?<![\w.-])(?:" + "|".join(sorted(DEL_VERBS)) + r")(?![\w.-])")
+
+
+def script_transport_hit(text):
+    """Linear twin of the Perl candidate filter, never a permission decision."""
+    position, quoted, launcher = True, False, False
+    for line in script_logical_lines(text):
+        position, launcher = True, False
+        for token in re.findall(r"[;&|({`\"\x27]|[^\s;&|({`\"\x27]+", line):
+            if token in ";&|({`\"\x27":
+                position, launcher = True, False
+                if token in "\x27\"": quoted = not quoted
+                continue
+            word = token.rstrip(")\\")
+            if (position or quoted or launcher) and ":" not in word and os.path.basename(word) in TRANSPORT_NAMES | PSSH_LIKE:
+                return True
+            if position and (re.match(r"[A-Za-z_]\w*=", word) or word.startswith("-") or word.isdigit()): continue
+            position = word in {"then", "do", "else", "if", "while", "until", "exec", "sudo", "env", "command",
+                                "nohup", "time", "timeout", "nice", "xargs", "watch", "sshpass"}
+            launcher |= position
+    return False
+
+
+def local_script_findings(text):
+    """Only a literal transport and delete on the same logical line count.
+    No shell parser, variable resolution, recursion or uncertainty findings here.
+    """
+    for line in script_logical_lines(text):
+        transports = list(FLOOR_TRANSPORT_WORD.finditer(line))
+        if not transports: continue
+        words = re.findall(r"[\w./:-]+", line)
+        vocab = set(words)
+        destructive = bool(FLOOR_DELETE_WORD.search(line) or DEL_API.search(line)
+                           or FIND_DELETE_OPTION in vocab or TAR_REMOVE_OPTION in vocab
+                           or vocab & RSYNC_SOURCE_OPTIONS
+                           or any(RSYNC_DELETE_OPTION.match(w) for w in words))
+        # These helpers share the typed parser's option and git deletion vocabulary.
+        dest, src, pos = rsync_dels(words[words.index("rsync") + 1:]) if "rsync" in vocab else (False, False, [])
+        destructive |= dest or src
+        if "git" in vocab: destructive |= bool(remote_git(words[words.index("git") + 1:]))
+        if "zip" in vocab: destructive |= any(w == "--move" or ZIP_MOVE_OPTION.match(w) for w in words)
+        # Generic delete/remove words count only in file-transfer or menu contexts.
+        if vocab & {"sftp", "lftp"}: destructive |= bool(vocab & {"rm", "rmdir", "mrm", "mdelete", "delete", "mrmdir"})
+        if ":delete" in vocab or (any(re.fullmatch(r"/[^/.\s]+", w) for w in words)
+                and vocab & {"remove", "delete", "reset-configuration", "erase", "format"}): destructive = True
+        # A literal rsync pull or local copy deletes locally. Unresolved operands are
+        # not expanded; only a plainly local deleting side is excluded.
+        plain_rsync = re.match(r"^\s*(?:[^\s:]+/)?rsync\s", line) and not re.search(r"[$`;&|(){}\x27\"]", line)
+        if plain_rsync and {m.group() for m in transports} == {"rsync"} and (dest or src) and len(pos) > 1:
+            far = lambda p: is_remote(p) or p.startswith("rsync://")
+            if not ((dest and far(pos[-1])) or (src and any(far(p) for p in pos[:-1]))): continue
+        if destructive:
+            row = ("?", "code that deletes (local script lexical floor)", [line])
+            FINDING_TOOLS[finding_key(row)] = transports[0].group()
+            return [row]
+    return []
+
+
+LOCAL_SCRIPT_FINDINGS = []
 RUN_SUFFIX = (".sh", ".bash", ".zsh", ".ksh", ".dash", ".command")
 RUN_BEFORE = {"bash", "sh", "zsh", "ksh", "dash", "source", ".", "exec", "xargs", "parallel", "nohup", "sudo", "env", "time", "timeout"}
 
@@ -3697,7 +3927,7 @@ def files_hit(text, cwd):
             if not (run or lists): continue
             seen += 1
             if seen > 400: return True
-            if run and TRANSPORT_FILE.search(body): return True
+            if run and script_transport_hit(body): return True
             ws = body.split()[:200]
             for m, y in enumerate(ws):
                 for q in cands(y):
@@ -3707,7 +3937,7 @@ def files_hit(text, cwd):
                     if b2 is None or not runnable(q, ws[m - 1] if m else "", y): continue
                     seen += 1
                     if seen > 400: return True
-                    if TRANSPORT_FILE.search(b2): return True
+                    if script_transport_hit(b2): return True
     return False
 
 
@@ -4014,18 +4244,16 @@ def remote_findings(text, cwd, depth=0):
                     elif fed:      # xargs bash < list: every word is the script the shell is given
                         for name in t.split()[:200]:
                             t2 = read_local(name, cwd)
-                            if t2: out += remote_findings(t2, cwd, depth + 1)
-                            elif t2 is None: out.append(unreadable(name, cwd))
+                            if t2: LOCAL_SCRIPT_FINDINGS.extend(local_script_findings(t2))
                     elif t:
-                        out += remote_findings(t, cwd, depth + 1)
+                        if label.startswith("the file "): LOCAL_SCRIPT_FINDINGS.extend(local_script_findings(t))
+                        else: out += remote_findings(t, cwd, depth + 1)
             elif kind == "file" and cwd is not REMOTE_FILE:
                 t = read_local(source, cwd)
-                if t: out += remote_findings(t, cwd, depth + 1)
-                elif t is None: out.append(unreadable(source, cwd))
+                if t: LOCAL_SCRIPT_FINDINGS.extend(local_script_findings(t))
         elif "/" in w[i] and cwd is not REMOTE_FILE:
             t = local_executable(w[i], cwd)
-            if t: out += remote_findings(t, cwd, depth + 1)
-            elif t is None: out.append(unreadable(w[i], cwd))
+            if t: LOCAL_SCRIPT_FINDINGS.extend(local_script_findings(t))
         if b not in HANDLED and b not in DATA_CMDS:
             out += scan_args(args, cwd, depth)
         for row in out[before:]:
@@ -4043,13 +4271,14 @@ remote = []
 if REMOTE or os.environ.get("RD_PROBE") == "1":
     try:
         cwd = os.environ.get("RD_CWD", "")
-        filehit = os.environ.get("RD_FILEHIT") == "1" or (os.environ.get("RD_PROBE") == "1" and files_hit(ORIG, cwd))
-        remote = remote_findings(ORIG, cwd)
-        # Findings count only where a transport is reachable: one named as a command (or looked through
-        # a launcher), a function that holds one, or a local file this line names that uses one.
-        # A file hit counts only for a file the line can run whose text uses a transport as a command
-        # (files_hit); logs, notes and prose mentions do not (2026-12-11).
-        if not (TRANSPORTS or REACH[0] or filehit): remote = []
+        # A file hit only schedules analysis. It must not turn uncertainty in a
+        # transport-free typed command into an ask about a local script.
+        if REMOTE or files_hit(ORIG, cwd):
+            remote = remote_findings(ORIG, cwd)
+        # Typed uncertainty requires a typed transport. Local script findings
+        # are independent and contain only lexical floor matches.
+        if not (TRANSPORTS or REACH[0]): remote = []
+        remote += LOCAL_SCRIPT_FINDINGS
         REMOTE = bool(remote)
     except Exception:
         # The transport gate already fired. Any parser failure must ask.
@@ -4075,13 +4304,14 @@ if LOCAL:
         print("L\t" + clean(r, 400))
 print("CHECKED")
 PY
+  _RD_PY=$(cat <&3)
+  exec 3<&-
+  fi
   _RD_RC=0
   _RD_OUT=$(printf '%s' "$COMMAND" | RD_LOCAL=$_RD_LOCAL RD_REMOTE=$_RD_REMOTE RD_PROBE=$_RD_PROBE RD_FILEHIT=$_RD_FILEHIT RD_CWD="$_TRASH_CWD" python3 -c "$_RD_PY" 2>/dev/null) || _RD_RC=$?
-  if [ "$_RD_PROBE" = 1 ] && { [ "$_RD_RC" != 0 ] || [[ $_RD_OUT != *CHECKED ]]; }; then
-    _RD_REMOTE=1
-  fi
-  # A visible transport or one found in a local script makes any parser failure ask.
-  if { [ "$_RD_RC" != 0 ] || [[ $_RD_OUT != *CHECKED ]]; } && [ "$_RD_REMOTE" = 1 ]; then
+  # A failed parser still gets the local lexical floor before the typed fallback.
+  if [ "$_RD_RC" != 0 ] || [[ $_RD_OUT != *CHECKED ]]; then _rd_script_floor; fi
+  if { [ "$_RD_RC" != 0 ] || [[ $_RD_OUT != *CHECKED ]]; } && [ "$_RD_REMOTE" = 1 ] && [ "$_RD_FILEHIT" = 0 ]; then
     _rd_remote_ask "?"$'\t'"parser unavailable; analysis INCOMPLETE" "failed"
   fi
   _RD=""; _RD_R=""; _RD_TOOL=""
