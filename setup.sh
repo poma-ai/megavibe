@@ -1532,51 +1532,60 @@ if [ "$GEMINI_INSTALLED" -eq 1 ]; then
 fi
 
 # Playwright MCP
-register_playwright_mcp() {
-  # Re-register if args drift (legacy --no-sandbox, or missing --headless).
-  # `claude mcp get` exits 1 when not registered — || true keeps errexit/pipefail happy.
-  if command -v claude &>/dev/null; then
-    local current_args
-    current_args=$( (claude mcp get playwright 2>/dev/null || true) | awk -F': ' '/^  Args:/{sub(/^  Args: /,""); print; exit}' )
-    if [ -n "$current_args" ]; then
-      if echo "$current_args" | grep -q -- "--no-sandbox" || ! echo "$current_args" | grep -q -- "--headless"; then
-        warn "Playwright MCP args stale — re-registering (was: $current_args)"
-        claude mcp remove playwright 2>/dev/null || true
-      fi
-    fi
-  fi
+# A subshell run from $HOME: a project's own registration (.mcp.json or local scope) is then
+# neither read nor edited, and npx cannot pick up a project's Playwright.
+register_playwright_mcp() (
+  cd "$HOME"
+  # --browser chromium: the server's default is the Google Chrome channel.
+  local config="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" entry="" new=""
 
-  ensure_mcp playwright npx -y @playwright/mcp@latest --headless
-
-  # Ensure Playwright Chromium binary is installed. Skip if cache already has it
-  # — first install is ~170MB and several minutes; re-running on every setup
-  # made update feel like a 10-min hang.
-  local PW_CACHE="${PLAYWRIGHT_BROWSERS_PATH:-}"
-  if [ -z "$PW_CACHE" ]; then
-    case "$(uname -s)" in
-      Darwin) PW_CACHE="$HOME/Library/Caches/ms-playwright" ;;
-      *)      PW_CACHE="$HOME/.cache/ms-playwright" ;;
-    esac
-  fi
-
-  if ls "$PW_CACHE"/chromium-* "$PW_CACHE"/chromium_headless_shell-* 2>/dev/null | head -1 | grep -q .; then
-    skip "Playwright chromium browser"
-  else
-    echo "  Downloading Playwright Chromium (~170MB, may take several minutes)..."
-    # --yes: npx asks "Ok to proceed?" before fetching a package it has not
-    # cached, and with a terminal on stdin that question would sit behind the
-    # tail and stop an update.
-    if npx --yes playwright install chromium 2>&1 | tail -5; then
-      ok "Playwright chromium browser"
+  if [ -e "$config" ] && ! entry=$(jq -c '.mcpServers.playwright // empty' "$config" 2>/dev/null) \
+    && claude mcp get playwright &>/dev/null; then
+    warn "Playwright MCP: cannot read $config with jq — existing registration left alone"
+  elif [ -z "$entry" ]; then
+    # Not through ensure_mcp: its unscoped remove would take a local entry of $HOME.
+    if claude mcp get playwright &>/dev/null; then
+      ok "Playwright MCP server: a registration in another scope kept"
     else
-      warn "Could not install Playwright browsers — run: npx playwright install chromium"
+      claude mcp add --transport stdio --scope user playwright -- npx -y @playwright/mcp@latest --headless --browser chromium
+      ok "playwright MCP server"
+    fi
+  else
+    # Change only an unpinned @playwright/mcp entry that names no browser and nothing that brings
+    # one, and sets no PLAYWRIGHT_ variable; its command, other arguments and environment stay.
+    new=$(printf '%s' "$entry" | jq -c '
+      select(([.command] + (.args // []) | any(tostring | test("(^|/)@playwright/mcp(@latest)?$")))
+        and (any(.args[]?; test("^--(browser|executable-path|cdp-endpoint|config|extension)(=|$)")) | not)
+        and (any(.env // {} | keys[]; startswith("PLAYWRIGHT_")) | not))
+      | .args = ((.args // []) - ["--no-sandbox"]
+        | . + (if index("--headless") then [] else ["--headless"] end) + ["--browser", "chromium"])' 2>/dev/null) || new=""
+    if [ -z "$new" ]; then
+      ok "Playwright MCP server: existing registration kept"
+    elif ! claude mcp remove playwright -s user &>/dev/null; then
+      warn "Playwright MCP: could not replace the registration — left as it is"
+    elif claude mcp add-json --scope user playwright "$new"; then
+      ok "playwright MCP server now uses --browser chromium"
+    elif claude mcp add-json --scope user playwright "$entry"; then
+      warn "Playwright MCP: could not re-register — previous registration restored"
+    else
+      (umask 077; printf '%s\n' "$entry" > "$MEGAVIBE_HOME/playwright-mcp.removed.json")
+      warn "Playwright MCP: could not re-register or restore — the previous entry is in $MEGAVIBE_HOME/playwright-mcp.removed.json"
     fi
   fi
-}
+
+  # The server's own command installs the revision its own Playwright needs, and returns at
+  # once when that is present. Not piped: a first download must show its progress.
+  echo "  Checking Playwright Chromium (a first download takes several minutes; a warning from Playwright about npx is expected)..."
+  if npx -y @playwright/mcp@latest install-browser chromium; then
+    ok "Playwright chromium browser"
+  else
+    warn "Could not install the Playwright browser — run: npx -y @playwright/mcp@latest install-browser chromium"
+  fi
+)
 
 should_install_playwright() {
   if [ "$UPDATE_MODE" -eq 1 ]; then
-    command -v claude &>/dev/null && claude mcp get playwright &>/dev/null
+    command -v claude &>/dev/null && (cd "$HOME" && claude mcp get playwright &>/dev/null)
     return
   fi
   if [ "$NONINTERACTIVE_AUTO" -eq 1 ]; then
