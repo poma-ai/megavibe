@@ -130,6 +130,15 @@ asks|RemoteCommand option|ssh -o 'RemoteCommand=touch /tmp/x' 192.0.2.44 'jq "$f
 asks|docker env then other host|DOCKER_HOST=ssh://192.0.2.44 docker -H ssh://other.example exec app jq '$filter' /config/x.json|
 asks|docker env then context|DOCKER_HOST=ssh://192.0.2.44 docker -c other exec app jq '$filter' /config/x.json|
 passes|harmless options|ssh -o BatchMode=yes -o ConnectTimeout=5 -4 192.0.2.44 'jq "$filter" /config/x.json'|
+passes|docker container option -c|docker -H ssh://192.0.2.44 exec app jq -c '$filter' /config/x.json|
+passes|more harmless flags|ssh -A -C -N -o UserKnownHostsFile=/dev/null 192.0.2.44 'jq "$filter" /config/x.json'|
+passes|HOME in key path|ssh -i $HOME/.ssh/key 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|mosh abbreviated ssh option|mosh --ss='ssh -S /tmp/s' myhost.example -- jq '$filter' /config/x.json|
+asks|mosh abbreviated client option|mosh --cl=x myhost.example -- jq '$filter' /config/x.json|
+asks|identity from variable|ssh -i $K 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|identity from substitution|ssh -i "$(cat /tmp/k)" 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|timeout from variable|ssh -o ConnectTimeout=$T 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|HOME reassigned|HOME=/tmp/other ssh 192.0.2.44 'jq "$filter" /config/x.json'|
 CASES
   asks 'trusted: remote heredoc unchanged' $'ssh 192.0.2.44 bash <<\'EOF\'\njq "$filter" /config/x.json\nEOF' 'could not be resolved'
   asks 'trusted: local heredoc unchanged' $'bash <<\'EOF\'\nssh 192.0.2.44 \'jq "$filter" /config/x.json\'\nEOF' 'could not be resolved'

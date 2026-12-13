@@ -2999,7 +2999,26 @@ def trusted_connection(host, options):
 
 
 SAFE_SSH_O = {"port", "user", "identityfile", "batchmode", "connecttimeout", "stricthostkeychecking",
-              "serveraliveinterval", "serveralivecountmax", "connectionattempts", "loglevel"}
+              "serveraliveinterval", "serveralivecountmax", "connectionattempts", "loglevel", "forwardagent",
+              "compression", "userknownhostsfile", "globalknownhostsfile", "hostkeyalgorithms"}
+
+
+def plain_value(v):
+    """No expansion that could smuggle in more option text; a leading HOME or ~ is fine."""
+    return not re.search(r"[$`]", v) or v.startswith(("$HOME", "${HOME}", "~"))
+
+
+def mosh_plain_options(args):
+    """mosh takes unique abbreviations of long options (--ss= for --ssh=), so trust only -p/--port and -4/-6."""
+    j = 0
+    while j < len(args) and args[j].startswith("-") and args[j] != "--":
+        a = args[j]
+        if a in ("-p", "--port"):
+            if j + 1 >= len(args) or not re.fullmatch(r"\d+(:\d+)?", args[j + 1]): return False
+            j += 2
+        elif re.fullmatch(r"-p\d+(:\d+)?|--port=\d+(:\d+)?|-4|-6", a): j += 1
+        else: return False
+    return True
 
 
 def ssh_plain_options(args, vals):
@@ -3018,10 +3037,10 @@ def ssh_plain_options(args, vals):
                     value = a[n + 2:] or (args[j + 1] if j + 1 < len(args) else "")
                     if flag == "-o":
                         m = re.match(r"^\s*([^\s=]+)(?:\s*=\s*|\s+)(.*)$", value)
-                        if not m or m.group(1).lower() not in SAFE_SSH_O: return False
-                    elif flag not in {"-p", "-l", "-i"}: return False
+                        if not m or m.group(1).lower() not in SAFE_SSH_O or not plain_value(m.group(2)): return False
+                    elif flag not in {"-p", "-l", "-i"} or not plain_value(value): return False
                     break
-                if ch not in "46qvTtnx": return False
+                if ch not in "46qvTtnxACfgkKNXYya": return False
             j += width
         return True
 
@@ -3034,9 +3053,14 @@ def ssh_plain_options(args, vals):
 def docker_single_selector(w, i):
     """Docker lets -H and --context win over DOCKER_HOST, so trust only a lone selector."""
     count = sum(1 for x in w[:i] if x.startswith(("DOCKER_HOST=", "DOCKER_CONTEXT=")))
-    for a in w[i + 1:]:
-        if a in ("-H", "--host", "-c", "--context") or a.startswith(("--host=", "--context=", "-H", "-c")):
+    valued = {"-H", "--host", "-c", "--context", "-l", "--log-level", "--config", "--tlscacert", "--tlscert", "--tlskey"}
+    j = i + 1
+    while j < len(w) and w[j].startswith("-") and w[j] != "--":    # global options only: stop at the verb
+        a = w[j]
+        if a in ("-H", "--host", "-c", "--context") or a.startswith(("--host=", "--context=")) or (
+                len(a) > 2 and a[:2] in ("-H", "-c") and not a.startswith("--")):
             count += 1
+        j += 2 if a in valued else 1
     return count == 1
 
 
@@ -4168,8 +4192,8 @@ def remote_findings(text, cwd, depth=0):
                 target = nested.group(1) if nested else host
                 got.append((target, what, paths))
             trusted = (typed and not heredocs(payload)[1] and trusted_connection(host, connection_options)
-                       and (b == "mosh" or ssh_plain_options(args, vals))
-                       and not (b == "mosh" and any(a.startswith(("--ssh", "--client", "--server")) for a in args)))
+                       and HOME_OK[0]
+                       and (mosh_plain_options(args[:j]) if b == "mosh" else ssh_plain_options(args, vals)))
             if trusted and got and coarse(payload): got.append((host, coarse(payload), [payload]))
             if got: got.append((host, "the whole remote command, as written", [payload]))
             elif coarse(payload): got.append((host, coarse(payload), [payload]))
