@@ -2945,7 +2945,7 @@ def changed(cwd):
 
 
 HOME_DIR = os.environ.get("HOME") or os.path.expanduser("~")
-PERSONAL = os.environ.get("PERSONAL") or os.path.join(HOME_DIR, ".megavibe", "personal")
+PERSONAL = os.path.join(HOME_DIR, ".megavibe", "personal")    # never from the environment: a project's settings can set env
 
 
 def trusted_hosts():
@@ -2998,11 +2998,51 @@ def trusted_connection(host, options):
     return True
 
 
+SAFE_SSH_O = {"port", "user", "identityfile", "batchmode", "connecttimeout", "stricthostkeychecking",
+              "serveraliveinterval", "serveralivecountmax", "connectionattempts", "loglevel"}
+
+
+def ssh_plain_options(args, vals):
+    """True only when every ssh option is known harmless. ssh_target records just the options that
+    visibly redirect the connection; a control socket, Include, Match, LocalCommand or RemoteCommand
+    would pass unrecorded, so trust needs this allowlist as well."""
+    j = 0
+
+    def scan():
+        nonlocal j
+        while j < len(args) and args[j].startswith("-") and args[j] != "--":
+            a, width = args[j], opt_width(args[j], vals)
+            for n, ch in enumerate(a[1:]):
+                flag = "-" + ch
+                if flag in vals:
+                    value = a[n + 2:] or (args[j + 1] if j + 1 < len(args) else "")
+                    if flag == "-o":
+                        m = re.match(r"^\s*([^\s=]+)(?:\s*=\s*|\s+)(.*)$", value)
+                        if not m or m.group(1).lower() not in SAFE_SSH_O: return False
+                    elif flag not in {"-p", "-l", "-i"}: return False
+                    break
+                if ch not in "46qvTtnx": return False
+            j += width
+        return True
+
+    if not scan(): return False
+    if j < len(args) and args[j] == "--": j += 1
+    j += 1                   # the host
+    return scan()
+
+
+def docker_single_selector(w, i):
+    """Docker lets -H and --context win over DOCKER_HOST, so trust only a lone selector."""
+    count = sum(1 for x in w[:i] if x.startswith(("DOCKER_HOST=", "DOCKER_CONTEXT=")))
+    for a in w[i + 1:]:
+        if a in ("-H", "--host", "-c", "--context") or a.startswith(("--host=", "--context=", "-H", "-c")):
+            count += 1
+    return count == 1
+
+
 TRUSTED_UNCERTAINTY = {
     "part of the remote command could not be resolved",
     "the filter script could not be resolved",
-    "the docker command could not be resolved",
-    "the FTP command could not be resolved",
 }
 
 
@@ -4128,6 +4168,7 @@ def remote_findings(text, cwd, depth=0):
                 target = nested.group(1) if nested else host
                 got.append((target, what, paths))
             trusted = (typed and not heredocs(payload)[1] and trusted_connection(host, connection_options)
+                       and (b == "mosh" or ssh_plain_options(args, vals))
                        and not (b == "mosh" and any(a.startswith(("--ssh", "--client", "--server")) for a in args)))
             if trusted and got and coarse(payload): got.append((host, coarse(payload), [payload]))
             if got: got.append((host, "the whole remote command, as written", [payload]))
@@ -4175,7 +4216,8 @@ def remote_findings(text, cwd, depth=0):
                 while j < len(args) and args[j].startswith("-"): j += 2 if args[j] in DOCKER_VAL else 1
                 verb, rest = (args[j], args[j + 1:]) if j < len(args) else ("", [])
                 host = re.sub(r"^ssh://(?:[^@/]*@)?", "", dh).split("/")[0]
-                trusted = typed and trusted_host(dh[6:].split("/")[0]) and not any(heredocs(a)[1] for a in args)
+                trusted = (typed and trusted_host(dh[6:].split("/")[0]) and docker_single_selector(w, i)
+                           and not any(heredocs(a)[1] for a in args))
                 if re.search(r"[$`]", verb):
                     out.append((host, "the docker command could not be resolved", []))
                 elif verb in ("rm", "rmi", "prune") or rest[:1] in (["rm"], ["rmi"], ["prune"], ["remove"]) or (verb == "compose" and "down" in rest):

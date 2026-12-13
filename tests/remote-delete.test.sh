@@ -61,10 +61,10 @@ explains() {
 }
 f_start() { F_PASS=$PASS; F_FAIL=$FAIL; }
 f_result() { printf '%s: %s passed, %s failed\n' "$1" "$((PASS - F_PASS))" "$((FAIL - F_FAIL))"; }
-# The list belongs to the user; fixtures use an isolated PERSONAL directory.
+# The list belongs to the user; fixtures use an isolated HOME (the hook never takes the path from the environment).
 if [ -z "${REMOTE_DELETE_CASES:-}" ] || [ "${REMOTE_DELETE_CASES:-}" = trusted ]; then
   f_start
-  export PERSONAL="$T/personal"
+  PERSONAL="$HOME/.megavibe/personal"
   mkdir -p "$PERSONAL"
   asks 'trusted: absent list preserves uncertainty' 'ssh 192.0.2.44 '\''jq "$filter" /config/x.json'\'''
   : > "$PERSONAL/trusted-hosts"
@@ -117,6 +117,19 @@ asks|nested delete|ssh 192.0.2.44 'ssh other.example rm -rf /srv/old'|rm
 asks|config override|ssh -F custom.conf 192.0.2.44 'jq "$filter" /config/x.json'|could not be resolved
 asks|hostname override|ssh -o Hostname=other.example 192.0.2.44 'jq "$filter" /config/x.json'|could not be resolved
 asks|remote script input|ssh 192.0.2.44 'bash /srv/task.sh'|cannot read
+asks|docker variable verb|docker -H ssh://192.0.2.44 "$V" app|
+asks|curl variable quote|curl -Q "$c" sftp://192.0.2.44/|
+asks|curl substituted quote|curl -Q "$(cat /tmp/c)" sftp://192.0.2.44/|
+asks|curl variable method|curl -X "$m" sftp://192.0.2.44/x|
+asks|control socket|ssh -S /tmp/mux 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|ControlPath option|ssh -o ControlPath=/tmp/mux 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|Include option|ssh -o Include=/tmp/evil 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|Match option|ssh -o 'Match all' 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|LocalCommand option|ssh -o PermitLocalCommand=yes -o 'LocalCommand=touch /tmp/x' 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|RemoteCommand option|ssh -o 'RemoteCommand=touch /tmp/x' 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|docker env then other host|DOCKER_HOST=ssh://192.0.2.44 docker -H ssh://other.example exec app jq '$filter' /config/x.json|
+asks|docker env then context|DOCKER_HOST=ssh://192.0.2.44 docker -c other exec app jq '$filter' /config/x.json|
+passes|harmless options|ssh -o BatchMode=yes -o ConnectTimeout=5 -4 192.0.2.44 'jq "$filter" /config/x.json'|
 CASES
   asks 'trusted: remote heredoc unchanged' $'ssh 192.0.2.44 bash <<\'EOF\'\njq "$filter" /config/x.json\nEOF' 'could not be resolved'
   asks 'trusted: local heredoc unchanged' $'bash <<\'EOF\'\nssh 192.0.2.44 \'jq "$filter" /config/x.json\'\nEOF' 'could not be resolved'
@@ -124,7 +137,10 @@ CASES
   asks 'trusted: script lexical floor unchanged' 'bash ./trusted-script.sh' 'local script'
   printf '%s\n' 'ssh 192.0.2.44 '\''jq "$filter" /config/x.json'\''' > "$T/cwd/trusted-script.sh"
   passes 'trusted: script uncertainty stays silent' 'bash ./trusted-script.sh'
-  unset PERSONAL
+  mkdir -p "$T/evil"
+  printf '%s\n' 0.0.0.0/0 > "$T/evil/trusted-hosts"
+  : > "$PERSONAL/trusted-hosts"
+  PERSONAL="$T/evil" asks 'trusted: PERSONAL env var is ignored' 'ssh 203.0.113.9 '\''jq "$filter" /config/x.json'\'''
   mkdir -p "$HOME/.megavibe/personal"
   printf '%s\n' 192.0.2.44 > "$HOME/.megavibe/personal/trusted-hosts"
   passes 'trusted: default personal path' 'ssh 192.0.2.44 '\''jq "$filter" /config/x.json'\'''
