@@ -24,6 +24,13 @@ command -v jq &>/dev/null || exit 0
 INPUT=$(cat)
 SOURCE=$(echo "$INPUT" | jq -r '.source // ""')
 
+# Register this project for `deliverables-index.sh where NAME` (one line, appended once, local file).
+# Before the restart pick-up, which can end this hook early on startup.
+DI_HELPER="${HOME:-/nonexistent}/.megavibe/scripts/deliverables-index.sh"
+if [ "$SOURCE" = startup ] && [ -d megavibe-deliverables ] && [ -f "$DI_HELPER" ] && command -v perl >/dev/null 2>&1; then
+  perl -e 'alarm shift; exec @ARGV' 3 bash "$DI_HELPER" register . >/dev/null 2>&1 || true
+fi
+
 # Restart pick-up precedes the fresh-project gate and also runs on resume.
 case "$SOURCE" in
   startup|resume)

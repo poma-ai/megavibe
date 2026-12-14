@@ -11,7 +11,7 @@
 #           is what keeps an unattended session alive; a warning here goes to the user NOW
 #   sessions: `sessions.sh --status` (live sessions whose launcher session ended; pids only), silent when none
 #   usage:  both subscriptions' weekly windows (N% used, the projection for the end of
-#           the window, time to reset) and `usage-route.sh balance` when it has a preference
+#           the window, time to reset) and the per-unit pick (`usage-route.sh pick`)
 #   github: per repo, inside the window: PRs updated (author named; your own PRs left out),
 #           review requests addressed to you (always listed while open), reviews and issue /
 #           review comments by others. [bot] accounts left out; TICK_PEOPLE marked "!".
@@ -184,11 +184,12 @@ if [ -f "$UR" ]; then
   }
   cl=$(MEGAVIBE_ROUTER_PROVIDER=claude bash "$UR" status-pace --peek 2>/dev/null)
   cx=$(MEGAVIBE_ROUTER_PROVIDER=codex bash "$UR" status-pace --peek 2>/dev/null)
-  bal=$(bash "$UR" balance --peek 2>/dev/null); pref="${bal%%|*}"
+  pick=$(bash "$UR" pick --peek 2>/dev/null); pref="${pick%% *}"
   cff=$(MEGAVIBE_ROUTER_PROVIDER=claude bash "$UR" forecast 2>/dev/null)
   xff=$(MEGAVIBE_ROUTER_PROVIDER=codex bash "$UR" forecast 2>/dev/null)
   line="usage: $(fmt_status Claude "$cl" "${cff:-}") | $(fmt_status Codex "$cx" "${xff:-}")"
-  case "$pref" in claude|codex) line="$line | lean optional work on $pref" ;; esac
+  # the per-unit pick (usage-route.sh pick): the side and its rule, without the figures already on the line
+  case "$pref" in claude|codex) why="${pick#* }"; line="$line | pick: $pref (${why%% (*})" ;; esac
   say "$line"
 fi
 
