@@ -269,7 +269,7 @@
           },
           {
             "type": "command",
-            "command": ".claude/hooks/overlap-check.sh"
+            "command": ".claude/hooks/pr-review-overlap.sh"
           },
           {
             "type": "command",
@@ -291,10 +291,6 @@
           {
             "type": "command",
             "command": ".claude/hooks/block-permission-hooks.sh"
-          },
-          {
-            "type": "command",
-            "command": ".claude/hooks/overlap-check.sh"
           },
           {
             "type": "command",
