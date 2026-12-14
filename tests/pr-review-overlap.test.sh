@@ -43,6 +43,7 @@ PYTIME
 cat > "$T/bin/gh" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$GH_LOG"
+[ -z "${GH_PS:-}" ] || ps -axo command > "$GH_PS" 2>/dev/null || : > "$GH_PS.unavailable"
 if [ "${GH_IGNORE_TERM:-0}" = 1 ]; then
   trap '' TERM
   sleep 4
@@ -79,7 +80,123 @@ for selector in '42 -R acme/widget' 'https://github.com/acme/widget/pull/42' '';
   o=$(bash_ev p1 "gh pr comment $selector -b again" | run | ctx)
   check "resolved PR dedupe across selector: $selector" '[ -z "$o" ]'
 done
-check 'PR marker uses resolved owner/repo#number once' '[ "$(cat "$S/.pr-overlap-prs.p1")" = "acme/widget#42" ]'
+check 'PR marker uses resolved owner/repo#number once' '[ -d "$S/.pr-overlap-prs.p1.d/acme/widget#42" ] && [ "$(find "$S/.pr-overlap-prs.p1.d" -name "*#*" | wc -l | tr -d " ")" = 1 ]'
+
+# Regression cases for bounded command-shape matching (bodies are opaque).
+heredoc=$(cat <<'BODY'
+gh pr review 7 --comment -F - <<'REVIEW'
+The cost is $5.
+Keep `literal code` in the review.
+REVIEW
+BODY
+)
+: > "$GH_LOG"
+o=$(bash_ev heredoc "$heredoc" | run | ctx)
+check 'quoted heredoc with dollars/backticks nudges for PR 7' '[[ "$o" == *"PR overlap"* ]] && grep -qx "pr view 7 --json number,url,reviews,comments" "$GH_LOG"'
+o=$(bash_ev body-equals "gh pr review 42 --body='x'" | run | ctx)
+check 'adjacent body quotes nudge' '[[ "$o" == *"PR overlap"* ]]'
+o=$(bash_ev body-dollar 'gh pr review 42 -b "cost $5"' | run | ctx)
+check 'dollar in quoted body nudges' '[[ "$o" == *"PR overlap"* ]]'
+o=$(bash_ev api-quotes "gh api repos/acme/widget/pulls/42/reviews -f body='x'" | run | ctx)
+check 'gh api adjacent field quotes nudge' '[[ "$o" == *"PR overlap"* ]]'
+: > "$GH_LOG"
+o=$(bash_ev chained 'gh api user && gh pr review 42 --approve' | run | ctx)
+check 'first matching write after an API read nudges for PR 42' '[[ "$o" == *"PR overlap"* ]] && grep -qx "pr view 42 --json number,url,reviews,comments" "$GH_LOG"'
+help_case=0
+for cmd in 'gh pr review 42 --help' 'gh pr comment -h 42' 'gh api -X POST repos/acme/widget/pulls/42/comments --help'; do
+  : > "$GH_LOG"
+  help_case=$((help_case + 1))
+  o=$(bash_ev "help$help_case" "$cmd" | run)
+  check "help is silent and unmarked: $cmd" '[ -z "$o" ] && [ ! -s "$GH_LOG" ] && ! ls "$S"/.pr-overlap-*.help* >/dev/null 2>&1'
+done
+
+# Observe the worker's actual launch arguments even in sandboxes denying ps.
+# This limiter spy is used only for the fast privacy fixture; real deadline
+# behavior is exercised separately below with each available backend.
+mkdir -p "$T/argv-spy"
+cat > "$T/argv-spy/timeout" <<'ARGV'
+#!/bin/bash
+printf '%s\n' "$@" >> "$WORKER_ARGV"
+[ "$1" != --foreground ] || shift
+[ "$1 $2 $3 $4" = '-s KILL -k 1' ] || exit 1
+shift 4
+shift # seconds
+exec "$@"
+ARGV
+chmod +x "$T/argv-spy/timeout"
+o=$(bash_ev privacy 'gh pr review 42 --body overlap_body_privacy_sentinel' | PATH="$T/argv-spy:$PATH" WORKER_ARGV="$T/worker-argv" GH_PS="$T/processes" run | ctx)
+check 'worker launch arguments omit review body' '[[ "$o" == *"PR overlap"* ]] && grep -q -- --pr-worker "$T/worker-argv" && ! grep -q overlap_body_privacy_sentinel "$T/worker-argv"'
+if [ -e "$T/processes.unavailable" ]; then
+  printf 'SKIP: live process-list inspection unavailable; worker launch argv checked\n'
+else
+  check 'process list omits review body during worker execution' '[ -s "$T/processes" ] && ! grep -q overlap_body_privacy_sentinel "$T/processes"'
+fi
+
+# Both workers stay alive long enough to reach the old check/append race.
+bash_ev concurrent 'gh pr review 42 --approve' > "$T/concurrent.json"
+GH_SLEEP=0.15 run < "$T/concurrent.json" > "$T/concurrent-a" &
+a=$!
+GH_SLEEP=0.15 run < "$T/concurrent.json" > "$T/concurrent-b" &
+b=$!
+wait "$a"; wait "$b"
+o=$(cat "$T/concurrent-a" "$T/concurrent-b")
+check 'concurrent successful checks nudge exactly once' '[ "$(printf "%s" "$o" | jq -s length)" = 1 ]'
+
+# Generate and feed the large fixture through stdin, never through argv.
+elapsed=$(python3 - "$HOOK" "$P" <<'PYFAST'
+import json, subprocess, sys, time
+payload = json.dumps({"tool_name": "Bash", "session_id": "large", "cwd": sys.argv[2],
+                      "tool_input": {"command": "cat <<'EOF'\n" + "x" * (4 * 1024 * 1024) + "\nEOF"}}).encode()
+start = time.monotonic()
+p = subprocess.run(['/bin/bash', sys.argv[1]], cwd=sys.argv[2], input=payload,
+                   capture_output=True, timeout=6)
+assert p.returncode == 0 and not p.stdout and not p.stderr
+print(int((time.monotonic() - start) * 1000))
+PYFAST
+)
+o=""
+printf '4 MiB fast exit: %s ms\n' "$elapsed"
+check "4 MiB input without gh returns under 200 ms (${elapsed}ms)" '[ -n "$elapsed" ] && [ "$elapsed" -lt 200 ]'
+
+# Bounds and first-match behavior are intentional parts of the heuristic.
+: > "$GH_LOG"
+o=$(bash_ev first-write 'gh pr review 7 --approve && gh pr comment 42 --body x' | run | ctx)
+check 'only the first matching write is looked up' '[[ "$o" == *"PR overlap"* ]] && grep -qx "pr view 7 --json number,url,reviews,comments" "$GH_LOG" && ! grep -q "pr view 42" "$GH_LOG"'
+: > "$GH_LOG"
+o=$(bash_ev newline $'gh api user\ngh pr review 7 --approve' | run | ctx)
+check 'first write can follow a newline' '[[ "$o" == *"PR overlap"* ]] && grep -qx "pr view 7 --json number,url,reviews,comments" "$GH_LOG"'
+o=$(bash_ev bare 'gh pr review' | run | ctx)
+check 'bare review resolves current branch PR' '[[ "$o" == *"PR overlap"* ]] && grep -qx "pr view --json number,url,reviews,comments" "$GH_LOG"'
+o=$(bash_ev help-later 'gh pr review 42 --approve && gh api --help' | run | ctx)
+check 'help on a later command does not suppress the first write' '[[ "$o" == *"PR overlap"* ]]'
+
+# The input is valid JSON under 64 KiB; only the command prefix is inspected.
+padding=$(python3 -c 'print("x" * 9000, end="")')
+o=$(bash_ev long-body "gh pr review 42 --body='$padding'" | run | ctx)
+check 'body beyond 8 KiB does not hide a leading write' '[[ "$o" == *"PR overlap"* ]]'
+: > "$GH_LOG"
+o=$(bash_ev late-gh "echo $padding; gh pr review 42 --approve" | run)
+check 'write after 8 KiB is ignored' '[ -z "$o" ] && [ ! -s "$GH_LOG" ]'
+padding=$(python3 -c 'print("é" * 4200, end="")')
+o=$(bash_ev byte-bound "echo $padding; gh pr review 42 --approve" | run)
+check '8 KiB command bound counts bytes, not Unicode characters' '[ -z "$o" ] && [ ! -s "$GH_LOG" ]'
+
+for signal in '-X PATCH' '--method PUT' '--method=POST' '-XPOST' '-F body=x' '--field body=x' '--raw-field=body=x' '--input review.json'; do
+  signal_case=${signal_case:-0}; signal_case=$((signal_case + 1))
+  o=$(bash_ev "signal$signal_case" "gh api repos/acme/widget/pulls/42/comments $signal" | run | ctx)
+  check "API write signal: $signal" '[[ "$o" == *"PR overlap"* ]]'
+done
+: > "$GH_LOG"
+o=$(bash_ev no-signal 'gh api -X GET repos/acme/widget/pulls/42/reviews' | run)
+check 'API GET without a write signal is silent' '[ -z "$o" ] && [ ! -s "$GH_LOG" ]'
+
+# Old marker files still dedupe their keys without preventing new checks.
+printf 'acme/widget#42\n' > "$S/.pr-overlap-prs.legacy"
+o=$(bash_ev legacy 'gh pr review 42 --approve' | run | ctx)
+check 'legacy resolved-key marker is honored' '[ -z "$o" ]'
+printf 'acme/widget#7\n' > "$S/.pr-overlap-prs.legacy-new"
+o=$(bash_ev legacy-new 'gh pr review 42 --approve' | run | ctx)
+check 'legacy file permits checking another PR' '[[ "$o" == *"PR overlap"* ]] && [ -d "$S/.pr-overlap-prs.legacy-new.d/acme/widget#42" ]'
 
 # Both filesystem resolution and gh calls share the repository worker budget.
 pwd() { [ "${STALL_PR_PWD:-0}" = 1 ] && sleep 4; builtin pwd "$@"; }
@@ -87,15 +204,15 @@ cd() { [ "${STALL_PR_CD:-0}" = 1 ] && sleep 4; builtin cd "$@"; }
 export -f pwd cd
 ev=$(bash_ev pr-path "gh pr comment 42 -b x")
 STALL_PR_PWD=1 timed_run "$ev"
-check 'PR directory resolution is bounded and unmarked' '[ "$elapsed" -lt 2600 ] && [ -z "$o" ] && [ ! -s "$S/.pr-overlap-prs.pr-path" ]'
+check 'PR directory resolution is bounded and unmarked' '[ "$elapsed" -lt 2600 ] && [ -z "$o" ] && [ ! -e "$S/.pr-overlap-prs.pr-path.d" ]'
 STALL_PR_CD=1 timed_run "$ev"
-check 'PR cd is bounded and unmarked' '[ "$elapsed" -lt 2600 ] && [ -z "$o" ] && [ ! -s "$S/.pr-overlap-prs.pr-path" ]'
+check 'PR cd is bounded and unmarked' '[ "$elapsed" -lt 2600 ] && [ -z "$o" ] && [ ! -e "$S/.pr-overlap-prs.pr-path.d" ]'
 unset -f pwd cd
 o=$(printf '%s' "$ev" | run | ctx)
 check 'PR path timeout retries next time' '[[ "$o" == *"PR overlap"* ]]'
 ev=$(bash_ev pr-total "gh pr review 42 --approve")
 GH_SLEEP=1.2 timed_run "$ev"
-check 'PR calls share a two-second overall budget, with no marker' '[ "$elapsed" -lt 2600 ] && [ -z "$o" ] && [ ! -s "$S/.pr-overlap-prs.pr-total" ]'
+check 'PR calls share a two-second overall budget, with no marker' '[ "$elapsed" -lt 2600 ] && [ -z "$o" ] && [ ! -e "$S/.pr-overlap-prs.pr-total.d" ]'
 o=$(printf '%s' "$ev" | run | ctx)
 check 'PR overall timeout retries next time' '[[ "$o" == *"PR overlap"* ]]'
 
@@ -150,7 +267,7 @@ o=$(bash_ev fo "gh pr review --approve 12" | run | ctx)
 check 'flag before the number: PR 12 is looked up' 'grep -qx "pr view 12 --json number,url,reviews,comments" "$GH_LOG"'
 : > "$GH_LOG"
 o=$(bash_ev fo2 "gh pr comment -R acme/widget --body-file notes.md 7" | run | ctx)
-check 'value flags are skipped: PR 7 is looked up' 'grep -qx "pr view 7 -R acme/widget --json number,url,reviews,comments" "$GH_LOG"'
+check 'PR 7 within the next few words is looked up with its repo' 'grep -qx "pr view 7 -R acme/widget --json number,url,reviews,comments" "$GH_LOG"'
 
 : > "$GH_LOG"
 o=$(bash_ev quoted "printf '%s' 'please use gh pr comment 77'" | run)
@@ -160,7 +277,7 @@ o=$(bash_ev ampersand "gh pr comment 77 --body 'A & B'" | run)
 check 'quoted ampersand preserves PR 77' 'grep -qx "pr view 77 --json number,url,reviews,comments" "$GH_LOG"'
 ev=$(bash_ev hardkill "gh pr comment 77 --body ok")
 GH_IGNORE_TERM=1 MEGAVIBE_OVERLAP_GH_TIMEOUT=1 timed_run "$ev"
-check "SIGTERM-resistant gh is hard bounded and unmarked (${elapsed}ms)" '[ -z "$o" ] && [ "$elapsed" -lt 2500 ] && [ ! -s "$S/.pr-overlap-prs.hardkill" ]'
+check "SIGTERM-resistant gh is hard bounded and unmarked (${elapsed}ms)" '[ -z "$o" ] && [ "$elapsed" -lt 2500 ] && [ ! -e "$S/.pr-overlap-prs.hardkill.d" ]'
 o=$(bash_ev hardkill "gh pr comment 77 --body ok" | run | ctx)
 check 'hard timeout retries next time' '[[ "$o" == *"PR overlap"* ]]'
 
@@ -184,21 +301,22 @@ for backend in timeout gtimeout perl; do
   check "$backend kills a TERM-resistant process tree" '[ "$rc" -ne 0 ] && [ "$elapsed" -lt 2500 ]'
 done
 
-# The gh api endpoint alone decides: quoted bodies and later arguments cannot.
+# Deliberate regex limits: endpoint-shaped words can appear later in a segment.
 : > "$GH_LOG"
 o=$(bash_ev api-body "gh api -X POST repos/acme/widget/issues/9/labels -f body='see repos/acme/widget/pulls/42/reviews'" | run | ctx)
 check 'gh api: a PR endpoint inside a body does not count' '[ -z "$o" ] && [ ! -s "$GH_LOG" ]'
 o=$(bash_ev api-later "gh api graphql -f query=x repos/acme/widget/pulls/42/reviews" | run | ctx)
-check 'gh api: a PR path after the endpoint does not count' '[ -z "$o" ] && [ ! -s "$GH_LOG" ]'
+check 'gh api: endpoint-shaped later word counts (heuristic)' '[[ "$o" == *"PR overlap"* ]]'
+: > "$GH_LOG"
 o=$(bash_ev api-hdr "gh api -H 'X-Note: repos/acme/widget/pulls/42/reviews' -X POST user/keys -f k=v" | run | ctx)
 check 'gh api: a PR path in a header value does not count' '[ -z "$o" ] && [ ! -s "$GH_LOG" ]'
 o=$(bash_ev api-get "gh api --method GET repos/acme/widget/pulls/42/comments -f per_page=5" | run | ctx)
-check 'gh api: explicit GET with fields is a read' '[ -z "$o" ] && [ ! -s "$GH_LOG" ]'
+check 'gh api: a field is a write signal even alongside GET (heuristic)' '[[ "$o" == *"PR overlap"* ]]'
 o=$(bash_ev api-flagfirst "gh api --hostname github.com -H 'Accept: x' --method=POST /repos/acme/widget/pulls/42/comments -f body=x" | run | ctx)
-check 'gh api: value flags before the endpoint are skipped' '[[ "$o" == *"PR overlap"* ]] && grep -qx "pr view 42 -R acme/widget --json number,url,reviews,comments" "$GH_LOG"'
+check 'gh api: endpoint after flags is found' '[[ "$o" == *"PR overlap"* ]] && grep -qx "pr view 42 -R acme/widget --json number,url,reviews,comments" "$GH_LOG"'
 : > "$GH_LOG"
 o=$(bash_ev api-ph "gh api repos/{owner}/{repo}/pulls/42/reviews --input review.json" | run | ctx)
-check 'gh api: {owner}/{repo} placeholders leave the repo to gh' '[[ "$o" == *"PR overlap"* ]] && grep -qx "pr view 42 --json number,url,reviews,comments" "$GH_LOG"'
+check 'gh api: placeholders are outside literal endpoint shapes' '[ -z "$o" ] && [ ! -s "$GH_LOG" ]'
 
 # Fast exit: without "gh " the hook makes no jq call and writes nothing.
 cat > "$T/jq-spy" <<EOF
