@@ -139,6 +139,14 @@ asks|identity from variable|ssh -i $K 192.0.2.44 'jq "$filter" /config/x.json'|
 asks|identity from substitution|ssh -i "$(cat /tmp/k)" 192.0.2.44 'jq "$filter" /config/x.json'|
 asks|timeout from variable|ssh -o ConnectTimeout=$T 192.0.2.44 'jq "$filter" /config/x.json'|
 asks|HOME reassigned|HOME=/tmp/other ssh 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|prefix then expansion|X=' -o HostName=other.example'; ssh -i ~/k$X 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|HOME prefix then expansion|ssh -i $HOME$X 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|identity prefix with substitution|ssh -i ~/k$(printf x) 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|HOME reassigned docker|HOME=/tmp/other docker -H ssh://192.0.2.44 exec app jq '$filter' /config/x.json|
+passes|identity under tilde|ssh -i ~/.ssh/key 192.0.2.44 'jq "$filter" /config/x.json'|
+passes|identity under HOME braces|ssh -i "${HOME}/.ssh/key" 192.0.2.44 'jq "$filter" /config/x.json'|
+passes|more harmless ssh settings|ssh -o IdentitiesOnly=yes -o PubkeyAuthentication=yes 192.0.2.44 'jq "$filter" /config/x.json'|
+passes|docker debug flag|docker -D -H ssh://192.0.2.44 exec app jq -c '$filter' /config/x.json|
 CASES
   asks 'trusted: remote heredoc unchanged' $'ssh 192.0.2.44 bash <<\'EOF\'\njq "$filter" /config/x.json\nEOF' 'could not be resolved'
   asks 'trusted: local heredoc unchanged' $'bash <<\'EOF\'\nssh 192.0.2.44 \'jq "$filter" /config/x.json\'\nEOF' 'could not be resolved'

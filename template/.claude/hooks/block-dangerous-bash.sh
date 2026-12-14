@@ -3000,12 +3000,13 @@ def trusted_connection(host, options):
 
 SAFE_SSH_O = {"port", "user", "identityfile", "batchmode", "connecttimeout", "stricthostkeychecking",
               "serveraliveinterval", "serveralivecountmax", "connectionattempts", "loglevel", "forwardagent",
-              "compression", "userknownhostsfile", "globalknownhostsfile", "hostkeyalgorithms"}
+              "compression", "userknownhostsfile", "globalknownhostsfile", "hostkeyalgorithms", "identitiesonly",
+              "preferredauthentications", "tcpkeepalive", "addkeystoagent", "requesttty", "pubkeyauthentication"}
 
 
 def plain_value(v):
     """No expansion that could smuggle in more option text; a leading HOME or ~ is fine."""
-    return not re.search(r"[$`]", v) or v.startswith(("$HOME", "${HOME}", "~"))
+    return not re.search(r"[$`]", re.sub(r"^(\$HOME|\$\{HOME\}|~)(?=/|$)", "", v))
 
 
 def mosh_plain_options(args):
@@ -3060,7 +3061,9 @@ def docker_single_selector(w, i):
         if a in ("-H", "--host", "-c", "--context") or a.startswith(("--host=", "--context=")) or (
                 len(a) > 2 and a[:2] in ("-H", "-c") and not a.startswith("--")):
             count += 1
-        j += 2 if a in valued else 1
+        elif re.fullmatch(r"-[A-Za-z]{2,}", a) and re.search(r"[Hc]", a):    # bundled short flags such as -DH
+            count += 1
+        j += 2 if (a in valued or re.fullmatch(r"-[A-Za-z]+[Hc]", a)) else 1
     return count == 1
 
 
@@ -4240,7 +4243,7 @@ def remote_findings(text, cwd, depth=0):
                 while j < len(args) and args[j].startswith("-"): j += 2 if args[j] in DOCKER_VAL else 1
                 verb, rest = (args[j], args[j + 1:]) if j < len(args) else ("", [])
                 host = re.sub(r"^ssh://(?:[^@/]*@)?", "", dh).split("/")[0]
-                trusted = (typed and trusted_host(dh[6:].split("/")[0]) and docker_single_selector(w, i)
+                trusted = (typed and HOME_OK[0] and trusted_host(dh[6:].split("/")[0]) and docker_single_selector(w, i)
                            and not any(heredocs(a)[1] for a in args))
                 if re.search(r"[$`]", verb):
                     out.append((host, "the docker command could not be resolved", []))
@@ -4256,7 +4259,7 @@ def remote_findings(text, cwd, depth=0):
             if urls:
                 TRANSPORTS.append("curl")
                 host = re.sub(r"^\w+://(?:[^@/]*@)?", "", urls[0]).split("/")[0]
-                trusted = typed and all(url.startswith("sftp://") and trusted_host(
+                trusted = typed and HOME_OK[0] and all(url.startswith("sftp://") and trusted_host(
                     re.sub(r"^sftp://", "", url).split("/")[0]) for url in urls)
                 for v in curl_quotes(args):
                     m = re.match(r"^\s*[-+*]?\s*(rm|rmdir|dele|rmd|delete)\b\s*(.*)", v, re.I)
