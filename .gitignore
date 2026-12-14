@@ -27,6 +27,10 @@ build/
 /.claude/shared-memory-full.md
 /.claude/verify.sh
 /.claude/verify.sh.example
+/.claude/.gitignore
+
+# Launcher worktrees and review/sweep output (init.sh adds this to every project)
+/.megavibe-work/
 
 # Personal overrides (not shared)
 CLAUDE.local.md

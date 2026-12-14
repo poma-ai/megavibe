@@ -278,5 +278,27 @@ export STUB_SPRINT="$sprint
 $second"
 o=$(ev SessionStart | run | ctx)
 check 'both sprinting providers retain their complete instructions' '[[ "$o" == *"$sprint"* ]] && [[ "$o" == *"$second"* ]] && [[ "$o" != *"usage balance:"* ]]'
+# The picked side losing its room for optional work replaces the earlier lean advice (balance keeps naming the side).
+reset
+export STUB_BALANCE='claude|usage balance: lean sentence. Lean optional work (digests, exploration, second opinions) on the Claude subagents for equal task costs.'
+o=$(ev PreToolUse | run | ctx)
+check 'room: the lean advice is told' '[[ "$o" == *"Lean optional work"* ]]'
+export STUB_BALANCE='claude|usage balance: defer sentence. Neither subscription has room for optional work by this measure: defer it until a reset; a unit that must run goes to the Claude subagents.'
+o=$(ev PreToolUse | run | ctx)
+check 'room lost, same side: the defer advice replaces the lean advice' '[[ "$o" == *"defer it until a reset"* ]] && [[ "$(cat "$FLAG")" == *claude-defer* ]]'
+check 'room lost: told as a retraction, which is never cut' '[[ "$o" == *"usage router: The earlier balance advice no longer applies: the picked subscription has no room"* ]]'
+# room back, with complete sprint instructions filling the share: the change is still told (retractions are never cut)
+export STUB_SPRINT="$(printf 'claude|sprint|2.5|90|95|3|1.2|6h+24h||\ncodex|sprint|1.0|90|95|3|1.2|6h+24h||\n' | bash "$REPO/scripts/usage-route.sh" sprint-render)"   # two real sentences: they fill the share
+export STUB_BALANCE='claude|usage balance: lean sentence. Lean optional work (digests, exploration, second opinions) on the Claude subagents for equal task costs.'
+o=$(ev PreToolUse | run | ctx)
+check 'room back under a full sprint share: both sprint sentences and the protected change line are relayed' '[[ "$o" == *"lean optional work on the Claude subagents now"* ]] && [[ "$o" == *"usage sprint: Claude "* ]] && [[ "$o" == *"usage sprint: Codex "* ]]'
+export STUB_BALANCE='claude|usage balance: defer sentence. The picked subscription has no room for optional work by this measure: defer it until a reset; a unit that must run goes to the Claude subagents.'
+o=$(ev PreToolUse | run | ctx)
+o=$(ev PreToolUse | run | ctx)
+check 'room still lost: quiet' '[ -z "$o" ]'
+unset STUB_SPRINT; ev PreToolUse | run >/dev/null   # the sprint ending is its own message
+export STUB_BALANCE='-|'
+o=$(ev PreToolUse | run | ctx)
+check 'from defer to no reading: the earlier advice is retracted' '[[ "$o" == *"no longer applies"* ]]'
 printf 'usage-advisory: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

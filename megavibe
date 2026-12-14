@@ -1773,6 +1773,7 @@ fi
 # megavibe usage probe run|status: the Codex usage probe (scripts/usage-probe.sh); the PA's node runs it, see README.
 # megavibe usage forecast: elapsed-window forecasts and actual budgets for both subscriptions (usage-route.sh forecast).
 # megavibe usage sprint: the end-of-window sprint state for both subscriptions (usage-route.sh sprint), then the advice.
+# megavibe usage pick: which subscription the next unit of work goes to (usage-route.sh pick).
 # megavibe usage redeemed claude|codex [HH:MM|epoch]: record that a reset credit was redeemed (usage-route.sh redeemed).
 if [ "${1:-}" = "usage" ]; then
   shift
@@ -1799,6 +1800,11 @@ if [ "${1:-}" = "usage" ]; then
         done <<<"$_adv"
       fi
       printf '%s' "$_out"; [ -z "$_adv" ] || printf '%s\n' "$_adv"; exit 0 ;;
+    pick) [ -f "$_r" ] || { echo "megavibe usage: usage-route.sh not installed" >&2; exit 1; }
+      # --peek and a shape check: an older installed router has no pick mode and would run its default, state-writing one
+      _l=$(bash "$_r" pick --peek 2>/dev/null)
+      case "$_l" in "claude "*|"codex "*|"- "*) printf '%s\n' "$_l"; exit 0 ;;
+        *) echo "megavibe usage: $_r has no pick (an older install); run bash ~/.megavibe/setup.sh to update it" >&2; exit 1 ;; esac ;;
     redeemed) [ -f "$_r" ] || { echo "megavibe usage: usage-route.sh not installed" >&2; exit 1; }
       case "${2:-}" in claude|codex) ;; *) echo "usage: megavibe usage redeemed claude|codex [HH:MM today | epoch seconds]" >&2; exit 2 ;; esac
       _at="${3:-}"
@@ -1807,7 +1813,7 @@ if [ "${1:-}" = "usage" ]; then
           || { echo "megavibe usage: cannot read the time $3" >&2; exit 2; }
       fi
       MEGAVIBE_ROUTER_PROVIDER="$2" exec bash "$_r" redeemed ${_at:+"$_at"} ;;
-    *) echo "usage: megavibe usage probe {run [--every MIN]|status} | megavibe usage forecast | megavibe usage sprint | megavibe usage redeemed claude|codex [HH:MM|epoch]" >&2; exit 2 ;;
+    *) echo "usage: megavibe usage probe {run [--every MIN]|status} | megavibe usage forecast | megavibe usage pick | megavibe usage sprint | megavibe usage redeemed claude|codex [HH:MM|epoch]" >&2; exit 2 ;;
   esac
 fi
 
