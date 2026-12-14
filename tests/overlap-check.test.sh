@@ -106,6 +106,25 @@ o=$(bash_ev c4c "git -C $T/repoA -c core.hooksPath=/dev/null commit -m x" | run 
 check 'C4: git -C dir -c k=v commit' '[[ "$o" == *"Repo overlap"* ]]'
 o=$(bash_ev c4d "git --no-pager -C $T/repoC commit -m x" | run | ctx)
 check 'C4: other repo through options stays silent' '[ -z "$o" ]'
+# Directory flags belong only to the selected git invocation, before its subcommand.
+for flag in "-C $T/repoA" "--git-dir=$T/repoA/.git" "--work-tree=$T/repoA"; do
+  o=$(bash_ev dir-quote "git -C $T/repoB commit -m 'mention git $flag'" | run | ctx)
+  check "quoted $flag cannot redirect discovery" '[ -z "$o" ]'
+  o=$(bash_ev dir-later "git -C $T/repoB commit -m x; git $flag status" | run | ctx)
+  check "later $flag cannot redirect discovery" '[ -z "$o" ]'
+  rm -f "$P/.agent/LOGS"/.overlap-*.dir-quote "$P/.agent/LOGS"/.overlap-*.dir-later
+done
+o=$(write_ev env-write "$T/repoB/file.txt" | GIT_DIR="$T/repoA/.git" GIT_WORK_TREE="$T/repoA" run | ctx)
+check 'inherited git environment cannot redirect a Write' '[ -z "$o" ]'
+o=$(bash_ev env-bash "git -C $T/repoB commit -m x" | GIT_DIR="$T/repoA/.git" GIT_WORK_TREE="$T/repoA" run | ctx)
+check 'inherited git environment cannot redirect Bash discovery' '[ -z "$o" ]'
+o=$(bash_ev env-explicit "GIT_DIR=$T/repoA/.git GIT_WORK_TREE=$T/repoA git commit -m x" | GIT_DIR="$T/repoB/.git" run | ctx)
+check 'literal command git environment still selects its repository' '[[ "$o" == *"Repo overlap"* ]]'
+o=$(bash_ev dir-split "git --git-dir=$T/repoA/.git --work-tree=$T/repoB commit -m x" | run | ctx)
+check 'explicit git directory determines repository even with another work tree' '[[ "$o" == *"Repo overlap"* ]]'
+o=$(bash_ev dir-cache "git --git-dir=$T/repoA/.git --work-tree=$T/repoA commit -m x" | run | ctx)
+o=$(bash_ev dir-cache "git --git-dir=$T/repoB/.git --work-tree=$T/repoB commit -m x" | run | ctx)
+check 'explicit overrides in one cwd do not share a directory cache' '[ -z "$o" ] && grep -Fxq "$T/repoB/.git" "$P/.agent/LOGS/.overlap-repos.dir-cache"'
 # C20: UTF-8 names survive; control characters do not.
 live; U=$LAST; register "$U" other-u "$T/repoA" "$(printf '\303\251quipe \342\200\224 tab\001')"
 o=$(write_ev c20 "$T/repoA/u.txt" | run | ctx)
@@ -138,7 +157,11 @@ timed_run() {
   result=$(python3 - "$HOOK" "$P" "$1" <<'PYTIME'
 import subprocess, sys, time
 start = time.monotonic()
-p = subprocess.run(['/bin/bash', sys.argv[1]], cwd=sys.argv[2], input=sys.argv[3], text=True, capture_output=True)
+try:
+    p = subprocess.run(['/bin/bash', sys.argv[1]], cwd=sys.argv[2], input=sys.argv[3], text=True, capture_output=True, timeout=6)
+except subprocess.TimeoutExpired:
+    print(6000)
+    sys.exit(0)
 print(int((time.monotonic() - start) * 1000))
 sys.stdout.write(p.stdout)
 assert p.returncode == 0, 'advisory hook returned a failure'
@@ -146,6 +169,14 @@ PYTIME
 )
   { IFS= read -r elapsed; IFS= read -r -d '' o || true; } <<< "$result"
 }
+# Keep the regression bounded even against the old quadratic lexer.
+ev=$(bash_ev long-bash "$(python3 -c 'print("git status # " + "x" * (65536 - 13))')")
+timed_run "$ev"
+printf '64 KB Bash command: %s ms\n' "$elapsed"
+check '64 KB Bash command returns in under 200 ms' '[ "$elapsed" -lt 200 ] && [ -z "$o" ]'
+ev=$(bash_ev many-words "$(python3 -c 'print("git status " + "x " * 500)')")
+timed_run "$ev"
+check "1 KB of short words is cheap (${elapsed}ms)" '[ "$elapsed" -lt 200 ] && [ -z "$o" ]'
 for mode in all other late; do
   ev=$(write_ev "budget-$mode" "$T/repoA/f.txt")
   GIT_DELAY_MODE="$mode" timed_run "$ev"
@@ -248,6 +279,33 @@ check 'recent review by this account: nudge' '[[ "$o" == *"PR overlap: your GitH
 check 'the PR number reaches gh pr view' 'grep -qx "pr view 42 --json number,url,reviews,comments" "$GH_LOG"'
 o=$(bash_ev p1 "gh pr comment 42 -b again" | run | ctx)
 check 'same PR again in this session: silent' '[ -z "$o" ]'
+for selector in '42 -R acme/widget' 'https://github.com/acme/widget/pull/42' ''; do
+  o=$(bash_ev p1 "gh pr comment $selector -b again" | run | ctx)
+  check "resolved PR dedupe across selector: $selector" '[ -z "$o" ]'
+done
+check 'PR marker uses resolved owner/repo#number once' '[ "$(cat "$P/.agent/LOGS/.overlap-prs.p1")" = "acme/widget#42" ]'
+
+# Both filesystem resolution and gh calls share the repository worker budget.
+pwd() { [ "${STALL_PR_PWD:-0}" = 1 ] && sleep 4; builtin pwd "$@"; }
+cd() { [ "${STALL_PR_CD:-0}" = 1 ] && sleep 4; builtin cd "$@"; }
+export -f pwd cd
+ev=$(bash_ev pr-path "gh pr comment 42 -b x")
+STALL_PR_PWD=1 timed_run "$ev"
+check 'PR directory resolution is bounded and unmarked' '[ "$elapsed" -lt 2600 ] && [ -z "$o" ] && [ ! -s "$P/.agent/LOGS/.overlap-prs.pr-path" ]'
+STALL_PR_CD=1 timed_run "$ev"
+check 'PR cd is bounded and unmarked' '[ "$elapsed" -lt 2600 ] && [ -z "$o" ] && [ ! -s "$P/.agent/LOGS/.overlap-prs.pr-path" ]'
+unset -f pwd cd
+o=$(printf '%s' "$ev" | run | ctx)
+check 'PR path timeout retries next time' '[[ "$o" == *"PR overlap"* ]]'
+ev=$(bash_ev pr-total "gh pr review 42 --approve")
+GH_SLEEP=1.2 timed_run "$ev"
+check 'PR calls share a two-second overall budget, with no marker' '[ "$elapsed" -lt 2600 ] && [ -z "$o" ] && [ ! -s "$P/.agent/LOGS/.overlap-prs.pr-total" ]'
+o=$(printf '%s' "$ev" | run | ctx)
+check 'PR overall timeout retries next time' '[[ "$o" == *"PR overlap"* ]]'
+
+GH_PR_JSON=$(pr_json review me-user $((7 * 3600)))
+o=$(bash_ev hours08 "gh pr review 42 --approve" | MEGAVIBE_OVERLAP_HOURS=08 run 2>"$T/hours.err" | ctx)
+check '08 hours is decimal and emits no arithmetic error' '[[ "$o" == *"PR overlap"* ]] && [ ! -s "$T/hours.err" ]'
 
 GH_PR_JSON=$(pr_json review me-user $((10 * 3600)))
 o=$(bash_ev p2 "gh pr review 42 --approve" | run | ctx)
@@ -304,10 +362,9 @@ check 'quoted mention does not invoke gh' '[ -z "$o" ] && [ ! -s "$GH_LOG" ]'
 : > "$GH_LOG"
 o=$(bash_ev ampersand "gh pr comment 77 --body 'A & B'" | run)
 check 'quoted ampersand preserves PR 77' 'grep -qx "pr view 77 --json number,url,reviews,comments" "$GH_LOG"'
-start=$(now_ms)
-o=$(bash_ev hardkill "gh pr comment 77 --body ok" | GH_IGNORE_TERM=1 MEGAVIBE_OVERLAP_GH_TIMEOUT=1 run)
-elapsed=$(( $(now_ms) - start ))
-check 'SIGTERM-resistant gh is hard bounded and unmarked' '[ -z "$o" ] && [ "$elapsed" -lt 2500 ] && [ ! -s "$P/.agent/LOGS/.overlap-prs.hardkill" ]'
+ev=$(bash_ev hardkill "gh pr comment 77 --body ok")
+GH_IGNORE_TERM=1 MEGAVIBE_OVERLAP_GH_TIMEOUT=1 timed_run "$ev"
+check "SIGTERM-resistant gh is hard bounded and unmarked (${elapsed}ms)" '[ -z "$o" ] && [ "$elapsed" -lt 2500 ] && [ ! -s "$P/.agent/LOGS/.overlap-prs.hardkill" ]'
 o=$(bash_ev hardkill "gh pr comment 77 --body ok" | run | ctx)
 check 'hard timeout retries next time' '[[ "$o" == *"PR overlap"* ]]'
 

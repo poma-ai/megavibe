@@ -48,7 +48,6 @@ clean() {
   printf '%s' "$r"
 }
 tildify() { case "$1" in "$HOME"/*) printf '~%s' "${1#"$HOME"}" ;; *) printf '%s' "$1" ;; esac; }
-unquote() { local w=$1; w=${w#\"}; w=${w%\"}; w=${w#\'}; w=${w%\'}; case "$w" in "~"|"~/"*) w="$HOME${w#\~}" ;; esac; printf '%s' "$w"; }
 absdir() {  # $1 path, relative to $BASE; prints the nearest existing directory
   local p=$1
   case "$p" in /*) ;; *) p="$BASE/$p" ;; esac
@@ -56,76 +55,91 @@ absdir() {  # $1 path, relative to $BASE; prints the nearest existing directory
   [ -n "$p" ] && (cd "$p" 2>/dev/null && pwd -P)
 }
 
-# Directory a command acts in, relative to the event's cwd: a leading literal `cd DIR &&`, then git's
-# `-C DIR`, then `--work-tree DIR`, else `--git-dir DIR` (its parent when it is a `.git` directory).
+# Only parsed invocation options reach discovery; command bodies never do.
 command_dir() {
-  local d="" c re_cd='^[[:space:]]*cd[[:space:]]+([^[:space:];&|]+)[[:space:]]*&&'
-  local re_c='git[[:space:]](.*[[:space:]])?-C[[:space:]]+([^[:space:];&|]+)'
-  local re_wt='git[[:space:]](.*[[:space:]])?--work-tree(=|[[:space:]]+)([^[:space:];&|]+)'
-  local re_gd='git[[:space:]](.*[[:space:]])?--git-dir(=|[[:space:]]+)([^[:space:];&|]+)'
-  [[ "$COMMAND" =~ $re_cd ]] && d=$(unquote "${BASH_REMATCH[1]}")
-  if [ "$KIND" = repo ]; then
-    join() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s' "${d:-.}/$1" ;; esac; }
-    if [[ "$COMMAND" =~ $re_c ]]; then d=$(join "$(unquote "${BASH_REMATCH[2]}")"); fi
-    if [[ "$COMMAND" =~ $re_wt ]]; then d=$(join "$(unquote "${BASH_REMATCH[3]}")")
-    elif [[ "$COMMAND" =~ $re_gd ]]; then
-      d=$(join "$(unquote "${BASH_REMATCH[3]}")")
-      case "${d%/}" in */.git) d=$(dirname "${d%/}") ;; esac
-    fi
-  fi
-  case "$d" in *'$'*|*'`'*) d="" ;; esac
-  absdir "${d:-.}"
+  case "$CMD_DIR$CMD_GIT_DIR$CMD_WORK_TREE" in *'$'*|*'`'*) return 1 ;; esac
+  absdir "$CMD_DIR"
 }
 
-# A small literal-shell lexer. Quotes and escaped separators belong to their word;
-# only unquoted separators start a command. Never evaluate command text. Unsupported
-# shell syntax is skipped: this advisory need not understand a complete shell program.
+# Bounded literal words, not a shell interpreter. Skip commands over 1 KiB/64 words and
+# unsupported quoting/expansion. Total input cost is linear; all regex work is
+# on at most 1 KiB. Never evaluate command text.
 select_command() {
-  local text=$COMMAND ch quote="" word="" active=0 escape=0 i segment=""
-  local words=()
-  WORDS=(); KIND=""
-  for ((i=0; i<=${#text}; i++)); do
-    ch=${text:i:1}
-    if [ "$escape" = 1 ]; then word+="$ch"; escape=0; continue; fi
-    case "$quote" in
-      "'") if [ "$ch" = "'" ]; then quote=""; else word+="$ch"; fi; continue ;;
-      '"')
-        case "$ch" in '"') quote="" ;; '\') escape=1 ;; *) word+="$ch" ;; esac
-        continue ;;
-    esac
-    case "$ch" in
-      "'"|'"') quote=$ch; active=1 ;;
-      '\') escape=1; active=1 ;;
-      ' '|$'\t'|$'\r'|$'\n'|';'|'&'|'|'|'')
-        if [ "$active" = 1 ]; then words+=("$word"); word=""; active=0; fi
-        case "$ch" in ' '|$'\t'|$'\r') continue ;; esac
-        if [ "${#words[@]}" -gt 0 ]; then
-          if [ "${words[0]}" = gh ]; then
-            case "${words[1]:-} ${words[2]:-}" in
-              'pr review'|'pr comment') KIND=pr ;;
-              'api '*) KIND=api ;;
-              *) [ "${words[1]:-}" = api ] && KIND=api ;;
-            esac
-          elif [ "${words[0]}" = git ]; then
-            segment="${words[*]}"
-            [[ "$segment" =~ $GIT_RE ]] && KIND=repo
-          fi
-          if [ -n "$KIND" ]; then WORDS=("${words[@]}"); return 0; fi
-        fi
-        words=() ;;
-      '('|')'|'<'|'>'|'`') return 1 ;;
-      *) word+="$ch"; active=1 ;;
+  [ "${#COMMAND}" -le 1024 ] || return 1
+  local text=$COMMAND word sep i cd_dir=. nwords=0
+  local word_re="^[[:blank:]]*(\"[^\"\$\`\\\\]*\"|'[^']*'|[^[:space:]\"'\$\`\\\\;&|()<>]+)"
+  local sep_re='^[[:blank:]]*(&&|;|\|\||\||&|'$'\n'')'
+  while [ -n "$text" ]; do
+    WORDS=(); CMD_DIR=$cd_dir; CMD_WORK_TREE=""; CMD_GIT_DIR=""
+    while [[ "$text" =~ $word_re ]]; do
+      nwords=$((nwords + 1)); [ "$nwords" -le 64 ] || return 1
+      word=${BASH_REMATCH[1]}; text=${text:${#BASH_REMATCH[0]}}
+      # Adjacent quoted/unquoted fragments and escapes are intentionally skipped.
+      case "$text" in ''|[[:space:]]*|';'*|'&'*|'|'*) ;; *) return 1 ;; esac
+      case "$word" in
+        \"*\"|\'*\') word=${word:1:${#word}-2} ;;
+        '~'|'~/'*) word="$HOME${word#\~}" ;;
+      esac
+      WORDS+=("$word")
+    done
+    sep=""
+    if [[ "$text" =~ $sep_re ]]; then
+      sep=${BASH_REMATCH[1]}; text=${text:${#BASH_REMATCH[0]}}
+    elif [[ "$text" =~ ^[[:space:]]*$ ]]; then text=""
+    else return 1
+    fi
+    if [ "${WORDS[0]:-}" = cd ] && [ "${#WORDS[@]}" = 2 ] && [ "$sep" = '&&' ]; then
+      case "${WORDS[1]}" in /*) cd_dir=${WORDS[1]} ;; *) cd_dir="$cd_dir/${WORDS[1]}" ;; esac
+      continue
+    fi
+    i=0
+    while :; do
+      case "${WORDS[i]:-}" in
+        GIT_DIR=*) CMD_GIT_DIR=${WORDS[i]#*=} ;;
+        GIT_WORK_TREE=*) CMD_WORK_TREE=${WORDS[i]#*=} ;;
+        *) break ;;
+      esac
+      i=$((i + 1))
+    done
+    case "${WORDS[i]:-}" in
+      gh)
+        WORDS=("${WORDS[@]:i}")
+        case "${WORDS[1]:-} ${WORDS[2]:-}" in
+          'pr review'|'pr comment') KIND=pr; return 0 ;;
+          'api '*) KIND=api; return 0 ;;
+        esac ;;
+      git)
+        i=$((i + 1))
+        while [ "$i" -lt "${#WORDS[@]}" ]; do
+          word=${WORDS[i]}; i=$((i + 1))
+          case "$word" in
+            -C|--git-dir|--work-tree|-c|--namespace|--exec-path|--config-env)
+              [ "$i" -lt "${#WORDS[@]}" ] || return 1
+              case "$word" in
+                -C) case "${WORDS[i]}" in /*) CMD_DIR=${WORDS[i]} ;; *) CMD_DIR="$CMD_DIR/${WORDS[i]}" ;; esac ;;
+                --git-dir) CMD_GIT_DIR=${WORDS[i]} ;;
+                --work-tree) CMD_WORK_TREE=${WORDS[i]} ;;
+              esac
+              i=$((i + 1)) ;;
+            --git-dir=*) CMD_GIT_DIR=${word#*=} ;;
+            --work-tree=*) CMD_WORK_TREE=${word#*=} ;;
+            -*) ;;
+            commit) KIND=repo; return 0 ;;
+            worktree) [ "${WORDS[i]:-}" = add ] && { KIND=repo; return 0; }; break ;;
+            *) break ;;
+          esac
+        done ;;
     esac
   done
   return 1
 }
 
 repo_info() {  # One git call for the common directory, worktree root and branch.
-  local raw c top
-  raw=$(bounded 1 git -C "$1" rev-parse --git-common-dir --show-toplevel --abbrev-ref HEAD 2>/dev/null) || return $?
+  local raw c top dir=$1; shift
+  raw=$(bounded 1 git -C "$dir" "$@" rev-parse --git-common-dir --show-toplevel --abbrev-ref HEAD 2>/dev/null) || return $?
   { IFS= read -r c; IFS= read -r top; IFS= read -r INFO_BRANCH; } <<< "$raw" || return 1
   [ -n "$c" ] && [ -n "$top" ] || return 1
-  INFO_COMMON=$(cd "$1" 2>/dev/null && cd "$c" 2>/dev/null && pwd -P) || return 1
+  INFO_COMMON=$(cd "$dir" 2>/dev/null && cd "$c" 2>/dev/null && pwd -P) || return 1
   INFO_TOP=$(cd "$top" 2>/dev/null && pwd -P)
 }
 
@@ -139,7 +153,7 @@ bounded() {  # bounded SECS CMD...: run with a time limit, or not at all when no
   # some timeout implementations round a fractional kill-after up to a second.
   # Nested limiters must stay in the overall worker's process group, so its
   # deadline also kills children whose per-call deadline has not arrived yet.
-  [ "${REPO_WORKER:-0}" = 1 ] && foreground=--foreground
+  [ "${OVERLAP_WORKER:-0}" = 1 ] && foreground=--foreground
   if command -v timeout >/dev/null 2>&1; then timeout ${foreground:+$foreground} -s KILL -k 1 "$secs" "$@"
   elif command -v gtimeout >/dev/null 2>&1; then gtimeout ${foreground:+$foreground} -s KILL -k 1 "$secs" "$@"
   elif command -v perl >/dev/null 2>&1; then perl -MPOSIX=setsid -e '
@@ -149,7 +163,7 @@ bounded() {  # bounded SECS CMD...: run with a time limit, or not at all when no
     $SIG{ALRM} = sub { kill 9, -$pid unless $nested; kill 9, $pid; waitpid($pid, 0); exit 124; };
     alarm $secs; waitpid($pid, 0); my $status = $?; alarm 0;
     exit(($status & 127) ? 128 + ($status & 127) : $status >> 8);
-  ' "${REPO_WORKER:-0}" "$secs" "$@"
+  ' "${OVERLAP_WORKER:-0}" "$secs" "$@"
   else return 124
   fi
 }
@@ -164,9 +178,12 @@ repo_overlap() {
   fi
   [ -n "$target" ] || return 0
   dirs_file="$STATE/.overlap-dirs.$SID"
-  seen "$dirs_file" "$target" && return 0
+  [ -z "$CMD_GIT_DIR$CMD_WORK_TREE" ] && seen "$dirs_file" "$target" && return 0
   command -v git >/dev/null 2>&1 || return 0
-  repo_info "$target" || return 1
+  set --
+  [ -z "$CMD_GIT_DIR" ] || set -- "$@" "--git-dir=$CMD_GIT_DIR"
+  [ -z "$CMD_WORK_TREE" ] || set -- "$@" "--work-tree=$CMD_WORK_TREE"
+  repo_info "$target" "$@" || return 1
   common=$INFO_COMMON; top=$INFO_TOP
   repos_file="$STATE/.overlap-repos.$SID"
   case "$target$common$top" in *$'\n'*) return 1 ;; esac
@@ -256,24 +273,26 @@ pr_overlap() {
   case "$pr$repo" in *'$'*|*'`'*) return 0 ;; esac
   command -v gh >/dev/null 2>&1 || return 0
 
-  key="${repo:-$(tildify "$dir")}#${pr:-branch}"
-  seen "$STATE/.overlap-prs.$SID" "$key" && return 0
-
   local secs="${MEGAVIBE_OVERLAP_GH_TIMEOUT:-5}" login_file="$STATE/.overlap-ghlogin.$SID"
   [[ "$secs" =~ ^[1-9][0-9]?$ ]] || secs=5
   login=$(cat "$login_file" 2>/dev/null) || login=""
   if [ -z "$login" ]; then
     login=$(cd "$dir" && bounded "$secs" gh api user --jq .login 2>/dev/null </dev/null) || return 0
     [[ "$login" =~ ^[A-Za-z0-9-]+(\[bot\])?$ ]] || return 0
-    printf '%s\n' "$login" > "$login_file" 2>/dev/null || true
   fi
   local args=(pr view)
   [ -n "$pr" ] && args+=("$pr")
   [ -n "$repo" ] && args+=(-R "$repo")
   raw=$(cd "$dir" && bounded "$secs" gh "${args[@]}" --json number,url,reviews,comments 2>/dev/null </dev/null) || return 0
+  key=$(printf '%s' "$raw" | jq -er '
+    .number as $n | .url
+    | capture("^https://[^/]+/(?<owner>[^/]+)/(?<repo>[^/]+)/pull/(?<n>[0-9]+)$")
+    | select((.n | tonumber) == $n)
+    | "\(.owner | ascii_downcase)/\(.repo | ascii_downcase)#\(.n)"' 2>/dev/null) || return 0
+  seen "$STATE/.overlap-prs.$SID" "$key" && return 0
   local hours="${MEGAVIBE_OVERLAP_HOURS:-6}"
   [[ "$hours" =~ ^[0-9]+$ ]] || hours=6
-  since=$(( $(date +%s) - hours * 3600 ))
+  since=$(( $(date +%s) - 10#$hours * 3600 ))
   out=$(printf '%s' "$raw" | jq -r --arg me "$login" --argjson since "$since" '
     def ts: (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601);
     ([(.reviews // [])[] | select(.author.login == $me and (.submittedAt | type) == "string")
@@ -283,8 +302,8 @@ pr_overlap() {
     | map(. + {s: (.t | ts)}) | map(select(.s >= $since)) | sort_by(.s)
     | if length == 0 then empty
       else last as $l | "\($l.what) at \($l.t) (\(((now - $l.s) / 60) | floor) min ago; \(length) post(s) by this account in the window)" end' 2>/dev/null) || return 0
-  # Marked only after gh answered and the answer parsed: a failure or timeout checks again next time.
-  mark "$STATE/.overlap-prs.$SID" "$key"
+  # The parent publishes markers only after the entire worker finishes.
+  printf '%s\n' "$key" "$login"
   [ -n "$out" ] || return 0
   local num url
   num=$(printf '%s' "$raw" | jq -r '.number // ""' 2>/dev/null) || num=""
@@ -296,20 +315,24 @@ pr_overlap() {
 # All discovery, including filesystem probes, runs inside one hard deadline.
 # Buffer stdout and publish markers only after successful completion. A killed
 # worker cannot print a partial nudge or leave a checked-repository marker.
-if [ "${1:-}" = --repo-worker ]; then
+if [ "${1:-}" = --repo-worker ] || [ "${1:-}" = --pr-worker ]; then
   trap - ERR
-  REPO_WORKER=1
-  repo_overlap
+  OVERLAP_WORKER=1
+  # Discovery must describe each directory, not the hook launcher's repository.
+  # Explicit command assignments were already captured by select_command.
+  unset GIT_DIR GIT_WORK_TREE
+  if [ "$1" = --repo-worker ]; then repo_overlap
+  else WORDS=("${@:2}"); pr_overlap
+  fi
   exit $?
 fi
-REPO_WORKER=0
+OVERLAP_WORKER=0
 
 [ "${MEGAVIBE_OVERLAP_CHECK:-1}" = 0 ] && exit 0
 [ -d ".agent" ] || exit 0
 command -v jq &>/dev/null || exit 0
 
-INPUT=""
-IFS= read -r -d '' INPUT || true
+INPUT=$(cat)
 # Cheap prefilter on the raw JSON: nothing here can concern us without one of these.
 case "$INPUT" in
   *git*|*'gh '*|*file_path*) ;;
@@ -323,9 +346,11 @@ STATE=".agent/LOGS"
 re_sid='"session_id"[[:space:]]*:[[:space:]]*"([A-Za-z0-9._-]+)"'
 re_tool='"tool_name"[[:space:]]*:[[:space:]]*"(Write|Edit|MultiEdit)"'
 re_path='"file_path"[[:space:]]*:[[:space:]]*"(/[^"\\]*)"'
-if [[ "$INPUT" =~ $re_tool ]] && [[ "$INPUT" =~ $re_sid ]]; then
+# Large command bodies and file contents need not enter the fast-path regexes.
+FAST_INPUT=${INPUT:0:4096}
+if [[ "$FAST_INPUT" =~ $re_tool ]] && [[ "$FAST_INPUT" =~ $re_sid ]]; then
   fast_sid=${BASH_REMATCH[1]:0:12}
-  if [[ "$INPUT" =~ $re_path ]]; then
+  if [[ "$FAST_INPUT" =~ $re_path ]]; then
     fast_path=${BASH_REMATCH[1]}
     case "$fast_path" in
       *'/../'*|*'/./'*|*'//'*|*$'\n'*) ;;
@@ -348,25 +373,24 @@ fi
   IFS= read -r -d '' FILE_PATH
   IFS= read -r -d '' SESSION_ID
   IFS= read -r -d '' BASE
-} < <(jq -j '[.tool_name, .tool_input.command, .tool_input.file_path, .session_id, .cwd]
+} < <(jq -j '[.tool_name, (.tool_input.command | if type == "string" and length <= 1024 then . else "" end), .tool_input.file_path, .session_id, .cwd]
   | .[] | (if type == "string" then . else "" end), "\u0000"' <<< "$INPUT" 2>/dev/null) || exit 0
 SID=${SESSION_ID:0:12}
 case "$SID" in ''|.|..|*[!A-Za-z0-9._-]*) SID=default ;; esac
 [ -n "$BASE" ] || BASE=$PWD
-GIT_OPT='[[:space:]]+(-[cC][[:space:]]+[^[:space:];&|]+|--(git-dir|work-tree|namespace|exec-path|config-env)[[:space:]]+[^-[:space:];&|][^[:space:];&|]*|-[^[:space:];&|]+)'
-GIT_RE="(^|[;&|(!{[:space:]])git($GIT_OPT)*[[:space:]]+(commit|worktree[[:space:]]+add)([[:space:];&|)]|\$)"
-KIND=""; WORDS=()
+KIND=""; WORDS=(); CMD_DIR=.; CMD_WORK_TREE=""; CMD_GIT_DIR=""
 case "$TOOL_NAME" in
   Bash) [ -n "$COMMAND" ] && select_command || exit 0 ;;
   Write|Edit|MultiEdit) [ -n "$FILE_PATH" ] || exit 0; KIND=repo ;;
   *) exit 0 ;;
 esac
 mkdir -p "$STATE" 2>/dev/null || exit 0
+export STATE SID SESSION_ID BASE FILE_PATH KIND CMD_DIR CMD_WORK_TREE CMD_GIT_DIR
 
 case "$KIND" in
   repo)
     OWNER_PID=$PPID
-    export STATE SID SESSION_ID BASE FILE_PATH COMMAND KIND OWNER_PID
+    export OWNER_PID
     result=$(bounded 2 /bin/bash "$0" --repo-worker 2>/dev/null) || exit 0
     [ -n "$result" ] || exit 0
     {
@@ -375,11 +399,25 @@ case "$KIND" in
       IFS= read -r top
       message=$(cat)
     } <<< "$result"
-    mark "$STATE/.overlap-dirs.$SID" "$target"
+    # Explicit Git overrides need not match a later ordinary write in this directory.
+    if [ -z "$CMD_GIT_DIR$CMD_WORK_TREE" ]; then
+      mark "$STATE/.overlap-dirs.$SID" "$target"
+      [ -z "$top" ] || mark "$STATE/.overlap-prefixes.$SID" "$top"
+    fi
     mark "$STATE/.overlap-repos.$SID" "$common"
-    [ -z "$top" ] || mark "$STATE/.overlap-prefixes.$SID" "$top"
     [ -z "$message" ] || printf '%s\n' "$message"
     ;;
-  pr|api) pr_overlap ;;
+  pr|api)
+    result=$(bounded 2 /bin/bash "$0" --pr-worker "${WORDS[@]}" 2>/dev/null) || exit 0
+    [ -n "$result" ] || exit 0
+    {
+      IFS= read -r key
+      IFS= read -r login
+      message=$(cat)
+    } <<< "$result"
+    mark "$STATE/.overlap-prs.$SID" "$key"
+    printf '%s\n' "$login" > "$STATE/.overlap-ghlogin.$SID" 2>/dev/null || true
+    [ -z "$message" ] || printf '%s\n' "$message"
+    ;;
 esac
 exit 0
