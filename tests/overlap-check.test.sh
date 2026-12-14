@@ -1,7 +1,7 @@
 #!/bin/bash
 # /bin/bash tests/overlap-check.test.sh — overlap-check.sh: other live sessions in the same repository,
 # and this account's recent posts on a pull request. Fixtures only: scratch HOME, a scratch Claude session
-# registry (CLAUDE_CONFIG_DIR), throwaway git repos, `sleep` processes as live sessions, a stub gh on PATH.
+# registry (CLAUDE_CONFIG_DIR), throwaway git repos, `sleep` processes as live sessions, stub gh and ps on PATH.
 # Nothing touches the network.
 set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -18,6 +18,31 @@ export HOME="$T/home" CLAUDE_CONFIG_DIR="$T/claude"
 export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
 unset MEGAVIBE_OVERLAP_CHECK MEGAVIBE_OVERLAP_HOURS MEGAVIBE_OVERLAP_GH_TIMEOUT
 mkdir -p "$HOME/.megavibe" "$CLAUDE_CONFIG_DIR/sessions" "$T/bin"
+# Process identity is deterministic even when the host sandbox denies ps.
+cat > "$T/bin/ps" <<'EOF'
+#!/bin/bash
+[ "${PS_FAIL:-0}" = 1 ] && exit 1
+[ "${PS_EMPTY:-0}" = 1 ] && exit 0
+printf '  Mon Jan  1 00:00:00 2024  \n'
+EOF
+chmod +x "$T/bin/ps"
+export PATH="$T/bin:$PATH"
+export REAL_GIT; REAL_GIT=$(command -v git)
+cat > "$T/bin/git" <<'EOF'
+#!/bin/bash
+case "${GIT_DELAY_MODE:-}" in
+  all) sleep 0.6 ;;
+  other) case "$*" in *repoA-wt*) sleep 4 ;; esac ;;
+  late)
+    case "$*" in
+      *repoA-wt*) trap '' TERM; sleep 4 ;;
+      *) sleep 0.7 ;;
+    esac ;;
+  fail) exit 1 ;;
+esac
+exec "$REAL_GIT" "$@"
+EOF
+chmod +x "$T/bin/git"
 git config --global user.email "dev@example.test"; git config --global user.name dev   # EXAMPLE: fixture
 git config --global init.defaultBranch main
 mkrepo() { git init -q "$1" && git -C "$1" commit -q --allow-empty -m init; }
@@ -27,7 +52,7 @@ P="$T/proj"; mkdir -p "$P/.agent/LOGS"   # the session's own megavibe project
 
 live() { sleep 600 & PIDS+=("$!"); LAST=$!; }
 register() {  # register PID SESSION CWD NAME [PROCSTART]
-  jq -nc --argjson pid "$1" --arg sid "$2" --arg cwd "$3" --arg name "$4" --arg ps "${5:-}" \
+  jq -nc --argjson pid "$1" --arg sid "$2" --arg cwd "$3" --arg name "$4" --arg ps "${5-Mon Jan  1 00:00:00 2024}" \
     '{pid: $pid, sessionId: $sid, cwd: $cwd, name: $name, kind: "interactive"} + (if $ps == "" then {} else {procStart: $ps} end)' \
     > "$CLAUDE_CONFIG_DIR/sessions/$1.json"
 }
@@ -82,15 +107,69 @@ check 'C4: git -C dir -c k=v commit' '[[ "$o" == *"Repo overlap"* ]]'
 o=$(bash_ev c4d "git --no-pager -C $T/repoC commit -m x" | run | ctx)
 check 'C4: other repo through options stays silent' '[ -z "$o" ]'
 # C20: UTF-8 names survive; control characters do not.
-live; U=$LAST; register "$U" other-u "$T/repoA" "$(printf 'J\303\274rgen \342\200\224 tab\001')"
+live; U=$LAST; register "$U" other-u "$T/repoA" "$(printf '\303\251quipe \342\200\224 tab\001')"
 o=$(write_ev c20 "$T/repoA/u.txt" | run | ctx)
-check 'C20: UTF-8 name kept, control character dropped' '[[ "$o" == *"pid $U \"Jürgen  tab\""* ]]'
+check 'C20: UTF-8 name kept, control character dropped' '[[ "$o" == *"pid $U \"équipe  tab\""* ]]'
 
 o=$(write_ev s7 "$T/repoA/f.txt" | MEGAVIBE_OVERLAP_CHECK=0 run | ctx)
 check 'MEGAVIBE_OVERLAP_CHECK=0: silent' '[ -z "$o" ]'
 mkdir -p "$T/noagent"
 o=$(write_ev s8 "$T/repoA/f.txt" | RUN_DIR="$T/noagent" run | ctx)
 check 'outside a megavibe project: silent' '[ -z "$o" ]'
+
+# Regression: empty names must not move procStart into the name column.
+register "$STALE" other-stale "$T/repoA" "" "Thu Jan  1 00:00:00 2004"
+o=$(write_ev unnamed "$T/repoA/f.txt" | run | ctx)
+check 'unnamed reused PID is excluded' '[[ "$o" != *"pid $STALE "* ]]'
+register "$STALE" other-stale "$T/repoA" ""
+o=$(write_ev unnamed-live "$T/repoA/f.txt" | run | ctx)
+check 'unnamed live PID keeps its start time out of the label' '[[ "$o" == *"pid $STALE, branch main"* && "$o" != *"2024"* ]]'
+register "$STALE" other-stale "$T/repoA" "stale" "Thu Jan  1 00:00:00 2004"
+o=$(write_ev denied "$T/repoA/f.txt" | PS_FAIL=1 run | ctx)
+check 'denied ps is silent' '[ -z "$o" ]'
+o=$(write_ev emptyps "$T/repoA/f.txt" | PS_EMPTY=1 run | ctx)
+check 'empty ps is silent' '[ -z "$o" ]'
+
+# An overall deadline covers many individually quick calls and foreign directories.
+now_ms() { python3 -c 'import time; print(int(time.monotonic() * 1000))'; }
+# Time only the hook; fixture jq and a second Python startup are not hook cost.
+timed_run() {
+  local result
+  result=$(python3 - "$HOOK" "$P" "$1" <<'PYTIME'
+import subprocess, sys, time
+start = time.monotonic()
+p = subprocess.run(['/bin/bash', sys.argv[1]], cwd=sys.argv[2], input=sys.argv[3], text=True, capture_output=True)
+print(int((time.monotonic() - start) * 1000))
+sys.stdout.write(p.stdout)
+assert p.returncode == 0, 'advisory hook returned a failure'
+PYTIME
+)
+  { IFS= read -r elapsed; IFS= read -r -d '' o || true; } <<< "$result"
+}
+for mode in all other late; do
+  ev=$(write_ev "budget-$mode" "$T/repoA/f.txt")
+  GIT_DELAY_MODE="$mode" timed_run "$ev"
+  check "repository deadline ($mode, ${elapsed}ms): silent, bounded, no marker" \
+    '[ -z "$o" ] && [ "$elapsed" -lt 2600 ] && [ ! -s "$P/.agent/LOGS/.overlap-repos.budget-$mode" ]'
+  o=$(write_ev "budget-$mode" "$T/repoA/f.txt" | run | ctx)
+  check "repository deadline ($mode): next call retries" '[[ "$o" == *"Repo overlap"* ]]'
+done
+# A stalled builtin filesystem probe must share the same deadline too.
+pwd() {
+  if [ "${STALL_PROBE:-0}" = 1 ]; then
+    case "$PWD" in *repoA-wt) sleep 4 ;; esac
+  fi
+  builtin pwd "$@"
+}
+export -f pwd
+ev=$(write_ev fs-budget "$T/repoA/f.txt")
+STALL_PROBE=1 timed_run "$ev"
+check "foreign filesystem probe is bounded and unmarked (${elapsed}ms)" '[ -z "$o" ] && [ "$elapsed" -lt 2600 ] && [ ! -s "$P/.agent/LOGS/.overlap-repos.fs-budget" ]'
+unset -f pwd
+
+o=$(write_ev git-failure "$T/repoA/f.txt" | GIT_DELAY_MODE=fail run)
+o=$(write_ev git-failure "$T/repoA/f.txt" | run | ctx)
+check 'failed discovery does not cache a directory' '[[ "$o" == *"Repo overlap"* ]]'
 
 # Unrelated commands leave before jq: a jq that records its calls proves it.
 cat > "$T/bin/jq-spy" <<EOF
@@ -107,10 +186,41 @@ ev=$(bash_ev s9 "git status && ls")
 o=$(printf '%s' "$ev" | PATH="$T/spy:$PATH" run)
 check 'git command that writes nothing: silent' '[ -z "$o" ]'
 
+ev=$(write_ev input-parse "$T/elsewhere/new.txt")
+rm -f "$T/jq.log"
+o=$(printf '%s' "$ev" | PATH="$T/spy:$PATH" run)
+check 'cold input is parsed with one jq call' '[ -z "$o" ] && [ "$(wc -l < "$T/jq.log" | tr -d " ")" = 1 ]'
+
+# Cache hits in new subdirectories must avoid JSON parsing entirely.
+ev=$(write_ev hot "$T/repoA/first.txt")
+printf '%s' "$ev" | run >/dev/null
+ev=$(jq -nc --arg f "$T/repoA/new/sub/file.txt" --arg c "$P" '{session_id:"hot",cwd:$c,tool_name:"Edit",tool_input:{file_path:$f,old_string:"x",new_string:"y"}}')
+rm -f "$T/jq.log"
+o=$(printf '%s' "$ev" | PATH="$T/spy:$PATH" run)
+check 'cached Edit in a new subdirectory: silent and zero jq calls' '[ -z "$o" ] && [ ! -e "$T/jq.log" ]'
+export HOT_EVENT="$ev" HOT_PROJECT="$P" HOT_HOOK="$HOOK"
+avg=$(python3 - <<'PYTIME'
+import os, subprocess, time
+start = time.monotonic()
+for _ in range(5):
+    subprocess.run(['/bin/bash', os.environ['HOT_HOOK']], input=os.environ['HOT_EVENT'], text=True, cwd=os.environ['HOT_PROJECT'], stdout=subprocess.DEVNULL, check=True)
+print((time.monotonic() - start) * 1000 / 5)
+PYTIME
+)
+printf 'cached Edit average (5 calls): %s ms\n' "$avg"
+if [ -z "${CI:-}" ]; then
+  check 'five cached Edit calls average under 50 ms' 'python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) < 50 else 1)" "$avg"'
+fi
+
 # ------------------------------------------------------------------ PR overlap
 cat > "$T/bin/gh" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$GH_LOG"
+if [ "${GH_IGNORE_TERM:-0}" = 1 ]; then
+  trap '' TERM
+  sleep 4
+  exit 1
+fi
 [ -n "${GH_SLEEP:-}" ] && sleep "$GH_SLEEP"
 [ "${GH_FAIL:-0}" = 1 ] && { echo "gh: network down" >&2; exit 1; }
 case "$1 $2" in
@@ -188,8 +298,38 @@ check 'flag before the number: PR 12 is looked up' 'grep -qx "pr view 12 --json 
 o=$(bash_ev fo2 "gh pr comment -R acme/widget --body-file notes.md 7" | run | ctx)
 check 'value flags are skipped: PR 7 is looked up' 'grep -qx "pr view 7 -R acme/widget --json number,url,reviews,comments" "$GH_LOG"'
 
+: > "$GH_LOG"
+o=$(bash_ev quoted "printf '%s' 'please use gh pr comment 77'" | run)
+check 'quoted mention does not invoke gh' '[ -z "$o" ] && [ ! -s "$GH_LOG" ]'
+: > "$GH_LOG"
+o=$(bash_ev ampersand "gh pr comment 77 --body 'A & B'" | run)
+check 'quoted ampersand preserves PR 77' 'grep -qx "pr view 77 --json number,url,reviews,comments" "$GH_LOG"'
+start=$(now_ms)
+o=$(bash_ev hardkill "gh pr comment 77 --body ok" | GH_IGNORE_TERM=1 MEGAVIBE_OVERLAP_GH_TIMEOUT=1 run)
+elapsed=$(( $(now_ms) - start ))
+check 'SIGTERM-resistant gh is hard bounded and unmarked' '[ -z "$o" ] && [ "$elapsed" -lt 2500 ] && [ ! -s "$P/.agent/LOGS/.overlap-prs.hardkill" ]'
+o=$(bash_ev hardkill "gh pr comment 77 --body ok" | run | ctx)
+check 'hard timeout retries next time' '[[ "$o" == *"PR overlap"* ]]'
+
 o=$(bash_ev p12 "gh pr review 42 --approve" | MEGAVIBE_OVERLAP_CHECK=0 run | ctx)
 check 'MEGAVIBE_OVERLAP_CHECK=0: PR check silent' '[ -z "$o" ]'
+
+# Exercise each available timeout backend, including the stock macOS Perl fallback.
+sed -n '/^bounded()/,/^}/p' "$HOOK" > "$T/bounded.sh"
+cat > "$T/resist.sh" <<'EOF'
+trap '' TERM
+/bin/sleep 4
+EOF
+for backend in timeout gtimeout perl; do
+  limiter=$(command -v "$backend") || continue
+  mkdir -p "$T/limiter-$backend"
+  ln -s "$limiter" "$T/limiter-$backend/$backend"
+  start=$(now_ms)
+  PATH="$T/limiter-$backend" /bin/bash -c 'source "$1"; bounded 1 /bin/bash "$2"' bounded-test "$T/bounded.sh" "$T/resist.sh" >/dev/null 2>&1
+  rc=$?
+  elapsed=$(( $(now_ms) - start ))
+  check "$backend kills a TERM-resistant process tree" '[ "$rc" -ne 0 ] && [ "$elapsed" -lt 2500 ]'
+done
 
 check 'hook registered for Bash and for Write|Edit|MultiEdit' \
   'jq -e "[.hooks.PreToolUse[] | select(.matcher == \"Bash\" or .matcher == \"Write|Edit|MultiEdit\") | [.hooks[].command] | index(\".claude/hooks/overlap-check.sh\") != null] == [true, true]" "$REPO/template/.claude/settings.json" >/dev/null'
