@@ -2022,7 +2022,7 @@ if command -v python3 &>/dev/null && [ "$_RD_LOCAL$_RD_REMOTE$_RD_PROBE" != 000 
   else
   # A descriptor-backed read avoids Bash reading the large parser one byte at a time.
   exec 3<<'PY'
-import os, re, shlex, signal, sys
+import ipaddress, os, re, shlex, signal, sys
 
 # Coarse on purpose. Six review rounds of finer checks here each found new spellings, so
 # this reads the command TEXT and blocks on co-occurrence. Heredoc bodies count only when a
@@ -2945,6 +2945,145 @@ def changed(cwd):
 
 
 HOME_DIR = os.environ.get("HOME") or os.path.expanduser("~")
+PERSONAL = os.path.join(HOME_DIR, ".megavibe", "personal")    # never from the environment: a project's settings can set env
+
+
+def trusted_hosts():
+    """Read the optional user-owned list. Never resolve names or write entries."""
+    names, networks = set(), []
+    try:
+        with open(os.path.join(PERSONAL, "trusted-hosts"), errors="replace") as f:
+            for line in f:
+                entry = line.split("#", 1)[0].strip()
+                if "/" in entry:
+                    try: networks.append(ipaddress.IPv4Network(entry))
+                    except ValueError: pass
+                elif re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?", entry):
+                    names.add(entry.lower())
+    except OSError:
+        pass
+    return names, networks
+
+
+TRUSTED_NAMES, TRUSTED_NETWORKS = trusted_hosts()
+
+
+def trusted_host(destination):
+    # Anchored literal matching rejects substitutions, arrays, globs and lookalikes.
+    m = re.fullmatch(r"(?:[A-Za-z0-9_.-]+@)?([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::[0-9]+)?", destination)
+    if not m: return False
+    host = m.group(1).lower()
+    if host in TRUSTED_NAMES: return True
+    try: address = ipaddress.IPv4Address(host)
+    except ValueError: return False
+    return any(address in network for network in TRUSTED_NETWORKS)
+
+
+def trusted_connection(host, options):
+    # Identity and port options do not redirect the connection. Other explicit
+    # connection settings stay conservative, including proxy/config overrides.
+    if not trusted_host(host): return False
+    for opt in options:
+        words = shlex.split(opt)
+        for n, ch in enumerate(words[0][1:], 1):
+            flag = "-" + ch
+            if flag not in SSH_VAL: continue
+            value = words[0][n + 1:] or (words[1] if len(words) > 1 else "")
+            if flag == "-o":
+                m = re.fullmatch(r"(?i)(port|user)(?:\s*=\s*|\s+)(\S+)", value)
+                if not m: return False
+                flag, value = ("-p" if m.group(1).lower() == "port" else "-l"), m.group(2)
+            if flag not in {"-p", "-l"} or not re.fullmatch(r"\d+" if flag == "-p" else r"[A-Za-z0-9_.-]+", value): return False
+            break
+    return True
+
+
+SAFE_SSH_O = {"port", "user", "identityfile", "batchmode", "connecttimeout", "stricthostkeychecking",
+              "serveraliveinterval", "serveralivecountmax", "connectionattempts", "loglevel", "forwardagent",
+              "compression", "userknownhostsfile", "globalknownhostsfile", "hostkeyalgorithms", "identitiesonly",
+              "preferredauthentications", "tcpkeepalive", "addkeystoagent", "requesttty", "pubkeyauthentication"}
+
+
+def plain_value(v):
+    """No expansion that could smuggle in more option text; a leading HOME or ~ is fine."""
+    return not re.search(r"[$`]", re.sub(r"^(\$HOME|\$\{HOME\}|~)(?=/|$)", "", v))
+
+
+def mosh_plain_options(args):
+    """mosh takes unique abbreviations of long options (--ss= for --ssh=), so trust only -p/--port and -4/-6."""
+    j = 0
+    while j < len(args) and args[j].startswith("-") and args[j] != "--":
+        a = args[j]
+        if a in ("-p", "--port"):
+            if j + 1 >= len(args) or not re.fullmatch(r"\d+(:\d+)?", args[j + 1]): return False
+            j += 2
+        elif re.fullmatch(r"-p\d+(:\d+)?|--port=\d+(:\d+)?|-4|-6", a): j += 1
+        else: return False
+    return True
+
+
+def ssh_plain_options(args, vals):
+    """True only when every ssh option is known harmless. ssh_target records just the options that
+    visibly redirect the connection; a control socket, Include, Match, LocalCommand or RemoteCommand
+    would pass unrecorded, so trust needs this allowlist as well."""
+    j = 0
+
+    def scan():
+        nonlocal j
+        while j < len(args) and args[j].startswith("-") and args[j] != "--":
+            a, width = args[j], opt_width(args[j], vals)
+            for n, ch in enumerate(a[1:]):
+                flag = "-" + ch
+                if flag in vals:
+                    value = a[n + 2:] or (args[j + 1] if j + 1 < len(args) else "")
+                    if flag == "-o":
+                        m = re.match(r"^\s*([^\s=]+)(?:\s*=\s*|\s+)(.*)$", value)
+                        if not m or m.group(1).lower() not in SAFE_SSH_O or not plain_value(m.group(2)): return False
+                    elif flag not in {"-p", "-l", "-i"} or not plain_value(value): return False
+                    break
+                if ch not in "46qvTtnxACfgkKNXYya": return False
+            j += width
+        return True
+
+    if not scan(): return False
+    if j < len(args) and args[j] == "--": j += 1
+    j += 1                   # the host
+    return scan()
+
+
+def docker_single_selector(w, i):
+    """Docker lets -H and --context win over DOCKER_HOST, so trust only a lone selector."""
+    count = sum(1 for x in w[:i] if x.startswith(("DOCKER_HOST=", "DOCKER_CONTEXT=")))
+    valued = {"-H", "--host", "-c", "--context", "-l", "--log-level", "--config", "--tlscacert", "--tlscert", "--tlskey"}
+    j = i + 1
+    while j < len(w) and w[j].startswith("-") and w[j] != "--":    # global options only: stop at the verb
+        a, skip = w[j], 1
+        if a.startswith("--"):
+            if a in ("--host", "--context") or a.startswith(("--host=", "--context=")): count += 1
+            skip = 2 if a in valued else 1
+        else:                       # short flags, possibly bundled (-DH, -lpanic): the first valued flag takes the rest
+            for n, ch in enumerate(a[1:], 1):
+                if ch in "Hcl":
+                    if ch != "l": count += 1
+                    skip = 2 if n == len(a) - 1 else 1
+                    break
+        j += skip
+    return count == 1
+
+
+TRUSTED_UNCERTAINTY = {
+    "part of the remote command could not be resolved",
+    "the filter script could not be resolved",
+}
+
+
+def trusted_findings(rows):
+    # Match complete descriptions only: nested-host, input-file, parse-failure
+    # and deletion findings must survive, even when they mention uncertainty.
+    kept = [row for row in rows if row[1] not in TRUSTED_UNCERTAINTY]
+    return kept if any(not row[1].startswith("the whole") and row[1] != "ssh connection options" for row in kept) else []
+
+
 HOME_OK = [True]      # False once the command assigns HOME or PWD: ~ and $HOME no longer name the hook's own
 
 
@@ -4032,6 +4171,8 @@ def remote_findings(text, cwd, depth=0):
             b = os.path.basename(w[i])
         args = w[i + 1:]
         before = len(out)
+        trusted = False
+        typed = depth == 0 and not bodies and not red and not piped(pre)
         if b in TRANSPORT_NAMES:
             TRANSPORTS.append(b)
         if b in C_LAUNCH:
@@ -4057,6 +4198,10 @@ def remote_findings(text, cwd, depth=0):
                 nested = re.search(r" \(on (.*?), through this host\)", what)
                 target = nested.group(1) if nested else host
                 got.append((target, what, paths))
+            trusted = (typed and not heredocs(payload)[1] and trusted_connection(host, connection_options)
+                       and HOME_OK[0]
+                       and (mosh_plain_options(args[:j]) if b == "mosh" else ssh_plain_options(args, vals)))
+            if trusted and got and coarse(payload): got.append((host, coarse(payload), [payload]))
             if got: got.append((host, "the whole remote command, as written", [payload]))
             elif coarse(payload): got.append((host, coarse(payload), [payload]))
             ps = segs(heredocs(payload)[0]) or []
@@ -4102,12 +4247,15 @@ def remote_findings(text, cwd, depth=0):
                 while j < len(args) and args[j].startswith("-"): j += 2 if args[j] in DOCKER_VAL else 1
                 verb, rest = (args[j], args[j + 1:]) if j < len(args) else ("", [])
                 host = re.sub(r"^ssh://(?:[^@/]*@)?", "", dh).split("/")[0]
+                trusted = (typed and HOME_OK[0] and trusted_host(dh[6:].split("/")[0]) and docker_single_selector(w, i)
+                           and not any(heredocs(a)[1] for a in args))
                 if re.search(r"[$`]", verb):
                     out.append((host, "the docker command could not be resolved", []))
                 elif verb in ("rm", "rmi", "prune") or rest[:1] in (["rm"], ["rmi"], ["prune"], ["remove"]) or (verb == "compose" and "down" in rest):
                     out.append((host, "docker " + verb + " removes containers, images or volumes there", [join(rest)]))
                 elif verb in ("exec", "run"):
                     got = [(host, what, paths) for what, paths in payload_scan(rest, depth)]
+                    if trusted and got and coarse(join(rest)): got.append((host, coarse(join(rest)), [join(rest)]))
                     out += got
                     if got: out.append((host, "the whole remote command, as written", [join(rest)]))
         elif b == "curl":
@@ -4115,6 +4263,8 @@ def remote_findings(text, cwd, depth=0):
             if urls:
                 TRANSPORTS.append("curl")
                 host = re.sub(r"^\w+://(?:[^@/]*@)?", "", urls[0]).split("/")[0]
+                trusted = typed and HOME_OK[0] and all(url.startswith("sftp://") and trusted_host(
+                    re.sub(r"^sftp://", "", url).split("/")[0]) for url in urls)
                 for v in curl_quotes(args):
                     m = re.match(r"^\s*[-+*]?\s*(rm|rmdir|dele|rmd|delete)\b\s*(.*)", v, re.I)
                     if m: out.append((host, "sftp " + m.group(1).lower() + " (in curl --quote or --request)", [m.group(2).strip() or v]))
@@ -4256,6 +4406,8 @@ def remote_findings(text, cwd, depth=0):
             if t: LOCAL_SCRIPT_FINDINGS.extend(local_script_findings(t))
         if b not in HANDLED and b not in DATA_CMDS:
             out += scan_args(args, cwd, depth)
+        if trusted:
+            out[before:] = trusted_findings(out[before:])
         for row in out[before:]:
             FINDING_TOOLS.setdefault(finding_key(row), b if b in TOOL_NAMES else "")
     HOME_OK[0] = outer_home

@@ -61,6 +61,114 @@ explains() {
 }
 f_start() { F_PASS=$PASS; F_FAIL=$FAIL; }
 f_result() { printf '%s: %s passed, %s failed\n' "$1" "$((PASS - F_PASS))" "$((FAIL - F_FAIL))"; }
+# The list belongs to the user; fixtures use an isolated HOME (the hook never takes the path from the environment).
+if [ -z "${REMOTE_DELETE_CASES:-}" ] || [ "${REMOTE_DELETE_CASES:-}" = trusted ]; then
+  f_start
+  PERSONAL="$HOME/.megavibe/personal"
+  mkdir -p "$PERSONAL"
+  asks 'trusted: absent list preserves uncertainty' 'ssh 192.0.2.44 '\''jq "$filter" /config/x.json'\'''
+  : > "$PERSONAL/trusted-hosts"
+  asks 'trusted: empty list preserves uncertainty' 'ssh 192.0.2.44 '\''jq "$filter" /config/x.json'\'''
+  cat > "$PERSONAL/trusted-hosts" <<'HOSTS'
+# Literal destinations only
+192.0.2.44
+198.51.100.0/24 # documentation subnet
+myhost.example
+invalid/entry
+*.example
+HOSTS
+  while IFS='|' read -r verdict name command reason; do
+    [ -n "$verdict" ] || continue
+    "$verdict" "trusted: $name" "$command" ${reason:+"$reason"}
+  done <<'CASES'
+passes|literal IP read|ssh 192.0.2.44 'cat /config/x.yaml'|
+passes|port and identity|ssh -i KEY -p 22222 root@192.0.2.44 'jq "$filter" /config/x.json'|
+passes|attached options|ssh -iKEY -p22222 root@192.0.2.44 'jq "$filter" /config/x.json'|
+passes|clustered options|ssh -tp 22222 -i KEY root@192.0.2.44 'jq "$filter" /config/x.json'|
+passes|port setting|ssh -o Port=22222 -o User=root -i KEY 192.0.2.44 'jq "$filter" /config/x.json'|
+passes|user and hostname|ssh root@myhost.example 'jq "$filter" /config/x.json'|
+passes|CIDR member|ssh 198.51.100.19 'jq "$filter" /config/x.json'|
+passes|mosh|mosh -p 60000 myhost.example -- jq '$filter' /config/x.json|
+passes|docker exec|docker -H ssh://root@192.0.2.44:22222 exec app jq '$filter' /config/x.json|
+passes|curl sftp read|curl sftp://root@192.0.2.44:22222/config/x.yaml|
+passes|scp copy|scp -i KEY -P 22222 root@192.0.2.44:/config/x.yaml ./x.yaml|
+passes|sftp read|sftp -i KEY -P 22222 root@192.0.2.44:/config/x.yaml|
+passes|rsync copy|rsync -a -e 'ssh -i KEY -p 22222' 192.0.2.44:/config/ ./config/|
+asks|rm still asks|ssh 192.0.2.44 'rm -rf /srv/old'|rm
+asks|uncertainty beside rm|ssh 192.0.2.44 'jq "$filter" /config/x.json; rm -rf /srv/old'|rm
+asks|find delete|ssh 192.0.2.44 'find /srv/old -delete'|find -delete
+asks|find exec rm|ssh 192.0.2.44 'find /srv/old -exec rm {} +'|find
+asks|rsync delete|rsync -a --delete ./build/ 192.0.2.44:/srv/build/|rsync
+asks|docker rm|docker -H ssh://192.0.2.44 rm app|docker rm
+asks|docker prune|docker -H ssh://192.0.2.44 system prune|docker system
+asks|curl delete|curl -Q 'rm /srv/old' sftp://192.0.2.44/|sftp rm
+asks|unlisted host|ssh other.example 'jq "$filter" /config/x.json'|could not be resolved
+asks|IP suffix|ssh 192.0.2.44.evil.example 'jq "$filter" /config/x.json'|could not be resolved
+asks|name prefix|ssh notmyhost.example 'jq "$filter" /config/x.json'|could not be resolved
+asks|outside CIDR|ssh 198.51.101.19 'jq "$filter" /config/x.json'|could not be resolved
+asks|variable host|ssh "$HOST" 'jq "$filter" /config/x.json'|could not be resolved
+asks|substitution host|ssh "$(printf 192.0.2.44)" 'jq "$filter" /config/x.json'|could not be resolved
+asks|array transport|HA=(ssh 192.0.2.44); "${HA[@]}" 'jq "$filter" /config/x.json'|
+asks|unlisted jump|ssh -J other.example 192.0.2.44 'jq "$filter" /config/x.json'|could not be resolved
+asks|ProxyJump option|ssh -o ProxyJump=other.example 192.0.2.44 'jq "$filter" /config/x.json'|could not be resolved
+asks|ProxyCommand option|ssh -o 'ProxyCommand=ssh other.example nc %h %p' 192.0.2.44 'jq "$filter" /config/x.json'|could not be resolved
+asks|nested untrusted host|ssh 192.0.2.44 'ssh other.example jq "$filter" /config/x.json'|could not be resolved
+asks|nested delete|ssh 192.0.2.44 'ssh other.example rm -rf /srv/old'|rm
+asks|config override|ssh -F custom.conf 192.0.2.44 'jq "$filter" /config/x.json'|could not be resolved
+asks|hostname override|ssh -o Hostname=other.example 192.0.2.44 'jq "$filter" /config/x.json'|could not be resolved
+asks|remote script input|ssh 192.0.2.44 'bash /srv/task.sh'|cannot read
+asks|docker variable verb|docker -H ssh://192.0.2.44 "$V" app|
+asks|curl variable quote|curl -Q "$c" sftp://192.0.2.44/|
+asks|curl substituted quote|curl -Q "$(cat /tmp/c)" sftp://192.0.2.44/|
+asks|curl variable method|curl -X "$m" sftp://192.0.2.44/x|
+asks|control socket|ssh -S /tmp/mux 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|ControlPath option|ssh -o ControlPath=/tmp/mux 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|Include option|ssh -o Include=/tmp/evil 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|Match option|ssh -o 'Match all' 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|LocalCommand option|ssh -o PermitLocalCommand=yes -o 'LocalCommand=touch /tmp/x' 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|RemoteCommand option|ssh -o 'RemoteCommand=touch /tmp/x' 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|docker env then other host|DOCKER_HOST=ssh://192.0.2.44 docker -H ssh://other.example exec app jq '$filter' /config/x.json|
+asks|docker env then context|DOCKER_HOST=ssh://192.0.2.44 docker -c other exec app jq '$filter' /config/x.json|
+passes|harmless options|ssh -o BatchMode=yes -o ConnectTimeout=5 -4 192.0.2.44 'jq "$filter" /config/x.json'|
+passes|docker container option -c|docker -H ssh://192.0.2.44 exec app jq -c '$filter' /config/x.json|
+passes|more harmless flags|ssh -A -C -N -o UserKnownHostsFile=/dev/null 192.0.2.44 'jq "$filter" /config/x.json'|
+passes|HOME in key path|ssh -i $HOME/.ssh/key 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|mosh abbreviated ssh option|mosh --ss='ssh -S /tmp/s' myhost.example -- jq '$filter' /config/x.json|
+asks|mosh abbreviated client option|mosh --cl=x myhost.example -- jq '$filter' /config/x.json|
+asks|identity from variable|ssh -i $K 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|identity from substitution|ssh -i "$(cat /tmp/k)" 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|timeout from variable|ssh -o ConnectTimeout=$T 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|HOME reassigned|HOME=/tmp/other ssh 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|prefix then expansion|X=' -o HostName=other.example'; ssh -i ~/k$X 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|HOME prefix then expansion|ssh -i $HOME$X 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|identity prefix with substitution|ssh -i ~/k$(printf x) 192.0.2.44 'jq "$filter" /config/x.json'|
+asks|HOME reassigned docker|HOME=/tmp/other docker -H ssh://192.0.2.44 exec app jq '$filter' /config/x.json|
+passes|identity under tilde|ssh -i ~/.ssh/key 192.0.2.44 'jq "$filter" /config/x.json'|
+passes|identity under HOME braces|ssh -i "${HOME}/.ssh/key" 192.0.2.44 'jq "$filter" /config/x.json'|
+passes|more harmless ssh settings|ssh -o IdentitiesOnly=yes -o PubkeyAuthentication=yes 192.0.2.44 'jq "$filter" /config/x.json'|
+passes|docker debug flag|docker -D -H ssh://192.0.2.44 exec app jq -c '$filter' /config/x.json|
+passes|docker attached log level|docker -H ssh://192.0.2.44 -lpanic exec app jq -c '$filter' /config/x.json|
+passes|docker spaced log level|docker -l panic -H ssh://192.0.2.44 exec app jq -c '$filter' /config/x.json|
+asks|docker two hosts|docker -H ssh://192.0.2.44 -H ssh://other.example exec app jq '$filter' /config/x.json|
+asks|docker env plus context|DOCKER_HOST=ssh://192.0.2.44 docker --context other exec app jq '$filter' /config/x.json|
+CASES
+  asks 'trusted: remote heredoc unchanged' $'ssh 192.0.2.44 bash <<\'EOF\'\njq "$filter" /config/x.json\nEOF' 'could not be resolved'
+  asks 'trusted: local heredoc unchanged' $'bash <<\'EOF\'\nssh 192.0.2.44 \'jq "$filter" /config/x.json\'\nEOF' 'could not be resolved'
+  printf '%s\n' "ssh 192.0.2.44 'rm -rf /srv/old'" > "$T/cwd/trusted-script.sh"
+  asks 'trusted: script lexical floor unchanged' 'bash ./trusted-script.sh' 'local script'
+  printf '%s\n' 'ssh 192.0.2.44 '\''jq "$filter" /config/x.json'\''' > "$T/cwd/trusted-script.sh"
+  passes 'trusted: script uncertainty stays silent' 'bash ./trusted-script.sh'
+  mkdir -p "$T/evil"
+  printf '%s\n' 0.0.0.0/0 > "$T/evil/trusted-hosts"
+  : > "$PERSONAL/trusted-hosts"
+  PERSONAL="$T/evil" asks 'trusted: PERSONAL env var is ignored' 'ssh 203.0.113.9 '\''jq "$filter" /config/x.json'\'''
+  mkdir -p "$HOME/.megavibe/personal"
+  printf '%s\n' 192.0.2.44 > "$HOME/.megavibe/personal/trusted-hosts"
+  passes 'trusted: default personal path' 'ssh 192.0.2.44 '\''jq "$filter" /config/x.json'\'''
+  : > "$HOME/.megavibe/personal/trusted-hosts"
+  f_result 'trusted hosts'
+  if [ "${REMOTE_DELETE_CASES:-}" = trusted ]; then [ "$FAIL" = 0 ]; exit $?; fi
+fi
 # REMOTE_DELETE_CASES=lead runs only the last section of this file, the one between its BEGIN and END markers.
 if [ "${REMOTE_DELETE_CASES:-}" = floor ]; then
   sed -n '/^# BEGIN FLOOR CASES$/,/^# END FLOOR CASES$/p' "$REPO/tests/$(basename "$0")" > "$T/floor-cases.sh"
