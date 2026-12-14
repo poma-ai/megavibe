@@ -147,6 +147,10 @@ passes|identity under tilde|ssh -i ~/.ssh/key 192.0.2.44 'jq "$filter" /config/x
 passes|identity under HOME braces|ssh -i "${HOME}/.ssh/key" 192.0.2.44 'jq "$filter" /config/x.json'|
 passes|more harmless ssh settings|ssh -o IdentitiesOnly=yes -o PubkeyAuthentication=yes 192.0.2.44 'jq "$filter" /config/x.json'|
 passes|docker debug flag|docker -D -H ssh://192.0.2.44 exec app jq -c '$filter' /config/x.json|
+passes|docker attached log level|docker -H ssh://192.0.2.44 -lpanic exec app jq -c '$filter' /config/x.json|
+passes|docker spaced log level|docker -l panic -H ssh://192.0.2.44 exec app jq -c '$filter' /config/x.json|
+asks|docker two hosts|docker -H ssh://192.0.2.44 -H ssh://other.example exec app jq '$filter' /config/x.json|
+asks|docker env plus context|DOCKER_HOST=ssh://192.0.2.44 docker --context other exec app jq '$filter' /config/x.json|
 CASES
   asks 'trusted: remote heredoc unchanged' $'ssh 192.0.2.44 bash <<\'EOF\'\njq "$filter" /config/x.json\nEOF' 'could not be resolved'
   asks 'trusted: local heredoc unchanged' $'bash <<\'EOF\'\nssh 192.0.2.44 \'jq "$filter" /config/x.json\'\nEOF' 'could not be resolved'

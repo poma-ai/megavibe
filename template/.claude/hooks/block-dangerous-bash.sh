@@ -3057,13 +3057,17 @@ def docker_single_selector(w, i):
     valued = {"-H", "--host", "-c", "--context", "-l", "--log-level", "--config", "--tlscacert", "--tlscert", "--tlskey"}
     j = i + 1
     while j < len(w) and w[j].startswith("-") and w[j] != "--":    # global options only: stop at the verb
-        a = w[j]
-        if a in ("-H", "--host", "-c", "--context") or a.startswith(("--host=", "--context=")) or (
-                len(a) > 2 and a[:2] in ("-H", "-c") and not a.startswith("--")):
-            count += 1
-        elif re.fullmatch(r"-[A-Za-z]{2,}", a) and re.search(r"[Hc]", a):    # bundled short flags such as -DH
-            count += 1
-        j += 2 if (a in valued or re.fullmatch(r"-[A-Za-z]+[Hc]", a)) else 1
+        a, skip = w[j], 1
+        if a.startswith("--"):
+            if a in ("--host", "--context") or a.startswith(("--host=", "--context=")): count += 1
+            skip = 2 if a in valued else 1
+        else:                       # short flags, possibly bundled (-DH, -lpanic): the first valued flag takes the rest
+            for n, ch in enumerate(a[1:], 1):
+                if ch in "Hcl":
+                    if ch != "l": count += 1
+                    skip = 2 if n == len(a) - 1 else 1
+                    break
+        j += skip
     return count == 1
 
 
