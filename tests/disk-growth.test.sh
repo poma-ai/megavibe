@@ -265,6 +265,47 @@ check "default list keeps existing directories" 'l=$(env -u MEGAVIBE_DISK_GROWTH
 check "default list drops missing directories" 'l=$(env -u MEGAVIBE_DISK_GROWTH_PATHS HOME="$H" $G paths); [[ "$l" != *".colima"* && "$l" != *".ollama"* ]]'
 check "docker desktop container dir is not watched by default" '! env -u MEGAVIBE_DISK_GROWTH_PATHS $G paths | grep -q com.docker.docker'
 
+# EXTRA_PATHS adds to the list in effect and never replaces it
+mkdir -p "$T/x1" "$T/x2"
+check "extra paths are appended after an override, absolute and deduplicated" 'l=$(MEGAVIBE_DISK_GROWTH_EXTRA_PATHS="$T/x1:$T/a:$T/x2:$T/x1" $G paths | paste -sd, -); [ "$l" = "$T/a,$T/b,$T/x1,$T/x2" ]'
+check "extra paths are appended to the default list too" 'l=$(env -u MEGAVIBE_DISK_GROWTH_PATHS HOME="$T/home" MEGAVIBE_DISK_GROWTH_EXTRA_PATHS="$T/x1" $G paths); [[ "$l" == *"$T/home/.cargo"* && "$l" == *"$T/x1" ]]'
+check "a listed extra that does not exist is a gap, not dropped" '[[ "$(: > "$LOG"; MEGAVIBE_DISK_GROWTH_PATHS="$T/a" MEGAVIBE_DISK_GROWTH_EXTRA_PATHS="$T/nope" $G scan)" == *"$T/nope"*"gap"* ]]'
+check "a tilde in an extra path is expanded" 'l=$(HOME="$T/home" MEGAVIBE_DISK_GROWTH_PATHS="$T/a" MEGAVIBE_DISK_GROWTH_EXTRA_PATHS="~/.cargo" $G paths); [[ "$l" == *"$T/home/.cargo" ]]'
+
+# VM disk images: the general rule once, the user's own hint next to its path, text printed and never run
+H="$T/home"; mkdir -p "$H/.colima/vm" "$H/.cache"; head -c 51200 /dev/zero > "$H/.colima/vm/f"
+HF="$T/hints"
+printf '# comment line\n%s\t%s\n%s\t%s\n' "$H/.colima" 'run: colima prune && touch '"$T"'/ran $(touch '"$T"'/ran2)' "$H/.cache" 'unrelated' > "$HF"
+vo=$(HOME="$H" MEGAVIBE_DISK_RECLAIM_HINTS_FILE="$HF" MEGAVIBE_DISK_GROWTH_PATHS="$H/.colima:$H/.cache" $G scan)
+check "a watched VM directory gets the general reclaim rule" '[[ "$vo" == *"may not shrink when the guest frees space"* && "$vo" == *"never runs one"* ]]'
+check "the user hint is printed next to its path" '[[ "$vo" == *"hint for ~/.colima: run: colima prune"* ]]'
+check "a hint for a path that is not scanned is not printed" 'o=$(HOME="$H" MEGAVIBE_DISK_RECLAIM_HINTS_FILE="$HF" MEGAVIBE_DISK_GROWTH_PATHS="$H/.colima" $G scan); [[ "$o" != *"hint for ~/.cache"* ]]'
+check "hint text is never executed" '[ ! -e "$T/ran" ] && [ ! -e "$T/ran2" ]'
+check "no VM directory, no rule and no hint" 'o=$(HOME="$H" MEGAVIBE_DISK_RECLAIM_HINTS_FILE="$T/nohints" MEGAVIBE_DISK_GROWTH_PATHS="$T/a" $G scan); [[ "$o" != *"disk images"* && "$o" != *"hint for"* ]]'
+check "a missing hints file is no hints, not an error" 'HOME="$H" MEGAVIBE_DISK_RECLAIM_HINTS_FILE="$T/nohints" MEGAVIBE_DISK_GROWTH_PATHS="$H/.colima" $G scan >/dev/null'
+printf '%s\t%s\n' "$H/.colima" "$(printf 'bell\a and escape\033[31m red')" > "$HF"
+check "control characters in a hint are stripped" 'o=$(HOME="$H" MEGAVIBE_DISK_RECLAIM_HINTS_FILE="$HF" MEGAVIBE_DISK_GROWTH_PATHS="$H/.colima" $G scan); [[ "$o" == *"bell and escape[31m red"* ]] && ! printf %s "$o" | grep -q "$(printf "\033")"'
+: > "$LOG"; HOME="$H" MEGAVIBE_DISK_RECLAIM_HINTS_FILE="$HF" MEGAVIBE_DISK_GROWTH_PATHS="$H/.colima" $G scan >/dev/null
+check "report shows the same rule and hint" 'o=$(HOME="$H" MEGAVIBE_DISK_RECLAIM_HINTS_FILE="$HF" MEGAVIBE_DISK_GROWTH_PATHS="$H/.colima" $G report 1); [[ "$o" == *"may not shrink when the guest frees space"* && "$o" == *"hint for ~/.colima"* ]]'
+
+# F-fixes of the follow-up review: a malformed hints file never breaks scan or report
+mkdir -p "$H/.lima/d"; head -c 51200 /dev/zero > "$H/.lima/d/f"
+printf '~bad\0name/x\tbroken\n%s\t%s\n%s\t%s\n' "$H/.lima" 'good lima hint' "/" 'root hint' > "$HF"
+check "a NUL byte in a hint path skips that line, the others still print" 'o=$(HOME="$H" MEGAVIBE_DISK_RECLAIM_HINTS_FILE="$HF" MEGAVIBE_DISK_GROWTH_PATHS="$H/.lima" $G scan 2>&1); [[ "$o" == *"hint for ~/.lima: good lima hint"* && "$o" != *Traceback* ]]'
+check "a hint for / matches every watched directory" 'o=$(HOME="$H" MEGAVIBE_DISK_RECLAIM_HINTS_FILE="$HF" MEGAVIBE_DISK_GROWTH_PATHS="$H/.lima" $G scan); [[ "$o" == *"root hint"* ]]'
+check "a trailing slash does not hide the VM note" 'o=$(HOME="$H" MEGAVIBE_DISK_RECLAIM_HINTS_FILE="$T/nohints" MEGAVIBE_DISK_GROWTH_PATHS="$H/.lima/" $G scan); [[ "$o" == *"may not shrink"* ]]'
+printf '%s\t%s\n' "$H/.minikube" 'gap hint' > "$HF"
+: > "$LOG"; HOME="$H" MEGAVIBE_DISK_RECLAIM_HINTS_FILE="$HF" MEGAVIBE_DISK_GROWTH_PATHS="$H/.minikube" $G scan >/dev/null
+check "report keeps the hint of a directory that has only a gap" 'o=$(HOME="$H" MEGAVIBE_DISK_RECLAIM_HINTS_FILE="$HF" MEGAVIBE_DISK_GROWTH_PATHS="$H/.minikube" $G report 1); [[ "$o" == *"hint for ~/.minikube: gap hint"* ]]'
+check "the VM sentence does not claim every runtime needs a manual reclaim" 'o=$(HOME="$H" MEGAVIBE_DISK_GROWTH_PATHS="$H/.lima" $G scan); [[ "$o" == *"some runtimes hand freed blocks back on their own"* ]]'
+
+# a BOM, a tab inside the text, the sentence naming its directory, hints shown even when the log cannot be written
+printf '\xef\xbb\xbf%s\t%s\n' "$H/.lima" 'first<TAB>' > "$HF"
+sed -i.bak 's/<TAB>/\tsecond/' "$HF"; rm -f "$HF.bak"
+check "a BOM does not break the first hint and a tab becomes a space" 'o=$(HOME="$H" MEGAVIBE_DISK_RECLAIM_HINTS_FILE="$HF" MEGAVIBE_DISK_GROWTH_PATHS="$H/.lima" $G scan); [[ "$o" == *"hint for ~/.lima: first second"* ]]'
+check "the VM sentence names the directory it is about" 'o=$(HOME="$H" MEGAVIBE_DISK_GROWTH_PATHS="$H/.lima" $G scan); [[ "$o" == *"images (~/.lima)"* ]]'
+check "hints are printed even when the log cannot be written" 'o=$(HOME="$H" MEGAVIBE_DISK_GROWTH_DIR="$T/notadir/x" MEGAVIBE_DISK_RECLAIM_HINTS_FILE="$HF" MEGAVIBE_DISK_GROWTH_PATHS="$H/.lima" $G scan 2>/dev/null); [[ "$o" == *"hint for ~/.lima"* && "$o" == *"may not shrink"* ]]'
+
 # the hook records free space only: no du, and no policy or level variable passed to the sampler, whatever the disk level is
 cat > "$T/stub.sh" <<'STUBEOF'
 #!/bin/bash

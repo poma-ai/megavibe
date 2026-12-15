@@ -33,9 +33,17 @@ Not listed on purpose: another app's sandbox container (OrbStack's and Docker De
 ~/Library/Group Containers and ~/Library/Containers; macOS answers "Operation not permitted" or shows a privacy
 prompt from an unattended job). Add those through MEGAVIBE_DISK_GROWTH_PATHS if the terminal has access.
 
+VM and container disk images are the one grower where freeing space may not free space: the image file shrinks
+when the runtime hands the freed blocks back, which some do on their own and others only on request. `scan` and `report` say so for a watched directory that is
+one, and print the user's own hint for it from ~/.megavibe/personal/disk-reclaim.hints (one `PATH<TAB>TEXT` per
+line, ~ allowed, a hint applies to that path and everything below it). The text is only ever printed: this tool
+never runs a reclaim, because that acts on another app's running VM and the commands differ per runtime.
+MEGAVIBE_DISK_GROWTH_EXTRA_PATHS (colon-separated) adds directories to the list without replacing it.
+
 Env: MEGAVIBE_DISK_GROWTH_DIR (default ~/.megavibe/disk-growth), MEGAVIBE_DISK_GROWTH_MINS (5, 0 = off, the
 hook's own check interval is a floor), MEGAVIBE_DISK_PATH (volume whose free space is read, default $HOME, the
 same as disk-watch.sh), MEGAVIBE_DISK_GROWTH_PATHS (colon-separated list replacing the default one),
+MEGAVIBE_DISK_GROWTH_EXTRA_PATHS (added to whichever list is in effect), MEGAVIBE_DISK_RECLAIM_HINTS_FILE,
 MEGAVIBE_DISK_GROWTH_DU_SECS (20 per directory), MEGAVIBE_DISK_GROWTH_SCAN_SECS (100: the scan runs out its
 last directory within that budget, plus at most a second to reap a stuck du).
 """
@@ -118,17 +126,73 @@ def default_paths():
     return out
 
 
+def _listed(env):
+    """Paths from a colon-separated variable: ~ expanded, absolute (a relative path scanned from two working
+    directories would be two unrelated trees under one name), deduplicated."""
+    out = []
+    for p in env.split(":"):
+        a = _abs(os.path.expanduser(p)) if p else ""
+        if a and a not in out:
+            out.append(a)
+    return out
+
+
 def watched():
     env = os.environ.get("MEGAVIBE_DISK_GROWTH_PATHS")
-    if env is not None:
-        # absolute: a relative path scanned from two working directories would be two unrelated trees under one name
-        out = []
-        for p in env.split(":"):
-            a = _abs(p) if p else ""
-            if a and a not in out:
-                out.append(a)
-        return out
-    return default_paths()
+    base = _listed(env) if env is not None else default_paths()
+    # extras are the user's own list: kept as given even when missing (a missing one shows as a gap, which says so)
+    real = {os.path.realpath(p) for p in base}
+    for p in _listed(os.environ.get("MEGAVIBE_DISK_GROWTH_EXTRA_PATHS", "")):
+        if os.path.realpath(p) not in real:
+            base.append(p)
+            real.add(os.path.realpath(p))
+    return base
+
+
+# Directories that hold VM or container disk images (OrbStack, Docker, Colima, Lima, minikube, Podman, Parallels, VMware).
+VM_DIRS = (".orbstack", ".docker", ".colima", ".lima", ".minikube", ".local/share/containers", "Parallels", "Virtual Machines.localized")
+HINTS_FILE = os.environ.get("MEGAVIBE_DISK_RECLAIM_HINTS_FILE") or os.path.join(HOME, ".megavibe", "personal", "disk-reclaim.hints")
+
+
+def _hints():
+    """[(path prefix, text)] from the user's hints file; a missing or unreadable file is no hints."""
+    out = []
+    try:
+        with open(HINTS_FILE, encoding="utf-8-sig", errors="replace") as f:  # utf-8-sig: an editor-added BOM is not part of the first path
+            for line in f:
+                if line.startswith("#") or "\t" not in line:
+                    continue
+                pre, text = line.rstrip("\n").split("\t", 1)
+                text = "".join(c for c in text.replace("\t", " ") if c.isprintable())[:300].strip()  # printed as plain text, never run
+                if pre.strip() and text and "\x00" not in pre:
+                    try:
+                        out.append((_abs(os.path.expanduser(pre.strip())).rstrip(os.sep) or os.sep, text))
+                    except ValueError:
+                        continue  # one malformed line costs that line, not the report
+    except OSError:
+        pass
+    return out
+
+
+def _under(p, pre):
+    """p is pre or inside it; `/` contains every absolute path (pre + os.sep would be `//`)."""
+    return pre == os.sep or p == pre or p.startswith(pre + os.sep)
+
+
+def reclaim_lines(paths):
+    """What to say about VM disk images among these watched paths: the general rule once, then the user's own hints."""
+    paths = [p.rstrip(os.sep) or os.sep for p in paths if isinstance(p, str)]  # a trailing slash must not hide a match
+    lines = []
+    vm = [p for p in paths if any(p == os.path.join(HOME, n) or p.endswith(os.sep + n) for n in VM_DIRS)]
+    if vm:
+        lines.append(f"VM or container disk images ({', '.join(short(p) for p in vm)}) may not shrink when the guest frees space: some runtimes hand freed blocks back on their own, "
+                     "others only on request. If the file stays large after you free space inside the guest, use the runtime's own reclaim. "
+                     "This tool never runs one.")
+    for pre, text in _hints():
+        hit = next((p for p in paths if _under(p, pre)), None)
+        if hit:
+            lines.append(f"  hint for {short(hit)}: {text}")
+    return lines
 
 
 def du_kb(path, limit=None):
@@ -305,6 +369,8 @@ def scan():
         print(f"  {head:>10}  {short(p)}{tag}")
     if skipped:
         print(f"not started before the {SCAN_SECS} s scan limit: " + ", ".join(short(q) for q in skipped))
+    for line in reclaim_lines([p for _, p, _ in done]):
+        print(line)
     if nolog is not None:
         print(f"disk growth: the log could not be written ({nolog}); {saved} of {len(done)} measurements were recorded", file=sys.stderr)
         return 1
@@ -366,6 +432,8 @@ def report(hours):
         print("largest watched directories at their last measurement:")
         for kb, p, partial in top:
             print(f"  {size(kb):>9}  {short(p)}" + ("  [lower bound: unreadable parts]" if partial else ""))
+    for line in reclaim_lines(list(latest)):  # every watched path with any reading, a gap included
+        print(line)
     # A partial du (unreadable subtrees) is a lower bound. Complete readings are compared when there are two. A directory
     # that is never complete (stock macOS: ~/Library/Caches has protected subfolders, so every scan is partial) is
     # compared on its readable part, labelled: the unreadable set is the same on every scan, and a change in permissions

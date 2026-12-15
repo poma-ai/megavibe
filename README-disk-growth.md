@@ -15,6 +15,14 @@ Directories that do not exist or are unreadable on the machine are skipped, so t
 
 OrbStack's and Docker Desktop's data sit in another app's container (`~/Library/Group Containers`, `~/Library/Containers`). macOS refuses or prompts, so they are not listed. Add them with `MEGAVIBE_DISK_GROWTH_PATHS` (colon-separated, replaces the default list) if the terminal has access.
 
+## VM disks and reclaim hints
+
+A VM or container disk image (OrbStack, Docker, Colima, Lima, minikube, Podman, Parallels, VMware) is the one grower where freeing space may not free space: the image file shrinks when the runtime hands the freed blocks back, which some runtimes do on their own and others only on request. When a watched directory is one of those, `scan` and `report` say so. If the file stays large after you free space inside the guest, use the runtime's own reclaim.
+
+To see your own runtime's reclaim command next to its directory, put one line per path in `~/.megavibe/personal/disk-reclaim.hints` (`MEGAVIBE_DISK_RECLAIM_HINTS_FILE` points elsewhere): the path, a tab, the text. `~` is allowed and a hint applies to the path and everything below it. The text is printed and never run, because a reclaim acts on another app's running VM and the commands differ per runtime. Lines starting with `#` are ignored.
+
+`MEGAVIBE_DISK_GROWTH_EXTRA_PATHS` (colon-separated) adds directories to the list in effect without replacing it, for a grower the default list does not know. A listed path that does not exist shows as a gap.
+
 ## Reading the numbers
 
 - `du -skxH` counts allocated blocks, so sparse images show what they hold, and stays on one volume.
