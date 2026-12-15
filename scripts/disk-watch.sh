@@ -6,6 +6,10 @@
 #   disk-watch.sh watch [secs]  loop for Monitor (default 60 s, minimum 30): prints only
 #                               when free space moves by STEP GB or the level changes
 #   disk-watch.sh footprint     one bounded estimate of Megavibe usage on the boot volume
+#   disk-watch.sh growth scan|report [hours]   what filled the disk: `scan` measures the usual growers
+#                               (caches, VM disks, tool logs) once, `report` shows the free-space trend, the
+#                               largest directories and growth between scans (the mid-session hook only records
+#                               free space; `growth record` is rate limited, `--force` samples now)
 #   disk-watch.sh top           the biggest places to look, sizes only
 #   disk-watch.sh level         one word for a caller that keeps its own state: OK, LOW,
 #                               CRITICAL, or UNKNOWN when df could not answer (one bounded df,
@@ -515,5 +519,7 @@ case "${1:-check}" in
       sleep "$iv"
     done
     ;;
-  *) echo "usage: disk-watch.sh check | top | footprint | level | admit [destination] | scratch [session id] | watch [secs]" >&2; exit 2 ;;
+  growth) # record [--force] | scan | report [hours] | paths: the growth log (disk-growth.py), read-only apart from its own log
+    shift; exec python3 "$(dirname "$0")/disk-growth.py" "$@" ;;
+  *) echo "usage: disk-watch.sh check | top | footprint | growth record|scan|report|paths | level | admit [destination] | scratch [session id] | watch [secs]" >&2; exit 2 ;;
 esac
