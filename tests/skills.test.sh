@@ -13,8 +13,8 @@ validate_skill() {
     BEGIN {
       golden["catchup"]="Bash(git log *), Bash(git diff *), Bash(git branch --show-current *), Bash(git fetch *), Bash(git status *)"
       golden["clip"]="Bash(pbcopy *), Bash(xclip -selection clipboard *), Bash(xsel --clipboard *), Bash(clip.exe *)"
-      golden["doc-review"]="Bash(ls CLAUDE.md README*.md *), Bash(find docs -maxdepth 2 -name *), Bash(bash ~/.megavibe/scripts/amass.sh *), Bash(bash ~/.megavibe/scripts/usage-route.sh *), Bash(bash ~/.megavibe/scripts/reviewers.sh *), Bash(bash ~/.megavibe/scripts/codex-progress.sh *), Bash(bash ~/.megavibe/scripts/codex-review.sh *), Bash(bash ~/.megavibe/scripts/gemini-review.sh *)"
-      golden["finish-feature"]="Bash(bash .claude/skills/finish-feature/session-cost.sh *), Bash(git fetch *), Bash(git diff *), Bash(jq *), Bash(git symbolic-ref -q HEAD *), Bash(ls .agent/PLANS/*-brief.md *), Bash(grep -rl *), Bash(tail -5 *), Bash(grep -A20 *), Bash(gh issue view *), Bash(gh auth status *), Bash(gh repo view *), Bash(gh pr view *), Bash(gh pr create *), Bash(gh pr comment *), Bash(printf *), Bash(echo *), Bash(true *), Bash(.claude/hooks/agent-log.sh append *)"
+      golden["doc-review"]="Bash(megavibe phase *), Bash(ls CLAUDE.md README*.md *), Bash(find docs -maxdepth 2 -name *), Bash(bash ~/.megavibe/scripts/amass.sh *), Bash(bash ~/.megavibe/scripts/usage-route.sh *), Bash(bash ~/.megavibe/scripts/reviewers.sh *), Bash(bash ~/.megavibe/scripts/codex-progress.sh *), Bash(bash ~/.megavibe/scripts/codex-review.sh *), Bash(bash ~/.megavibe/scripts/gemini-review.sh *)"
+      golden["finish-feature"]="Bash(megavibe phase *), Bash(bash .claude/skills/finish-feature/session-cost.sh *), Bash(git fetch *), Bash(git diff *), Bash(jq *), Bash(git symbolic-ref -q HEAD *), Bash(ls .agent/PLANS/*-brief.md *), Bash(grep -rl *), Bash(tail -5 *), Bash(grep -A20 *), Bash(gh issue view *), Bash(gh auth status *), Bash(gh repo view *), Bash(gh pr view *), Bash(gh pr create *), Bash(gh pr comment *), Bash(printf *), Bash(echo *), Bash(true *), Bash(.claude/hooks/agent-log.sh append *)"
       # Arbitrary Bash is needed for project-specific implementation and verification on the user-chosen vibe route.
       golden["init-feature"]="Bash"
       golden["megavibe-restart"]=""
@@ -584,6 +584,14 @@ for grant in 'Bash(gh pr merge *)' 'Bash(gh pr merge)' 'Bash(gh pr merge --admin
   set_field finish-feature allowed-tools "$grant" '# Even an explanation must not pre-approve a merge.'
   check "finish-feature rejects merge through $grant" expect_failure 'must not pre-approve gh pr merge'
 done
+
+phase_gate_ok() {
+  local s
+  for s in init-feature doc-review finish-feature; do
+    grep -q 'only when the session-start context carries the "Work phase" line, otherwise make no call' "$REPO/template/.claude/skills/$s/SKILL.md" || return 1
+  done
+}
+check "phase skills stay gated on the Work phase line" phase_gate_ok
 
 printf 'passed=%s failed=%s negative=%s\n' "$PASS" "$FAIL" "$NEGATIVE"
 [ "$FAIL" -eq 0 ]
