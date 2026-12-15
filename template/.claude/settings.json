@@ -279,6 +279,10 @@
           },
           {
             "type": "command",
+            "command": ".claude/hooks/pr-review-overlap.sh"
+          },
+          {
+            "type": "command",
             "command": ".claude/hooks/augment-search.sh"
           },
           {
