@@ -28,8 +28,11 @@
 #   --inherit-env passes the caller's whole environment instead of the allow-list (for a job
 #     that needs a credential from the environment); it is logged.
 #   Runs in the foreground: background it yourself, and watch it with codex-progress.sh.
-#   SIGTERM, SIGINT or SIGHUP to this script stops the job and records it as ended.
-# Exit: the job's exit code; 2 bad arguments; 3 refused (parallel cap); 127 codex missing.
+#   SIGTERM or SIGHUP to this script stops the job and records it as ended. SIGINT does the same
+#     only in the foreground: bash starts background jobs with SIGINT ignored, and a script cannot
+#     undo that. A SIGKILL of this script leaves the job running.
+# Exit: the job's exit code. Before the job starts: 2 bad arguments, 3 refused (parallel cap),
+#   4 cannot register or record the job, 127 codex missing.
 set -u
 umask 077
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -54,7 +57,7 @@ while [ $# -gt 0 ]; do
     --force) FORCE=1; shift;;
     --inherit-env) INHERIT=1; shift;;
     --dry-run) DRY=1; shift;;
-    -h|--help) sed -n '2,32p' "$0"; exit 0;;
+    -h|--help) sed -n '2,35p' "$0"; exit 0;;
     *) die "unknown argument: $1";;
   esac
 done
@@ -102,48 +105,68 @@ else
 fi
 
 mkdir -p "$STATE" || die "cannot create $STATE"
+chmod 700 "$STATE" 2>/dev/null
 LEDGER="$STATE/jobs.jsonl"
-# A slot is a pid file named after this wrapper: "PID STARTTIME". It is live only while that pid
-# exists with the same start time, so a reused pid never holds a slot. Admission is serialised by
-# a mkdir lock.
+lock="$STATE/.lock" HAVE_LOCK=0 SLOT="" PF="" job=""
+# Until the job runs, a signal or a failure releases what this run holds.
+early_exit() { # rc
+  [ "$HAVE_LOCK" -eq 1 ] && rm -rf "$lock"
+  [ -n "$SLOT" ] && rm -f "$SLOT"
+  [ -n "$PF" ] && rm -f "$PF"
+  exit "$1"
+}
+trap 'early_exit 143' TERM; trap 'early_exit 130' INT; trap 'early_exit 129' HUP
+fail4() { echo "codex-job: $*" >&2; early_exit 4; }
+
+# A slot is a file named after this wrapper's pid: "PID STARTTIME". It counts while that pid lives
+# with the same start time, so a reused pid does not hold a slot. If ps cannot report start times
+# (a sandbox, a minimal container), identity falls back to the pid alone ("-"): a live pid then
+# always counts, so the cap may over-count after pid reuse but never under-counts.
+# Admission is serialised by a mkdir lock.
 pstart() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//'; }
-lock="$STATE/.lock"
+MYSTART=$(pstart $$)
+[ -n "$MYSTART" ] || { MYSTART="-"; echo "codex-job: ps gives no start time here; the cap counts live pids only" >&2; }
 i=0
 until mkdir "$lock" 2>/dev/null; do
   i=$((i+1))
   if [ "$i" -ge 100 ]; then
     lpid=$(cat "$lock/pid" 2>/dev/null)
-    if [ -z "$lpid" ] || ! kill -0 "$lpid" 2>/dev/null; then rm -rf "$lock"; i=0; continue; fi
-    die "lock $lock held by $lpid"
+    if [ -n "$lpid" ] && kill -0 "$lpid" 2>/dev/null; then die "lock $lock held by $lpid"; fi
+    # a stale lock: only the waiter whose atomic rename succeeds removes it
+    if mv "$lock" "$lock.stale.$$" 2>/dev/null; then rm -rf "$lock.stale.$$"; fi
+    i=0; continue
   fi
   sleep 0.1
 done
-echo $$ > "$lock/pid"
+HAVE_LOCK=1
+echo $$ > "$lock/pid" || fail4 "cannot write $lock/pid"
 live=0
 for f in "$STATE"/*.slot; do
   [ -e "$f" ] || continue
-  read -r spid sstart < "$f" 2>/dev/null || { rm -f "$f"; continue; }
-  if [ -n "${spid:-}" ] && [ "$(pstart "$spid")" = "${sstart:-x}" ]; then live=$((live+1)); else rm -f "$f"; fi
+  spid="" sstart=""
+  read -r spid sstart < "$f" 2>/dev/null
+  if [ -z "$spid" ] || ! kill -0 "$spid" 2>/dev/null; then rm -f "$f"; continue; fi
+  cur=$(pstart "$spid")
+  if [ "$sstart" = "-" ] || [ -z "$cur" ] || [ "$cur" = "$sstart" ]; then live=$((live+1)); else rm -f "$f"; fi
 done
 if [ "$live" -ge "$MAX" ] && [ "$FORCE" -eq 0 ]; then
-  rm -rf "$lock"
   echo "codex-job: refused: $live jobs already running (cap $MAX); wait, or pass --force with --why" >&2
-  exit 3
+  early_exit 3
 fi
 SLOT="$STATE/$$.slot"
-printf '%s %s\n' "$$" "$(pstart $$)" > "$SLOT" || { rm -rf "$lock"; die "cannot register $SLOT"; }
-rm -rf "$lock"
+printf '%s %s\n' "$$" "$MYSTART" > "$SLOT" || fail4 "cannot register $SLOT"
+rm -rf "$lock"; HAVE_LOCK=0
 
-PF=$(mktemp "$STATE/prompt.XXXXXX") || { rm -f "$SLOT"; die "cannot write the prompt file"; }
-printf '%s\n\n%s\n' "$PROMPT" "$RULE" > "$PF"
+PF=$(mktemp "$STATE/prompt.XXXXXX") || fail4 "cannot create the prompt file"
+printf '%s\n\n%s\n' "$PROMPT" "$RULE" > "$PF" || fail4 "cannot write the prompt file"
 
 ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 jq -nc --arg start "$(ts)" --argjson pid $$ --arg model "$MODEL" --arg effort "$EFFORT" --arg sandbox "$SANDBOX" \
   --arg cwd "$CWD" --arg why "$WHY" --argjson inherit_env "$INHERIT" --argjson force "$FORCE" \
-  '{start:$start,pid:$pid,model:$model,effort:$effort,sandbox:$sandbox,cwd:$cwd,why:$why,inherit_env:($inherit_env==1),force:($force==1)}' >> "$LEDGER"
+  '{start:$start,pid:$pid,model:$model,effort:$effort,sandbox:$sandbox,cwd:$cwd,why:$why,inherit_env:($inherit_env==1),force:($force==1)}' >> "$LEDGER" \
+  || fail4 "cannot write the ledger $LEDGER"
 echo "codex-job: start model=$MODEL effort=$EFFORT sandbox=$SANDBOX${WHY:+ why=\"$WHY\"}" >&2
 
-job=""
 finish() { # rc
   rm -f "$SLOT" "$PF"
   jq -nc --arg end "$(ts)" --argjson pid $$ --argjson rc "$1" '{end:$end,pid:$pid,rc:$rc}' >> "$LEDGER"

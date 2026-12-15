@@ -25,7 +25,7 @@ d="${STUB_DIR:?}"
 printf '%s\n' "$@" > "$d/args.$$"
 cat > "$d/stdin.$$"
 printf '%s\n' "${CALLER_SECRET-<unset>}" > "$d/env.$$"
-ln -sf "args.$$" "$d/args"; ln -sf "stdin.$$" "$d/stdin"; ln -sf "env.$$" "$d/env"
+ln -sf "args.$$" "$d/args"; ln -sf "stdin.$$" "$d/stdin"; ln -sf "env.$$" "$d/env"; echo $$ > "$d/stubpid"
 sleep "${STUB_SLEEP:-0}"
 exit "${STUB_RC:-0}"
 EOF
@@ -80,9 +80,22 @@ STUB_SLEEP=0 run --model m --effort low --prompt d --force --why test; [ $? -eq 
 STUB_SLEEP=30 "$S" --model m --effort low --prompt sig 2>/dev/null & w=$!
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ -n "$(ls "$T/state"/*.slot 2>/dev/null)" ] && break; sleep 0.3; done
 sleep 0.5
+sp=$(cat "$T/stubpid")
 kill -TERM "$w"; wait "$w"; rc=$?
 [ "$rc" -eq 143 ] && ok || bad "SIGTERM exit 143: $rc"
-pgrep -f "$T/bin/codex" >/dev/null && bad "job left running after SIGTERM" || ok
+if [ -n "$sp" ] && kill -0 "$sp" 2>/dev/null; then bad "job left running after SIGTERM"; kill "$sp"; else ok; fi
+
+# ps unusable: the cap still holds (falls back to live pids, never to no cap)
+mkdir -p "$T/nops"; printf '#!/bin/sh\nexit 1\n' > "$T/nops/ps"; chmod +x "$T/nops/ps"
+for n in 1 2 3; do ( PATH="$T/nops:$PATH" STUB_SLEEP=2 "$S" --model m --effort low --prompt "q$n" --max-parallel 1 >/dev/null 2>&1; echo $? > "$T/rcq.$n" ) & done
+wait
+ran=0; for n in 1 2 3; do [ "$(cat "$T/rcq.$n")" = 0 ] && ran=$((ran+1)); done
+[ "$ran" -eq 1 ] && ok || bad "cap holds without ps: ran=$ran"
+
+# a stale lock left by a dead process is recovered
+mkdir "$T/state/.lock"; echo 999999 > "$T/state/.lock/pid"
+STUB_SLEEP=0 run --model m --effort low --prompt stale; [ $? -eq 0 ] && ok || bad "stale lock recovered"
+[ -e "$T/state/.lock" ] && bad "lock left after run" || ok
 [ "$(jq -s 'map(select(.rc==143))|length' "$T/state/jobs.jsonl")" -eq 1 ] && ok || bad "end line for the signalled job"
 
 o=$("$S" --model m --effort medium --prompt x --dry-run 2>/dev/null); [[ "$o" == *"would run:"*"codex exec"* ]] && ok || bad "dry run: $o"
