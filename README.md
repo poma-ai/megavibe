@@ -55,7 +55,7 @@ provider and into the transcript or session log. A worker megavibe starts that c
 run commands never inherits your environment, and the variables it does get are
 never on the command line of a process that stays alive (`env -i` holds them only
 until it starts the next program): `codex-review.sh` (reviews,
-`/rehydrate`, memos, `second-opinion.sh`), `claude-review.sh`, the context
+`/rehydrate`, memos, `second-opinion.sh`), `claude-review.sh`, `codex-job.sh` (work jobs), the context
 watcher's Codex call, the usage probe and amass give their worker an environment
 built from empty with only `PATH`, `HOME`, user and locale, `TMPDIR`, proxy and CA
 settings and the CLI's own configuration directory (`scripts/worker-env.sh` has the
