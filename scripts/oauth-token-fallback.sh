@@ -33,7 +33,9 @@ set +x   # the value passes through variables here; an inherited xtrace must not
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # The auth check bounds its own calls; the outer bound here keeps a hang anywhere in it from blocking a launch.
-bounded() { if command -v perl >/dev/null 2>&1; then perl -e 'alarm shift; exec @ARGV' "$@"; else "${@:2}"; fi; }
+# Without perl there is no bound, so the fallback does nothing (a launch must never wait on it).
+bounded() { command -v perl >/dev/null 2>&1 || return 1; perl -e 'alarm shift; exec @ARGV' "$@"; }
+command -v perl >/dev/null 2>&1 || exit 1
 bounded 30 bash "$HERE/claude-auth-check.sh" "${MEGAVIBE_OAUTH_TOKEN_FALLBACK_HOURS:-24}" --quiet >/dev/null 2>&1
 [ "$?" = 1 ] || exit 1
 
