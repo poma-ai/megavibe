@@ -89,8 +89,50 @@ printf '#!/bin/sh\ncase "$3" in megavibe:CLAUDE_CODE_OAUTH_TOKEN) printf "%%s\\n
 out=$(env -i PATH="$FB:$PATH" HOME="$T" MEGAVIBE_NOW=$NOW MEGAVIBE_CLAUDE_AUTH_STATUS="$T/soon.json" bash "$REPO/scripts/oauth-token-fallback.sh" 2>"$T/err"); RC=$?
 check "keychain: an invalid first service is skipped, the second is used" '[ "$RC" = 0 ] && [ "$out" = "$TOKEN" ]'
 
-# The launcher exports it only into Claude's process: a fake `claude` reports whether the variable arrived.
-grep -q 'oauth-token-fallback.sh' "$REPO/megavibe" && check "launcher calls the fallback in launch_claude" 'true' || check "launcher calls the fallback in launch_claude" 'false'
+# Keychain item age: a fake `security` that answers both the value and the attributes.
+mkfake() {   # mkfake MDAT: security prints the token for -w, else an attribute block carrying MDAT
+  printf '#!/bin/sh\ncase "$*" in *" -w") printf "%%s\\n" "%s"; exit 0;; esac\nprintf "keychain: \\"x\\"\\n    \\"mdat\\"<timedate>=0x00  \\"%sZ\\\\000\\"\\n"\nexit 0\n' "$TOKEN" "$1" > "$FB/security"
+}
+mkfake 20261217110000
+out=$(env -i PATH="$FB:$PATH" HOME="$T" MEGAVIBE_NOW=$NOW MEGAVIBE_CLAUDE_AUTH_STATUS="$T/soon.json" bash "$REPO/scripts/oauth-token-fallback.sh" 2>/dev/null); RC=$?
+check "a fresh Keychain item is offered" '[ "$RC" = 0 ] && [ "$out" = "$TOKEN" ]'
+mkfake 20250101000000
+out=$(env -i PATH="$FB:$PATH" HOME="$T" MEGAVIBE_NOW=$NOW MEGAVIBE_CLAUDE_AUTH_STATUS="$T/soon.json" bash "$REPO/scripts/oauth-token-fallback.sh" 2>/dev/null); RC=$?
+check "a Keychain item older than 330 days is refused" '[ "$RC" = 1 ] && [ -z "$out" ]'
+out=$(env -i PATH="$FB:$PATH" HOME="$T" MEGAVIBE_NOW=$NOW MEGAVIBE_OAUTH_TOKEN_MAX_AGE_DAYS=9999 MEGAVIBE_CLAUDE_AUTH_STATUS="$T/soon.json" bash "$REPO/scripts/oauth-token-fallback.sh" 2>/dev/null); RC=$?
+check "the age limit is configurable" '[ "$RC" = 0 ] && [ "$out" = "$TOKEN" ]'
+
+# The launcher: launch_claude is extracted and run with a fake claude, so the real wiring is exercised.
+FN="$T/launch_claude.sh"; sed -n '/^launch_claude() {/,/^}/p' "$REPO/megavibe" > "$FN"
+check "launch_claude was extracted" '[ -s "$FN" ]'
+FH="$T/home/scripts"; mkdir -p "$FH"
+printf '#!/bin/sh\necho "args:$*" > "%s/seen"; echo "tok:${CLAUDE_CODE_OAUTH_TOKEN:+set}" >> "%s/seen"; echo "src:${MEGAVIBE_OAUTH_TOKEN_SOURCE:-}" >> "%s/seen"\n' "$T" "$T" "$T" > "$FB/claude"; chmod +x "$FB/claude"
+printf '#!/bin/sh\necho "%s"\n' "$TOKEN" > "$FH/oauth-token-fallback.sh"
+launch() {   # launch [env assignments...] -- args: runs the extracted function; the fake claude records what it saw
+  local e=(); while [ "$1" != "--" ]; do e+=("$1"); shift; done; shift
+  : > "$T/seen"
+  env -i PATH="$FB:/usr/bin:/bin" HOME="$T" MEGAVIBE_HOME="$T/home" MEGAVIBE_SCRATCH_FOLLOWS_PROJECT=0 ${e[@]+"${e[@]}"} bash -c 'source "$1"; shift; launch_claude "$@"' _ "$FN" "$@" 2>"$T/lerr"
+}
+launch -- --dangerously-skip-permissions --remote-control --foo
+check "fallback: the token reaches claude, --remote-control is dropped, the rest is kept" 'grep -q "^tok:set" "$T/seen" && grep -q "^src:fallback" "$T/seen" && grep -q "^args:--dangerously-skip-permissions --foo$" "$T/seen"'
+check "fallback: one notice, never the token" 'grep -q "Remote Control is off" "$T/lerr" && ! grep -q "$TOKEN" "$T/lerr"'
+launch CLAUDE_CODE_OAUTH_TOKEN=explicit -- --remote-control
+check "an explicit token: claude keeps --remote-control and the launcher exports nothing new" 'grep -q "^args:--remote-control$" "$T/seen" && grep -q "^src:$" "$T/seen"'
+launch CLAUDE_CODE_OAUTH_TOKEN= -- --remote-control
+check "an empty token variable counts as unset" 'grep -q "^tok:set" "$T/seen" && grep -q "^args:$" "$T/seen"'
+printf '#!/bin/sh\nexit 1\n' > "$FH/oauth-token-fallback.sh"
+launch -- --remote-control --foo
+check "no token offered: claude starts untouched" 'grep -q "^tok:$" "$T/seen" && grep -q "^args:--remote-control --foo$" "$T/seen"'
+printf '#!/bin/sh\nexit 7\n' > "$FH/oauth-token-fallback.sh"
+launch -- --remote-control
+check "a failing fallback never stops claude from starting" 'grep -q "^args:--remote-control$" "$T/seen"'
+mv "$FH/oauth-token-fallback.sh" "$T/moved-fallback.sh"
+launch -- --remote-control
+check "a missing fallback script: claude starts untouched" 'grep -q "^args:--remote-control$" "$T/seen"'
+
+# Both script lists carry the new script (the launcher sync and setup.sh must stay in step).
+check "launcher sync list names the script" 'grep -q "scripts/oauth-token-fallback.sh\"" "$REPO/megavibe"'
+check "setup.sh names the script" 'grep -q "scripts/oauth-token-fallback.sh" "$REPO/setup.sh"'
 
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

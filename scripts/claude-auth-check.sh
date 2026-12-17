@@ -46,6 +46,11 @@ ADVICE="run /login at the laptop (not possible over Remote Control), or \`claude
 # A long-lived token from `claude setup-token` lives in the environment and Claude Code uses
 # it when set, whatever an older keychain entry or file says: not an alarm, not "unknown".
 if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+  # Started on the launcher's fallback: the login itself is lapsing, and the stored token (about a
+  # year) is what keeps this session alive. Say so every time, even --quiet: it needs a renewal later.
+  if [ "${MEGAVIBE_OAUTH_TOKEN_SOURCE:-}" = fallback ]; then
+    echo "claude-auth: this session runs on the stored long-lived token (the launcher's fallback; the login was about to lapse); renew the login at the laptop and re-store the token before it ages out"; exit 0
+  fi
   [ "$QUIET" = 1 ] || echo "claude-auth: long-lived token from the environment (CLAUDE_CODE_OAUTH_TOKEN); its expiry is not recorded here"; exit 0
 fi
 # `claude auth status`: the login's own expiry. Only hours are printed from it (it also
