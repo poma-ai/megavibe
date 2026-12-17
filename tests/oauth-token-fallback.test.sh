@@ -65,12 +65,29 @@ printf 'b64:%s\n' "$(printf '%s' "$TOKEN" | base64 | tr -d '\n')" > "$T/b64"
 run "$T/soon.json" MEGAVIBE_OAUTH_TOKEN_FILE="$T/b64"
 check "a b64: value is decoded" '[ "$RC" = 0 ] && [ "$out" = "$TOKEN" ]'
 
+printf '%s\r\n' "$TOKEN" > "$T/crlf"
+run "$T/soon.json" MEGAVIBE_OAUTH_TOKEN_FILE="$T/crlf"
+check "a CRLF line is normalized" '[ "$RC" = 0 ] && [ "$out" = "$TOKEN" ]'
+printf 'sk-ant-%s\n' "$(head -c 600 /dev/zero | tr '\0' 'a')" > "$T/big"
+run "$T/soon.json" MEGAVIBE_OAUTH_TOKEN_FILE="$T/big"
+check "an oversized value is ignored" '[ "$RC" = 1 ] && [ -z "$out" ]'
+printf 'sk-ant-bad;chars\n' > "$T/chars"
+run "$T/soon.json" MEGAVIBE_OAUTH_TOKEN_FILE="$T/chars"
+check "characters outside the token alphabet are ignored" '[ "$RC" = 1 ] && [ -z "$out" ]'
+printf 'b64:!!!not-base64!!!\n' > "$T/badb64"
+run "$T/soon.json" MEGAVIBE_OAUTH_TOKEN_FILE="$T/badb64"
+check "undecodable b64 is ignored" '[ "$RC" = 1 ] && [ -z "$out" ]'
+
 # Keychain path: a fake `security` on PATH that answers only for the second default service.
 FB="$T/fakebin"; mkdir -p "$FB"
 printf '#!/bin/sh\n[ "$1 $2 $3" = "find-generic-password -s armor:CLAUDE_CODE_OAUTH_TOKEN" ] && { printf "%%s\\n" "%s"; exit 0; }\nexit 44\n' "$TOKEN" > "$FB/security"
 chmod +x "$FB/security"
 out=$(env -i PATH="$FB:$PATH" HOME="$T" MEGAVIBE_NOW=$NOW MEGAVIBE_CLAUDE_AUTH_STATUS="$T/soon.json" bash "$REPO/scripts/oauth-token-fallback.sh" 2>"$T/err"); RC=$?
 check "keychain: found under the second default service" '[ "$RC" = 0 ] && [ "$out" = "$TOKEN" ] && grep -q "(keychain)" "$T/err"'
+
+printf '#!/bin/sh\ncase "$3" in megavibe:CLAUDE_CODE_OAUTH_TOKEN) printf "%%s\\n" "not-a-token"; exit 0;; armor:CLAUDE_CODE_OAUTH_TOKEN) printf "%%s\\n" "%s"; exit 0;; esac\nexit 44\n' "$TOKEN" > "$FB/security"
+out=$(env -i PATH="$FB:$PATH" HOME="$T" MEGAVIBE_NOW=$NOW MEGAVIBE_CLAUDE_AUTH_STATUS="$T/soon.json" bash "$REPO/scripts/oauth-token-fallback.sh" 2>"$T/err"); RC=$?
+check "keychain: an invalid first service is skipped, the second is used" '[ "$RC" = 0 ] && [ "$out" = "$TOKEN" ]'
 
 # The launcher exports it only into Claude's process: a fake `claude` reports whether the variable arrived.
 grep -q 'oauth-token-fallback.sh' "$REPO/megavibe" && check "launcher calls the fallback in launch_claude" 'true' || check "launcher calls the fallback in launch_claude" 'false'
