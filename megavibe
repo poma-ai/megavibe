@@ -2832,7 +2832,13 @@ fi
 AUTH_JSON=$(claude auth status 2>/dev/null || echo '{}')
 AUTH_LOGGED_IN=$(echo "$AUTH_JSON" | jq -r '.loggedIn // false' 2>/dev/null || echo "false")
 
-if [ "$AUTH_LOGGED_IN" != "true" ]; then
+if [ "$AUTH_LOGGED_IN" != "true" ] && [ -z "${CLAUDE_CODE_OAUTH_TOKEN:+x}" ] &&
+   [ -f "$MEGAVIBE_HOME/scripts/oauth-token-fallback.sh" ] &&
+   bash "$MEGAVIBE_HOME/scripts/oauth-token-fallback.sh" >/dev/null 2>&1; then
+  # A stored long-lived token (scripts/oauth-token-fallback.sh) keeps an unattended launch alive: no
+  # interactive login that nobody is there to complete. launch_claude exports the token.
+  echo -e "  ${YELLOW}The Claude login has lapsed: this session starts on the stored long-lived token (no Remote Control).${RESET}"
+elif [ "$AUTH_LOGGED_IN" != "true" ]; then
   echo ""
   echo -e "  ${YELLOW}Claude Code subscription login required.${RESET}"
   echo "  Opening login now..."

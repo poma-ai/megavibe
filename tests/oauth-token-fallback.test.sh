@@ -157,6 +157,25 @@ mv "$FH/oauth-token-fallback.sh" "$T/moved-fallback.sh"
 launch -- --remote-control
 check "a missing fallback script: claude starts untouched" 'grep -q "^args:--remote-control$" "$T/seen"'
 
+# The launcher's login preflight (before launch_claude): with a lapsed login and a stored token it must NOT
+# open an interactive login; without a token it still does, and exits 1 when that fails.
+PF="$T/preflight.sh"
+sed -n '/^# Check subscription login/,/^# Barred: a launch/p' "$REPO/megavibe" | sed '$d' > "$PF"
+check "the preflight block was extracted" '[ -s "$PF" ] && grep -q "claude auth login" "$PF"'
+PH="$T/pfhome/scripts"; mkdir -p "$PH"; cp "$REPO/scripts/oauth-token-fallback.sh" "$REPO/scripts/claude-auth-check.sh" "$PH/"
+PB="$T/pfbin"; mkdir -p "$PB"
+printf '#!/bin/sh\nif [ "$1 $2" = "auth status" ]; then printf "%%s\\n" "{\\"loggedIn\\":false,\\"authMethod\\":\\"none\\"}"; exit 1; fi\nif [ "$1 $2" = "auth login" ]; then echo login >> "%s/login-called"; exit 1; fi\nexit 0\n' "$T" > "$PB/claude"; chmod +x "$PB/claude"
+pf() {   # pf [env...]: runs the extracted preflight; prints "after" when it falls through, leaves the exit code in RC
+  rm -f "$T/login-called"
+  o=$(env -i PATH="$PB:/usr/bin:/bin" HOME="$T" MEGAVIBE_HOME="$T/pfhome" YELLOW= RED= DIM= RESET= "$@" bash -c 'source "$1"; echo after' _ "$PF" 2>&1); RC=$?
+}
+pf MEGAVIBE_OAUTH_TOKEN_FILE="$T/tok"
+check "lapsed login + stored token: no interactive login, the launch goes on" '[ "$RC" = 0 ] && [[ "$o" == *after* ]] && [ ! -e "$T/login-called" ] && [[ "$o" == *"starts on the stored long-lived token"* ]] && [[ "$o" != *"$TOKEN"* ]]'
+pf MEGAVIBE_OAUTH_TOKEN_FILE="$T/missing"
+check "lapsed login, no token: the interactive login is attempted and a failure exits 1" '[ "$RC" = 1 ] && [ -e "$T/login-called" ] && [[ "$o" != *after* ]]'
+pf MEGAVIBE_OAUTH_TOKEN_FILE="$T/tok" MEGAVIBE_OAUTH_TOKEN_FALLBACK=0
+check "fallback switched off: the interactive login is attempted" '[ "$RC" = 1 ] && [ -e "$T/login-called" ]'
+
 # Both script lists carry the new script (the launcher sync and setup.sh must stay in step).
 check "launcher sync list names the script" 'grep -q "\"\$REPO_DIR/scripts/oauth-token-fallback.sh\"" "$REPO/megavibe"'
 check "setup.sh names the script" 'grep -q "scripts/oauth-token-fallback.sh" "$REPO/setup.sh"'
