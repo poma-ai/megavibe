@@ -37,7 +37,8 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # Without perl there is no bound, so the fallback does nothing (a launch must never wait on it).
 bounded() { command -v perl >/dev/null 2>&1 || return 1; perl -e 'alarm shift; exec @ARGV' "$@"; }
 command -v perl >/dev/null 2>&1 || exit 1
-check_out=$(bounded 30 bash "$HERE/claude-auth-check.sh" "${MEGAVIBE_OAUTH_TOKEN_FALLBACK_HOURS:-24}" --quiet 2>/dev/null); check_rc=$?
+check_rc=0   # an exported errexit (SHELLOPTS) must not end the script on the check's expected exit 1
+check_out=$(bounded 30 bash "$HERE/claude-auth-check.sh" "${MEGAVIBE_OAUTH_TOKEN_FALLBACK_HOURS:-24}" --quiet 2>/dev/null) || check_rc=$?
 [ "$check_rc" = 1 ] || exit 1
 # Only the reading from `claude auth status` triggers it: a failed status call that falls back to a stale
 # stored record must not replace a login that still works.
@@ -71,7 +72,7 @@ token_fresh() {
 tok=""; src=""
 if [ -n "${MEGAVIBE_OAUTH_TOKEN_FILE:-}" ]; then
   if [ -f "$MEGAVIBE_OAUTH_TOKEN_FILE" ]; then
-    tok=$(normalize "$(head -c 1024 "$MEGAVIBE_OAUTH_TOKEN_FILE" 2>/dev/null | head -n 1)") && src="file" || tok=""
+    tok=$(normalize "$(head -c 1024 "$MEGAVIBE_OAUTH_TOKEN_FILE" 2>/dev/null)") && src="file" || tok=""   # a file with a second line is refused
   fi
 elif command -v security >/dev/null 2>&1; then
   for svc in ${MEGAVIBE_OAUTH_TOKEN_KEYCHAIN:-megavibe:CLAUDE_CODE_OAUTH_TOKEN armor:CLAUDE_CODE_OAUTH_TOKEN}; do

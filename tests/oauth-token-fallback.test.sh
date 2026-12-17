@@ -65,9 +65,17 @@ printf 'sk-ant-api03-%s\n' "$(head -c 60 /dev/zero | tr '\0' 'a')" > "$T/apikey"
 run "$T/soon.json" MEGAVIBE_OAUTH_TOKEN_FILE="$T/apikey"
 check "an API-key-shaped value is not a token" '[ "$RC" = 1 ] && [ -z "$out" ]'
 # A healthy login whose status call fails, with only a stale stored record to read: no fallback.
-printf '{"claudeAiOauth":{"accessToken":"x","refreshToken":"y","expiresAt":1000,"refreshTokenExpiresAt":1000}}\n' > "$T/stale-creds.json"
+STALE=$(( (NOW - 40 * 3600) * 1000 ))   # a record that reads as expired 40 h ago (exit 1 from the checker on its own)
+printf '{"claudeAiOauth":{"accessToken":"x","refreshToken":"y","expiresAt":%s,"refreshTokenExpiresAt":%s}}\n' "$STALE" "$STALE" > "$T/stale-creds.json"
+o2=$(env -i PATH="$PATH" HOME="$T" MEGAVIBE_NOW=$NOW MEGAVIBE_CLAUDE_CREDENTIALS="$T/stale-creds.json" bash "$REPO/scripts/claude-auth-check.sh" 24 --quiet 2>&1); rc2=$?
+check "the stale record reads as expired to the checker (exit 1, no status marker)" '[ "$rc2" = 1 ] && [[ "$o2" != *"(claude auth status)"* ]]'
 out=$(env -i PATH="$PATH" HOME="$T" MEGAVIBE_NOW=$NOW MEGAVIBE_CLAUDE_CREDENTIALS="$T/stale-creds.json" MEGAVIBE_OAUTH_TOKEN_FILE="$T/tok" bash "$REPO/scripts/oauth-token-fallback.sh" 2>/dev/null); RC=$?
 check "a stale stored record alone never triggers the fallback" '[ "$RC" = 1 ] && [ -z "$out" ]'
+run "$T/soon.json" MEGAVIBE_OAUTH_TOKEN_FILE="$T/tok" SHELLOPTS=errexit
+check "an exported errexit does not stop the fallback" '[ "$RC" = 0 ] && [ "$out" = "$TOKEN" ]'
+printf '%s\nsecond-line\n' "$TOKEN" > "$T/twolines"
+run "$T/soon.json" MEGAVIBE_OAUTH_TOKEN_FILE="$T/twolines"
+check "a token file with a second line is refused" '[ "$RC" = 1 ] && [ -z "$out" ]'
 printf 'not-a-token\n' > "$T/bad"
 run "$T/soon.json" MEGAVIBE_OAUTH_TOKEN_FILE="$T/bad"
 check "a value that is not a token is ignored" '[ "$RC" = 1 ] && [ -z "$out" ]'
