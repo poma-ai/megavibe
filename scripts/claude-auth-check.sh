@@ -15,7 +15,8 @@
 # Exit 0: the login outlasts HOURS (default 12). Exit 1: it expires inside HOURS, has
 # expired, or nobody is logged in. Exit 2: no credentials found, or the lifetime is
 # unknown (logged in, but no usable expiry anywhere). --quiet prints
-# nothing on exit 0 (for hooks and ticks that only want the warning).
+# nothing on exit 0 (for hooks and ticks that only want the warning), except the one line a session
+# started on the launcher's long-lived-token fallback always prints.
 #
 # Source: `claude auth status` first (its loginExpiresAt is the login's own lifetime, and
 # it is what Claude Code itself uses); only when that is unavailable, the macOS keychain
@@ -45,7 +46,7 @@ json=""; src=""
 ADVICE="run /login at the laptop (not possible over Remote Control), or \`claude setup-token\` for a long-lived headless token, BEFORE an unattended window"
 # A long-lived token from `claude setup-token` lives in the environment and Claude Code uses
 # it when set, whatever an older keychain entry or file says: not an alarm, not "unknown".
-if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:+x}" ]; then
   # Started on the launcher's fallback: the login itself is lapsing, and the stored token (about a
   # year) is what keeps this session alive. Say so every time, even --quiet: it needs a renewal later.
   if [ "${MEGAVIBE_OAUTH_TOKEN_SOURCE:-}" = fallback ]; then

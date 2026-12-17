@@ -36,7 +36,7 @@ check "healthy login: nothing offered" '[ "$RC" = 1 ] && [ -z "$out" ] && [ -z "
 
 status "$T/edge.json" 60
 run "$T/edge.json" MEGAVIBE_OAUTH_TOKEN_FILE="$T/tok"
-check "60 h left, horizon 48 h: nothing offered" '[ "$RC" = 1 ] && [ -z "$out" ]'
+check "60 h left, default horizon 24 h: nothing offered" '[ "$RC" = 1 ] && [ -z "$out" ]'
 run "$T/edge.json" MEGAVIBE_OAUTH_TOKEN_FILE="$T/tok" MEGAVIBE_OAUTH_TOKEN_FALLBACK_HOURS=72
 check "60 h left, horizon 72 h: offered" '[ "$RC" = 0 ] && [ "$out" = "$TOKEN" ]'
 
@@ -55,6 +55,19 @@ check "switched off: nothing offered" '[ "$RC" = 1 ] && [ -z "$out" ]'
 run "$T/soon.json" MEGAVIBE_OAUTH_TOKEN_FILE="$T/missing"
 check "no stored token: nothing offered" '[ "$RC" = 1 ] && [ -z "$out" ]'
 
+status "$T/thirty.json" 30
+run "$T/thirty.json" MEGAVIBE_OAUTH_TOKEN_FILE="$T/tok"
+check "30 h left, default horizon 24 h: nothing offered (the default is pinned)" '[ "$RC" = 1 ] && [ -z "$out" ]'
+printf 'sk-ant-\n' > "$T/bare"
+run "$T/soon.json" MEGAVIBE_OAUTH_TOKEN_FILE="$T/bare"
+check "the bare prefix is not a token" '[ "$RC" = 1 ] && [ -z "$out" ]'
+printf 'sk-ant-api03-%s\n' "$(head -c 60 /dev/zero | tr '\0' 'a')" > "$T/apikey"
+run "$T/soon.json" MEGAVIBE_OAUTH_TOKEN_FILE="$T/apikey"
+check "an API-key-shaped value is not a token" '[ "$RC" = 1 ] && [ -z "$out" ]'
+# A healthy login whose status call fails, with only a stale stored record to read: no fallback.
+printf '{"claudeAiOauth":{"accessToken":"x","refreshToken":"y","expiresAt":1000,"refreshTokenExpiresAt":1000}}\n' > "$T/stale-creds.json"
+out=$(env -i PATH="$PATH" HOME="$T" MEGAVIBE_NOW=$NOW MEGAVIBE_CLAUDE_CREDENTIALS="$T/stale-creds.json" MEGAVIBE_OAUTH_TOKEN_FILE="$T/tok" bash "$REPO/scripts/oauth-token-fallback.sh" 2>/dev/null); RC=$?
+check "a stale stored record alone never triggers the fallback" '[ "$RC" = 1 ] && [ -z "$out" ]'
 printf 'not-a-token\n' > "$T/bad"
 run "$T/soon.json" MEGAVIBE_OAUTH_TOKEN_FILE="$T/bad"
 check "a value that is not a token is ignored" '[ "$RC" = 1 ] && [ -z "$out" ]'
@@ -116,6 +129,12 @@ launch() {   # launch [env assignments...] -- args: runs the extracted function;
 launch -- --dangerously-skip-permissions --remote-control --foo
 check "fallback: the token reaches claude, --remote-control is dropped, the rest is kept" 'grep -q "^tok:set" "$T/seen" && grep -q "^src:fallback" "$T/seen" && grep -q "^args:--dangerously-skip-permissions --foo$" "$T/seen"'
 check "fallback: one notice, never the token" 'grep -q "Remote Control is off" "$T/lerr" && ! grep -q "$TOKEN" "$T/lerr"'
+check "fallback: exactly one notice line" '[ "$(grep -c "Remote Control is off" "$T/lerr")" = 1 ]'
+# Under bash -x the token must not appear anywhere on stderr (the launcher's own trace included).
+: > "$T/seen"
+env -i PATH="$FB:/usr/bin:/bin" HOME="$T" MEGAVIBE_HOME="$T/home" MEGAVIBE_SCRATCH_FOLLOWS_PROJECT=0 bash -x -c 'source "$1"; shift; launch_claude "$@"' _ "$FN" --remote-control 2>"$T/xerr"
+check "bash -x: the token still reached claude" 'grep -q "^tok:set" "$T/seen"'
+check "bash -x: the token appears nowhere in the trace" '! grep -q "$TOKEN" "$T/xerr" && grep -q "+ launch_claude\|+ source\|+ exec" "$T/xerr"'
 launch CLAUDE_CODE_OAUTH_TOKEN=explicit -- --remote-control
 check "an explicit token: claude keeps --remote-control and the launcher exports nothing new" 'grep -q "^args:--remote-control$" "$T/seen" && grep -q "^src:$" "$T/seen"'
 launch CLAUDE_CODE_OAUTH_TOKEN= -- --remote-control
@@ -131,7 +150,7 @@ launch -- --remote-control
 check "a missing fallback script: claude starts untouched" 'grep -q "^args:--remote-control$" "$T/seen"'
 
 # Both script lists carry the new script (the launcher sync and setup.sh must stay in step).
-check "launcher sync list names the script" 'grep -q "scripts/oauth-token-fallback.sh\"" "$REPO/megavibe"'
+check "launcher sync list names the script" 'grep -q "\"\$REPO_DIR/scripts/oauth-token-fallback.sh\"" "$REPO/megavibe"'
 check "setup.sh names the script" 'grep -q "scripts/oauth-token-fallback.sh" "$REPO/setup.sh"'
 
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"

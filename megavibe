@@ -3115,13 +3115,14 @@ launch_claude() {
   # A stored long-lived token (`claude setup-token`) is exported into Claude's own process, and only
   # when the login is about to lapse (scripts/oauth-token-fallback.sh); an explicit value always wins.
   # The value stays in this variable and Claude's environment: no file, no log, no argv.
-  if [[ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" && -f "$MEGAVIBE_HOME/scripts/oauth-token-fallback.sh" ]]; then
-    local _tok
-    if _tok=$({ set +x; } 2>/dev/null; bash "$MEGAVIBE_HOME/scripts/oauth-token-fallback.sh") && [[ -n "$_tok" ]]; then
+  if [[ -z "${CLAUDE_CODE_OAUTH_TOKEN:+x}" && -f "$MEGAVIBE_HOME/scripts/oauth-token-fallback.sh" ]]; then
+    # Tracing (bash -x, SHELLOPTS=xtrace) would print the token: switch it off for these statements only.
+    local _xt=0 _tok _a _kept=()
+    case $- in *x*) _xt=1; { set +x; } 2>/dev/null ;; esac
+    if _tok=$(bash "$MEGAVIBE_HOME/scripts/oauth-token-fallback.sh") && [[ -n "$_tok" ]]; then
       export CLAUDE_CODE_OAUTH_TOKEN="$_tok" MEGAVIBE_OAUTH_TOKEN_SOURCE=fallback
       # Claude Code: a setup-token "can't establish Remote Control sessions" (and cannot fetch claude.ai
       # connectors). Drop the bare flag so the session starts, and say so.
-      local _a _kept=()
       for _a in "$@"; do [[ "$_a" == --remote-control ]] || _kept+=("$_a"); done
       if [[ ${#_kept[@]} -ne $# ]]; then
         set -- ${_kept[@]+"${_kept[@]}"}
@@ -3129,6 +3130,7 @@ launch_claude() {
       fi
     fi
     unset _tok _a _kept
+    [[ $_xt == 1 ]] && set -x
   fi
   exec claude "$@"
 }

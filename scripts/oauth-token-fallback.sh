@@ -14,13 +14,14 @@
 # Uses the token only when ALL hold (any miss prints nothing, exit 1):
 #   - CLAUDE_CODE_OAUTH_TOKEN is not already set (an explicit value always wins)
 #   - MEGAVIBE_OAUTH_TOKEN_FALLBACK is not 0
-#   - claude-auth-check.sh reports the login expired, expiring inside the horizon, or absent
-#     (exit 1; horizon MEGAVIBE_OAUTH_TOKEN_FALLBACK_HOURS, default 24; "unknown" is not a trigger)
+#   - claude-auth-check.sh, reading `claude auth status`, reports the login expired, expiring inside the
+#     horizon, or absent (exit 1; horizon MEGAVIBE_OAUTH_TOKEN_FALLBACK_HOURS, default 24; "unknown" and
+#     a reading taken from a stored record alone do not count)
 #   - a token is found: a file named by MEGAVIBE_OAUTH_TOKEN_FILE, else (macOS) the first of the
 #     Keychain services in MEGAVIBE_OAUTH_TOKEN_KEYCHAIN (space separated; default
 #     "megavibe:CLAUDE_CODE_OAUTH_TOKEN armor:CLAUDE_CODE_OAUTH_TOKEN"), read through `security`
 #     with a 5 s bound per service. A "b64:" prefix is decoded and CR/LF removed. The value must look
-#     like a token (sk-ant- followed by letters, digits, _ . -, at most 512 bytes); a service whose
+#     like a setup-token token (sk-ant-oat, then letters, digits, _ . -; 40 to 512 bytes, one line); a service whose
 #     value does not, or whose Keychain item was last modified over MEGAVIBE_OAUTH_TOKEN_MAX_AGE_DAYS (default
 #     330) ago, is skipped and the next one tried. A configured file that is missing or invalid
 #     ends the search (the Keychain is not consulted when a file is named).
@@ -36,16 +37,20 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # Without perl there is no bound, so the fallback does nothing (a launch must never wait on it).
 bounded() { command -v perl >/dev/null 2>&1 || return 1; perl -e 'alarm shift; exec @ARGV' "$@"; }
 command -v perl >/dev/null 2>&1 || exit 1
-bounded 30 bash "$HERE/claude-auth-check.sh" "${MEGAVIBE_OAUTH_TOKEN_FALLBACK_HOURS:-24}" --quiet >/dev/null 2>&1
-[ "$?" = 1 ] || exit 1
+check_out=$(bounded 30 bash "$HERE/claude-auth-check.sh" "${MEGAVIBE_OAUTH_TOKEN_FALLBACK_HOURS:-24}" --quiet 2>/dev/null); check_rc=$?
+[ "$check_rc" = 1 ] || exit 1
+# Only the reading from `claude auth status` triggers it: a failed status call that falls back to a stale
+# stored record must not replace a login that still works.
+case "$check_out" in *"(claude auth status)"*) ;; *) exit 1 ;; esac
 
 # normalize RAW: prints the token when RAW (after an optional b64: decode and CR/LF removal) looks like one.
 normalize() {
   local v="$1"
   case "$v" in b64:*) v=$(printf '%s' "${v#b64:}" | { base64 -d 2>/dev/null || base64 -D 2>/dev/null; }) || return 1 ;; esac
-  v=$(printf '%s' "$v" | tr -d '\r\n')
-  [ "${#v}" -le 512 ] || return 1
-  case "$v" in sk-ant-*) ;; *) return 1 ;; esac
+  v="${v%$'\n'}"; v="${v%$'\r'}"
+  case "$v" in *$'\n'*|*$'\r'*) return 1 ;; esac
+  [ "${#v}" -ge 40 ] && [ "${#v}" -le 512 ] || return 1
+  case "$v" in sk-ant-oat*) ;; *) return 1 ;; esac
   case "$v" in *[!A-Za-z0-9_.-]*) return 1 ;; esac
   printf '%s' "$v"
 }
