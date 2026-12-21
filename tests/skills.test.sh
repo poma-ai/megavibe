@@ -625,6 +625,9 @@ retro_pipeline_ok() {
     '{"type":"user","message":{"content":"python report.py --output /var/log/report.json"}}' \
     '{"type":"user","message":{"content":"npm test --quiet"}}' \
     '{"type":"user","message":{"content":"find . -name x -exec ls"}}' \
+    '{"type":"user","message":{"content":"curl -bsid=synthetic example.test"}}' \
+    '{"type":"user","message":{"content":"curl -Eclient.pem:synthetic example.test"}}' \
+    '{"type":"user","message":{"content":"curl -sSE c.pem:synthetic example.test"}}' \
     '{"type":"user","message":{"content":[{"type":"tool_result"}]}}' \
     "{\"type\":\"user\",\"message\":{\"content\":\"$long\"}}" \
     "{\"type\":\"user\",\"message\":{\"content\":\"$straddle\"}}" \
