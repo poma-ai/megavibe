@@ -15,6 +15,5 @@ DIR="${MEGAVIBE_HOME:-$HOME/.megavibe}/phase"
 umask 077
 [ ! -L "$DIR" ] || { echo "megavibe phase: $DIR is a symlink, refusing" >&2; exit 1; }
 mkdir -p "$DIR" && chmod 700 "$DIR"
-[ ! -L "$DIR/$SID" ] || rm -f "$DIR/$SID"
 TMP=$(mktemp "$DIR/.$SID.XXXXXX") || exit 1
 printf '%s\t%s\n' "$(date +%s)" "$PHASE" > "$TMP" && chmod 600 "$TMP" && mv -f "$TMP" "$DIR/$SID" || { rm -f "$TMP"; exit 1; }

@@ -16,7 +16,7 @@ case "$HEV" in
       P="${MEGAVIBE_HOME:-$HOME/.megavibe}/scripts/phase.sh"
       [ -f "$P" ] && bash "$P" chat "$SID" >/dev/null 2>&1
       D="${MEGAVIBE_HOME:-$HOME/.megavibe}/phase"   # files of killed or crashed sessions never see SessionEnd: drop those untouched for 7 days
-      [ -d "$D" ] && [ ! -L "$D" ] && find "$D" -maxdepth 1 -type f -mtime +7 -exec rm -f {} + >/dev/null 2>&1
+      [ -d "$D" ] && [ ! -L "$D" ] && find "$D" -maxdepth 1 -type f -mtime +6 -exec rm -f {} + >/dev/null 2>&1
     fi
     printf '%s\n' 'Work phase (MEGAVIBE_PHASE=1, megavibe-observer). When the kind of work changes (research, spec, build, review, done) the main thread runs `megavibe phase <phase>` (an older launcher without that subcommand: `bash "${MEGAVIBE_HOME:-$HOME/.megavibe}/scripts/phase.sh" <phase>`), and `chat` when it ends: a viewer reads the one file and never expires it. Hooks set `chat` at session start and remove the file at its end; a failure is ignored. Subagents do not call it.' ;;
   SessionEnd) D="${MEGAVIBE_HOME:-$HOME/.megavibe}/phase"; [ -L "$D" ] || rm -f "$D/$SID" 2>/dev/null ;;
