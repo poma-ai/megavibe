@@ -45,7 +45,7 @@ Subcommands:
   tick ...              Run one unattended watch tick
   sessions ...          Show live Claude sessions and their parent tree
   restart-all [--dry-run] [--others]  Report sessions needing manual restart
-  doctor                Diagnose split Claude memory stores
+  doctor                Diagnose memory stores and list project hook opt-outs
   trash-greenlight      Install managed Trash permission rules (asks for sudo)
   remote                Removed; print Telegram remote cleanup instructions
   nondev                Removed; print the Megawork migration notice
@@ -1665,6 +1665,9 @@ fi
 
 if [ "${1:-}" = "doctor" ]; then
   echo -e "${BOLD}megavibe doctor${RESET}"
+  _hook_helper="$SCRIPT_DIR/scripts/project-files.py"
+  [ -f "$_hook_helper" ] || _hook_helper="$MEGAVIBE_HOME/scripts/project-files.py"
+  python3 "$_hook_helper" hook-status "$PWD"
   echo ""
   echo -e "${BOLD}Claude memory slugs${RESET} — stores left split by older Claude Code versions,"
   echo -e "${DIM}which keyed memory by the launch directory. Current versions derive it from the git${RESET}"
@@ -2236,7 +2239,8 @@ if [ -d "$MEGAVIBE_HOME/personal/.agent" ] && [ -f "$MEGAVIBE_HOME/personal/.cla
       _ps_runner='"$HOME/.megavibe/scripts/guard-run.sh" '
     fi
     jq -e -n --arg root "${_ps_root:-}/" --arg runner "$_ps_runner" \
-          --slurpfile t "$MEGAVIBE_HOME/template/.claude/settings.json" \
+          --slurpfile t <(python3 "$MEGAVIBE_HOME/scripts/project-files.py" filter-hooks --quiet "$MEGAVIBE_HOME/personal" < "$MEGAVIBE_HOME/template/.claude/settings.json") \
+          --slurpfile f <(python3 "$MEGAVIBE_HOME/scripts/project-files.py" filter-hooks --quiet "$MEGAVIBE_HOME/personal" < "$MEGAVIBE_HOME/personal/.claude/settings.json") \
           --slurpfile p "$MEGAVIBE_HOME/personal/.claude/settings.json" '
         def expand($e): if startswith(".claude/hooks/") then
           (if $e == "PreToolUse" and test("^\\.claude/hooks/(block-dangerous-bash|block-public-push|rm-to-trash|enforce-pr-format|block-stray-working-context|block-permission-hooks|env-dump-guard)\\.sh$")
@@ -2245,7 +2249,7 @@ if [ -d "$MEGAVIBE_HOME/personal/.agent" ] && [ -f "$MEGAVIBE_HOME/personal/.cla
         def regs(x; $template): [x.hooks // {} | to_entries[] | .key as $e | .value[]? | (.matcher // "" | tostring) as $m
                          | .hooks[]? | (.command // "" | if $template then expand($e) else . end) as $c
                          | "\($e)\t\($m)\t\($c)"] | unique;
-        (regs($t[0]; true) - regs($p[0]; false)) | length == 0' >/dev/null 2>&1 || _ps_due=1
+        ($p[0] == $f[0]) and ((regs($t[0]; true) - regs($p[0]; false)) | length == 0)' >/dev/null 2>&1 || _ps_due=1
   fi
   if [ -n "$_ps_sum" ] && [ "$_ps_due" = 1 ]; then
     echo "  Syncing the personal assistant's hooks..." >&2
@@ -2815,6 +2819,9 @@ fi
 # Normalization may also have moved a launch from a subdirectory into the install.
 refuse_install_project
 bash "$INIT_SCRIPT" .
+if [ -f .claude/megavibe-hooks.off ]; then
+  python3 "$(dirname "$INIT_SCRIPT")/scripts/project-files.py" hook-status --quiet "$PWD" | sed '/switched off: none$/d'
+fi
 
 # ─── Auth check: subscription required, API key causes rate limits ──
 #
