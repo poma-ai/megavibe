@@ -1525,6 +1525,7 @@ case("a relative cwd file path", chain((ZSH % ASKED).replace("/tmp/claude-780a-c
 case("a cwd file path with a quote", chain((ZSH % ASKED).replace("/tmp/claude-780a-cwd", "/tmp/x'y/claude-780a-cwd")), False)
 case("a snapshot from another home", chain((ZSH % ASKED).replace("/opt/u/.claude", "/opt/other/.claude")), False)
 case("a snapshot name that is not snapshot-<shell>-<n>-<id>.sh", chain((ZSH % ASKED).replace("snapshot-zsh-1792582976889-ivotnz.sh", "evil.sh")), False)
+case("a snapshot name without the number (newer Claude Code)", chain((ZSH % ASKED).replace("snapshot-zsh-1792582976889-ivotnz.sh", "snapshot-zsh-wjgykzzadwbf.sh")), True)
 case("trailing junk after the cwd file", chain((ZSH % ASKED) + " && echo pwned"), False)
 case("not a -c shell", chain((ZSH % ASKED).replace("-c source", "source")), False)
 case("a shell that is not zsh or bash", chain((ZSH % ASKED).replace("/bin/zsh", "/bin/sh")), False)
