@@ -85,6 +85,9 @@ fi
 
 echo "Bootstrapping Megavibe in: $PROJECT"
 
+# Refuse external opt-out targets before installing or changing any project files.
+python3 "$SCRIPT_DIR/scripts/project-files.py" validate-optout "$PROJECT"
+
 # --- Create directories ---
 mkdir -p "$PROJECT/.agent/events"
 mkdir -p "$PROJECT/.agent/RESEARCH"

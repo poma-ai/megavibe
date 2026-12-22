@@ -1667,7 +1667,8 @@ if [ "${1:-}" = "doctor" ]; then
   echo -e "${BOLD}megavibe doctor${RESET}"
   _hook_helper="$SCRIPT_DIR/scripts/project-files.py"
   [ -f "$_hook_helper" ] || _hook_helper="$MEGAVIBE_HOME/scripts/project-files.py"
-  python3 "$_hook_helper" hook-status "$PWD"
+  _hook_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)
+  python3 "$_hook_helper" hook-status "$_hook_root"
   echo ""
   echo -e "${BOLD}Claude memory slugs${RESET} — stores left split by older Claude Code versions,"
   echo -e "${DIM}which keyed memory by the launch directory. Current versions derive it from the git${RESET}"
@@ -2819,9 +2820,6 @@ fi
 # Normalization may also have moved a launch from a subdirectory into the install.
 refuse_install_project
 bash "$INIT_SCRIPT" .
-if [ -f .claude/megavibe-hooks.off ]; then
-  python3 "$(dirname "$INIT_SCRIPT")/scripts/project-files.py" hook-status --quiet "$PWD" | sed '/switched off: none$/d'
-fi
 
 # ─── Auth check: subscription required, API key causes rate limits ──
 #
@@ -3107,6 +3105,9 @@ rc_name_prefix() { printf '%s' "${CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX:-${P
 # Export the automatic choice only in Claude's process. A launcher restart
 # rechecks availability and an explicit environment value always wins.
 launch_claude() {
+  if [ -f .claude/megavibe-hooks.off ]; then
+    python3 "$(dirname "$INIT_SCRIPT")/scripts/project-files.py" hook-status --quiet "$PWD" | sed '/switched off: none$/d'
+  fi
   local base resolver="$MEGAVIBE_HOME/scripts/scratch-root.sh"
   if [[ ! ${CLAUDE_CODE_TMPDIR+x} && ${MEGAVIBE_SCRATCH_FOLLOWS_PROJECT:-1} != 0 && -f "$resolver" ]]; then
     if base=$(MEGAVIBE_HOME="$MEGAVIBE_HOME" bash "$resolver" select-volume "$LAUNCH_PROJECT") &&

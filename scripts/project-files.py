@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 INSTALL = Path(__file__).resolve().parents[1]
 TEMPLATE = INSTALL / "template"
@@ -396,19 +397,25 @@ def hooks_off(project, *, quiet=False):
     shipped = {p.name for p in (TEMPLATE / ".claude/hooks").glob("*.sh") if p.is_file()}
     disabled = []
     seen = set()
-    for line in path.read_text().splitlines():
-        name = line.split("#", 1)[0].strip()
-        if not name or name in seen:
-            continue
-        seen.add(name)
-        if name in REQUIRED_HOOKS:
-            if not quiet:
-                print(f"megavibe: hook {name} cannot be switched off (required by the protocol)", file=sys.stderr)
-        elif name not in shipped:
-            if not quiet:
-                print(f"megavibe: unknown hook {name} in megavibe-hooks.off; ignored", file=sys.stderr)
-        else:
-            disabled.append(name)
+    with path.open(newline=None) as stream:
+        for number, line in enumerate(stream, 1):
+            line = line.rstrip("\r\n")
+            if any(unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp") for char in line):
+                if not quiet:
+                    print(f"megavibe: control character in {path} line {number}; ignored", file=sys.stderr)
+                continue
+            name = line.split("#", 1)[0].strip()
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            if name in REQUIRED_HOOKS:
+                if not quiet:
+                    print(f"megavibe: hook {name} cannot be switched off (required by the protocol)", file=sys.stderr)
+            elif name not in shipped:
+                if not quiet:
+                    print(f"megavibe: unknown hook {name} in megavibe-hooks.off; ignored", file=sys.stderr)
+            else:
+                disabled.append(name)
     return disabled
 
 
@@ -423,14 +430,37 @@ def filter_hooks(project, settings, disabled):
     return settings
 
 
+def validate_optout_target(project, disabled):
+    """Reject external settings before any initialization or transaction writes."""
+    original = project / ".claude/settings.json"
+    target = original.resolve()
+    if not disabled or project in target.parents:
+        return target
+    # The dedicated worktree command shares .claude with its own main checkout.
+    # Use Git's registered checkout paths, never infer ownership from a symlink.
+    if (project / ".claude").is_symlink():
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        result = subprocess.run(["git", "-C", str(project), "worktree", "list", "--porcelain", "-z"],
+                                env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        roots = [Path(os.fsdecode(field[len(b"worktree "):])).resolve()
+                 for field in result.stdout.split(b"\0") if field.startswith(b"worktree ")]
+        if result.returncode == 0 and roots and project in roots[1:]:
+            main = roots[0]
+            shared = (main / ".claude").resolve()
+            if (main in shared.parents and (project / ".claude").resolve() == shared
+                    and main in target.parents):
+                return target
+    raise ValueError(f"refusing hook opt-out: {original} resolves outside the project root ({target})")
+
+
 def sync_settings(project, template):
     """Replace owned commands using one locked settings snapshot."""
     list(hook_commands(template))
     disabled = hooks_off(project)
+    path = validate_optout_target(project, disabled)
     template = filter_hooks(project, template, disabled)
     original_path = project / ".claude/settings.json"
-    # Preserve an intentional settings symlink and coordinate at its target.
-    path = original_path.resolve()
+    # Preserve an intentional settings symlink and coordinate at its validated target.
     with settings_lock(path.parent):
         before = read_bytes_or_missing(path)
         settings = json.loads(before) if before is not None else {}
@@ -573,7 +603,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("record", "uninstall", "sync-settings", "set-env",
                                           "protect-metadata", "merge-user-settings",
-                                          "filter-hooks", "hook-status"))
+                                          "filter-hooks", "hook-status", "validate-optout"))
     parser.add_argument("project", type=Path)
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--apply", action="store_true")
@@ -595,7 +625,9 @@ def main():
         project = args.project.resolve(strict=True)
         if project == Path.home().resolve() and args.action != "hook-status":
             parser.error("the home directory is not a project")
-        if args.action in ("filter-hooks", "hook-status"):
+        if args.action == "validate-optout":
+            validate_optout_target(project, hooks_off(project, quiet=True))
+        elif args.action in ("filter-hooks", "hook-status"):
             disabled = hooks_off(project, quiet=args.quiet)
             if args.action == "filter-hooks":
                 json.dump(filter_hooks(project, json.load(sys.stdin), disabled), sys.stdout)
