@@ -3051,24 +3051,90 @@ def ssh_plain_options(args, vals):
     return scan()
 
 
-def docker_single_selector(w, i):
-    """Docker lets -H and --context win over DOCKER_HOST, so trust only a lone selector."""
-    count = sum(1 for x in w[:i] if x.startswith(("DOCKER_HOST=", "DOCKER_CONTEXT=")))
-    valued = {"-H", "--host", "-c", "--context", "-l", "--log-level", "--config", "--tlscacert", "--tlscert", "--tlskey"}
-    j = i + 1
-    while j < len(w) and w[j].startswith("-") and w[j] != "--":    # global options only: stop at the verb
-        a, skip = w[j], 1
+# Option tables: the short letters, the long options with a value, those without one.
+DOCKER_GLOBAL = ({"H": "host", "c": "context", "l": "log-level", "D": "debug", "v": "version", "h": "help"},
+                 {"host", "context", "log-level", "config", "tlscacert", "tlscert", "tlskey"},
+                 {"debug", "tls", "tlsverify", "version", "help"})
+DOCKER_COMPOSE = ({"p": "project-name", "f": "file", "v": "version", "h": "help"},
+                  {"project-name", "file", "profile", "env-file", "project-directory", "workdir", "parallel", "progress", "ansi"},
+                  {"all-resources", "compatibility", "dry-run", "verbose", "no-ansi", "version", "help"})
+DOCKER_MANAGE = ({"D": "debug", "h": "help"}, {"builder"}, {"debug", "help"})
+# Commands whose operands are names, never an operation of their own; any other verb may manage objects.
+DOCKER_PLAIN = set("""attach build commit cp create diff events exec export history images import info inspect kill load
+    login logout logs pause port ps pull push rename restart run save search start stats stop tag top unpause update
+    version wait""".split())
+DOCKER_REMOVES = {"rm", "rmi", "prune", "remove", "down"}
+DOCKER_ENV = re.compile(r"DOCKER_(?:HOST|CONTEXT)")
+
+
+def docker_flags(args, table):
+    """Leading options, read as docker reads them: ([(name, value)] of those with a value, index of the
+    first operand, resolved). In a bundle the first flag that takes a value takes the rest of the word
+    (less a leading =) or the next word. An unknown option, or an operand held in a variable, ends the
+    reading there with resolved False."""
+    short, valued, plain = table
+    found, j = [], 0
+    while j < len(args) and args[j].startswith("-") and args[j] != "-":
+        a, name, given, value = args[j], None, "", ""
+        if a == "--": j += 1; break
         if a.startswith("--"):
-            if a in ("--host", "--context") or a.startswith(("--host=", "--context=")): count += 1
-            skip = 2 if a in valued else 1
-        else:                       # short flags, possibly bundled (-DH, -lpanic): the first valued flag takes the rest
-            for n, ch in enumerate(a[1:], 1):
-                if ch in "Hcl":
-                    if ch != "l": count += 1
-                    skip = 2 if n == len(a) - 1 else 1
+            name, given, value = a[2:].partition("=")
+        else:
+            for n in range(1, len(a)):
+                name = short.get(a[n])
+                bound = a[n + 1:n + 2] == "=" and n + 2 < len(a)
+                if bound or name not in plain:
+                    given = a[n + 1:]
+                    value = given[1:] if bound else given
                     break
-        j += skip
-    return count == 1
+        if name not in plain:
+            if name not in valued: return found, j, False
+            if not given:
+                j += 1
+                value = args[j] if j < len(args) else ""
+            found.append((name, value))
+        j += 1
+    return found, j, not (j < len(args) and re.search(r"[$`]", args[j]))
+
+
+def docker_options(args):
+    """docker's global options: (-H values, number of -H and -c, index of the verb, resolved).
+    When they are not resolved every later -H counts too."""
+    found, j, resolved = docker_flags(args, DOCKER_GLOBAL)
+    hosts = [value for name, value in found if name == "host"]
+    if not resolved:
+        for n in range(j, len(args)):
+            m = re.match(r"(?:--host(?:=|$)|-\w*H=?)(.*)", args[n], re.S)
+            if m: hosts.append(m.group(1) or "".join(args[n + 1:n + 2]))
+    return hosts, sum(1 for name, _ in found if name in ("host", "context")), j, resolved
+
+
+def docker_removes(verb, rest):
+    """Does this docker command remove containers, images or volumes: by its own verb, or by the operation
+    of compose or a management command. Behind an option the guard does not know, or with the operation
+    held in a variable, a removing word anywhere after it counts."""
+    if verb in ("rm", "rmi", "prune"): return True
+    if verb in DOCKER_PLAIN: return False
+    _, j, resolved = docker_flags(rest, DOCKER_COMPOSE if verb == "compose" else DOCKER_MANAGE)
+    return any(x in DOCKER_REMOVES for x in (rest[j:j + 1] if resolved else rest[j:]))
+
+
+def docker_line(ss, text):
+    """What the whole line says about docker's destination, read once: for every command the last ssh://
+    DOCKER_HOST an earlier one assigned or exported, and whether DOCKER_HOST or DOCKER_CONTEXT is named
+    anywhere but in front of a docker command. An unset, a local value or the end of a subshell may not
+    apply to a later command, so none of them clears the host."""
+    named = len(DOCKER_ENV.findall(re.sub(r"[\x22\x27\\\n]", "", ansi_c(text))))
+    if not named: return [""] * len(ss), False
+    hosts, host = [], ""
+    for w, _, _ in ss:
+        hosts.append(host)
+        i = remote_command_start(w)
+        if i is None or w[i] in {"export", "declare", "local", "readonly", "typeset"}:
+            host = ([x[12:] for x in w if x.startswith("DOCKER_HOST=ssh://")] or [host])[-1]
+        elif os.path.basename(w[i]) == "docker":
+            named -= sum(1 for x in w[:i] if x.startswith(("DOCKER_HOST=", "DOCKER_CONTEXT=")))
+    return hosts, named != 0
 
 
 TRUSTED_UNCERTAINTY = {
@@ -3771,7 +3837,6 @@ DATA_CMDS = (NOISE - {"find", "gfind", "fd", "docker", "docker-compose", "podman
 HANDLED = TRANSPORT_NAMES | PSSH_LIKE | SHELL_NAMES | {"find", "gfind", "fd", "eval", "source", ".", "curl", "docker",
                                                        "cd", "pushd", "popd", "sshpass"}
 TOOL_NAMES = TRANSPORT_NAMES | PSSH_LIKE | {"docker", "curl"}
-DOCKER_VAL = {"-H", "--host", "-c", "--context", "-l", "--log-level", "--config", "--tlscacert", "--tlscert", "--tlskey"}
 REACH = [False]       # a transport is reachable by a path the traversal could not name as a plain command
 
 
@@ -3854,17 +3919,13 @@ def payload_scan(args, depth):
     return []
 
 
-def docker_host(w, i):
-    for x in w[:i]:
-        if x.startswith("DOCKER_HOST=ssh://"): return x.split("=", 1)[1]
-    args = w[i + 1:]
-    for n, a in enumerate(args):
-        if a in ("-H", "--host") and n + 1 < len(args): v = args[n + 1]
-        elif a.startswith("--host="): v = a[7:]
-        elif a.startswith("-H") and len(a) > 2: v = a[2:]
-        else: continue
-        if v.startswith("ssh://"): return v
-    return None
+def docker_host(front, hosts, selectors, earlier):
+    """The ssh:// host a docker command goes to: its own -H, a DOCKER_HOST in front of it, or the one set
+    earlier on the line when the command names no destination itself. A DOCKER_CONTEXT in front is none:
+    docker lets DOCKER_HOST win over it."""
+    env = [x[12:] for x in front if x.startswith("DOCKER_HOST=")]
+    if not (env or selectors or ("-u", "DOCKER_HOST") in zip(front, front[1:])): env = [earlier]
+    return next((x for x in hosts + env if x.startswith("ssh://")), None)
 
 
 def curl_quotes(args):
@@ -4114,7 +4175,7 @@ def remote_findings(text, cwd, depth=0):
                 else: part.append(arg)
         else: expanded.append((w, pre, red))
     ss = expanded
-    cwds, transport_vars = [], {}
+    cwds, transport_vars, docker_seen = [], {}, None
     outer_home, perm_home, paren, cd_paren = HOME_OK[0], HOME_OK[0], 0, None
     for k, (w, pre, red) in enumerate(ss):
         paren += pre.count("(") - pre.count(")")
@@ -4240,18 +4301,20 @@ def remote_findings(text, cwd, depth=0):
             if got: got.append((host, "the whole remote command, as written", [join(args)]))
             out += got
         elif b == "docker":
-            dh = docker_host(w, i)
+            if docker_seen is None: docker_seen = docker_line(ss, text)
+            hosts, selectors, j, resolved = docker_options(args)
+            dh = docker_host(w[:i], hosts, selectors, docker_seen[0][k])
             if dh:
                 TRANSPORTS.append("docker")
-                j = 0
-                while j < len(args) and args[j].startswith("-"): j += 2 if args[j] in DOCKER_VAL else 1
                 verb, rest = (args[j], args[j + 1:]) if j < len(args) else ("", [])
                 host = re.sub(r"^ssh://(?:[^@/]*@)?", "", dh).split("/")[0]
-                trusted = (typed and HOME_OK[0] and trusted_host(dh[6:].split("/")[0]) and docker_single_selector(w, i)
+                # -H and --context win over DOCKER_HOST: trust only a lone selector, and no other on the line
+                trusted = (typed and HOME_OK[0] and trusted_host(dh[6:].split("/")[0]) and not docker_seen[1]
+                           and selectors + sum(1 for x in w[:i] if x.startswith(("DOCKER_HOST=", "DOCKER_CONTEXT="))) == 1
                            and not any(heredocs(a)[1] for a in args))
-                if re.search(r"[$`]", verb):
+                if not resolved:
                     out.append((host, "the docker command could not be resolved", []))
-                elif verb in ("rm", "rmi", "prune") or rest[:1] in (["rm"], ["rmi"], ["prune"], ["remove"]) or (verb == "compose" and "down" in rest):
+                elif docker_removes(verb, rest):
                     out.append((host, "docker " + verb + " removes containers, images or volumes there", [join(rest)]))
                 elif verb in ("exec", "run"):
                     got = [(host, what, paths) for what, paths in payload_scan(rest, depth)]
