@@ -30,6 +30,7 @@ d="${STUB_DIR:?}"
 printf '%s\n' "$@" > "$d/args.$$"
 cat > "$d/stdin.$$"
 printf '%s\n' "${CALLER_SECRET-<unset>}" > "$d/env.$$"
+printf '%s|%s\n' "${CLAUDE_CODE_OAUTH_TOKEN-<unset>}" "${MEGAVIBE_OAUTH_TOKEN_SOURCE-<unset>}" > "$d/oauth"
 ln -sf "args.$$" "$d/args"; ln -sf "stdin.$$" "$d/stdin"; ln -sf "env.$$" "$d/env"; echo $$ > "$d/stubpid"
 if [ -n "${STUB_CHILD:-}" ]; then sleep 60 & echo $! > "$d/childpid"; fi
 sleep "${STUB_SLEEP:-0}"
@@ -69,6 +70,12 @@ ls "$T/state"/prompt.* >/dev/null 2>&1 && bad "prompt file left behind" || ok
 STUB_RC=0 run --model m --effort high --why "$(printf 'prod\t"infra" code')" --prompt x --inherit-env
 [ "$(cat "$T/env")" = "hunter2" ] && ok || bad "--inherit-env passes the caller environment"
 jq -e . "$T/state/jobs.jsonl" >/dev/null 2>&1 && jq -r 'select(.why!=null and .why!="").why' "$T/state/jobs.jsonl" | grep -q 'prod	"infra" code' && ok || bad "why with tab and quotes recorded as valid JSON"
+
+# the launcher's stored fallback token is not the caller's own and never reaches the job; a token the user set does
+STUB_RC=0 CLAUDE_CODE_OAUTH_TOKEN=dummy-stored MEGAVIBE_OAUTH_TOKEN_SOURCE=fallback run --model m --effort low --prompt x --inherit-env
+[ "$(cat "$T/oauth")" = "<unset>|<unset>" ] && [ "$(cat "$T/env")" = "hunter2" ] && ok || bad "--inherit-env passed the launcher's fallback token: $(cat "$T/oauth")"
+STUB_RC=0 CLAUDE_CODE_OAUTH_TOKEN=dummy-own run --model m --effort low --prompt x --inherit-env
+[ "$(cat "$T/oauth")" = "dummy-own|<unset>" ] && ok || bad "--inherit-env keeps the caller's own token: $(cat "$T/oauth")"
 
 # SIGTERM stops the whole process group (codex and a command it started) and records the end
 rm -f "$T/stubpid" "$T/childpid"
