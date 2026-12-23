@@ -141,6 +141,8 @@ Formalizing what the measurements (recorded in **`README-delegation-measurements
 
 The table is task-shape reasoning plus the few things directly measured; the Main/captain row's audit and the cache-heartbeat numbers are leads from a single-machine transcript audit, not independently reproduced.
 
+Where the user has set `MEGAVIBE_EFFORT_CAP`, the worker scripts lower a higher effort to it outside that provider's sprint: accept the lowered effort, and never set or change the cap yourself.
+
 ## Switching reviewers off
 
 `MEGAVIBE_REVIEWERS` is an allow-list of reviewer ids — `gemini`, `codex`, and `reviewer` (the Claude subagent, which is **always** in the resolved set and cannot be switched off: it is the floor non-negotiable 4 rests on, costs no key, and has no script to gate it through). Being in the set is about backend eligibility, not reader allocation: the two tiers above decide which readers actually run. Unset, empty or `auto` is the DEFAULT: `reviewer` + `codex` where `codex exec` works, `reviewer` + `gemini` where it does not, and all three if the probe cannot answer at all. `all` names every reviewer explicitly and makes Gemini eligible as a peer — an ordinary intermediate round still runs one reviewer, and ship rounds run the full allocated set defined above in parallel. To pin the set:

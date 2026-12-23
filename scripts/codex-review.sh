@@ -252,6 +252,7 @@ if [ -n "$SCRATCH" ]; then
 fi
 mv_worker_env codex || exit 1   # after TMPDIR is set: the scratch TMPDIR is the one passed
 [ -n "$MODEL" ] && ARGS+=(--model "$MODEL")
+if [ -n "${MEGAVIBE_EFFORT_CAP:-}" ]; then _cap=$(bash "$_RVDIR/effort-cap.sh" codex "$EFFORT") || _cap=""; [ "$_cap" != "$MEGAVIBE_EFFORT_CAP" ] || EFFORT=$_cap; fi
 [ -n "$EFFORT" ] && ARGS+=(-c "model_reasoning_effort=$EFFORT")
 ARGS+=(-)
 

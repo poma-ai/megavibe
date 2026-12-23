@@ -66,6 +66,7 @@ case "$EFFORT" in
   "") die "--effort is required (minimal|low|medium|high; medium is the default choice)";;
   *) die "effort '$EFFORT' refused: at most high";;
 esac
+if [ -n "${MEGAVIBE_EFFORT_CAP:-}" ]; then _cap=$(bash "$HERE/effort-cap.sh" codex "$EFFORT") || _cap=""; [ "$_cap" != "$MEGAVIBE_EFFORT_CAP" ] || EFFORT=$_cap; fi
 case "$SANDBOX" in read-only|workspace-write|danger-full-access) ;; *) die "bad --sandbox: $SANDBOX";; esac
 [ -d "$CWD" ] || die "--cwd is not a directory: $CWD"
 if [ -n "$PFILE" ]; then [ -r "$PFILE" ] || die "cannot read --prompt-file $PFILE"; PROMPT=$(cat -- "$PFILE"); fi
