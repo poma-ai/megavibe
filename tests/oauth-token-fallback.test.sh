@@ -168,9 +168,11 @@ PF="$T/preflight.sh"
 sed -n '/^# Check subscription login/,/^# Barred: a launch/p' "$REPO/megavibe" | sed '$d' > "$PF"
 check "the preflight block was extracted" '[ -s "$PF" ] && grep -q "claude auth login" "$PF"'
 HELPERS="$T/helpers.sh"
-for f in run_bounded auth_tmpfile read_auth_status record_auth_method auth_recorded_subscription launch_claude; do
+for f in run_bounded auth_tmpfile read_auth_status record_auth_method auth_recorded_subscription settings_have_api_key_helper launch_claude; do
   sed -n "/^$f() {/,/^}/p" "$REPO/megavibe"
 done > "$HELPERS"
+grep '^user_settings_file()' "$REPO/megavibe" >> "$HELPERS"
+PROJ="$T/proj"; mkdir -p "$PROJ/.claude" "$T/.claude"   # the launch's project and user settings
 PH="$T/pfhome/scripts"; mkdir -p "$PH"; cp "$REPO/scripts/oauth-token-fallback.sh" "$REPO/scripts/claude-auth-check.sh" "$PH/"
 PB="$T/pfbin"; mkdir -p "$PB"
 REC="$T/pfhome/state/auth-method"
@@ -191,7 +193,7 @@ pf() {   # pf [env...]: a launch up to claude. o = its output, RC = its exit cod
   { echo 'set -euo pipefail'; cat "$HELPERS" "$PF"
     echo 'echo "wrapper:${CLAUDE_CODE_OAUTH_TOKEN:+set}" > "$HOME/after-env"'
     echo 'echo after'; echo 'launch_claude --remote-control'; } > "$PF.run"
-  o=$(env -i TMPDIR="$TMPDIR" PATH="$PB:$SAFE:/usr/bin:/bin" HOME="$T" MEGAVIBE_HOME="$T/pfhome" MEGAVIBE_NOW=$NOW \
+  o=$(cd "$PROJ" && env -i TMPDIR="$TMPDIR" PATH="$PB:$SAFE:/usr/bin:/bin" HOME="$T" MEGAVIBE_HOME="$T/pfhome" MEGAVIBE_NOW=$NOW \
       MEGAVIBE_SCRATCH_FOLLOWS_PROJECT=0 YELLOW= RED= DIM= RESET= "$@" bash "$PF.run" 2>&1); RC=$?
 }
 calls() { if [ -f "$T/calls" ]; then echo $(($(wc -l < "$T/calls"))); else echo 0; fi; }
@@ -253,6 +255,35 @@ forget; pf "$NOTOK" MEGAVIBE_CLAUDE_STATUS_TIMEOUT=1 MEGAVIBE_ALLOW_API_BILLING=
 check "hanging status, API billing accepted: starts" '[ "$RC" = 0 ] && [[ "$o" == *after* ]]'
 forget; pf "$TOKF" MEGAVIBE_CLAUDE_STATUS_TIMEOUT=1
 check "hanging status, no record, stored token: starts on the token" '[ "$RC" = 0 ] && grep -q "^tok:set" "$T/seen" && grep -q "^args:$" "$T/seen" && [ ! -e "$T/login-called" ] && [[ "$o" != *"$TOKEN"* ]]'
+# An explicit token is a subscription token: it clears an unknown login too.
+forget; pf "$NOTOK" MEGAVIBE_CLAUDE_STATUS_TIMEOUT=1 CLAUDE_CODE_OAUTH_TOKEN=explicit
+check "hanging status, no record, explicit token: starts on it" '[ "$RC" = 0 ] && grep -q "^tok:set" "$T/seen" && grep -q "^args:--remote-control$" "$T/seen"'
+# An apiKeyHelper outranks both tokens and the login, so with one configured nothing clears an unknown login.
+refused() { [ "$RC" = 1 ] && ! printf '%s\n' "$o" | grep -qx after && [ "$(printf '%s\n' "$o" | grep -c "Refusing to launch.*MEGAVIBE_ALLOW_API_BILLING=1")" = 1 ]; }
+for s in "$T/.claude/settings.json" "$PROJ/.claude/settings.json" "$PROJ/.claude/settings.local.json"; do
+  echo '{"apiKeyHelper":"/bin/helper"}' > "$s"; n=${s#"$T"/}
+  record claude.ai 1; pf "$NOTOK" MEGAVIBE_CLAUDE_STATUS_TIMEOUT=1
+  check "apiKeyHelper in $n, recent record: refused" 'refused'
+  forget; pf "$TOKF" MEGAVIBE_CLAUDE_STATUS_TIMEOUT=1
+  check "apiKeyHelper in $n, stored token: refused" 'refused'
+  pf "$NOTOK" MEGAVIBE_CLAUDE_STATUS_TIMEOUT=1 CLAUDE_CODE_OAUTH_TOKEN=explicit
+  check "apiKeyHelper in $n, explicit token: refused" 'refused'
+  rm -f "$s"
+done
+echo '{"apiKeyHelper":"/bin/helper"}' > "$T/.claude/settings.json"; record claude.ai 1
+pf "$NOTOK" MEGAVIBE_CLAUDE_STATUS_TIMEOUT=1 MEGAVIBE_ALLOW_API_BILLING=1
+check "apiKeyHelper, API billing accepted: starts" '[ "$RC" = 0 ] && [[ "$o" == *after* ]]'
+echo '{"apiKeyHelper":""}' > "$T/.claude/settings.json"
+pf "$NOTOK" MEGAVIBE_CLAUDE_STATUS_TIMEOUT=1
+check "an empty apiKeyHelper is none" '[ "$RC" = 0 ] && printf "%s\n" "$o" | grep -qx after'
+echo '{"apiKeyHelper":"/bin/helper"}' > "$T/.claude/settings.json"
+stub <<'INNER'
+echo '{"loggedIn":true,"authMethod":"claude.ai"}'
+INNER
+pf "$NOTOK"
+check "an answered status: the settings are not consulted" '[ "$RC" = 0 ] && [ "$o" = after ]'
+rm -f "$T/.claude/settings.json"
+
 # A slow first answer is not unknown.
 stub <<'EOF'
 [ "$n" = 1 ] && exec sleep 8

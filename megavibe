@@ -1249,6 +1249,17 @@ bar_api_billing() {
 # MEGAVIBE_USER_SETTINGS overrides it, as in scripts/usage-route.sh and scripts/user-default.py.
 user_settings_file() { printf '%s\n' "${MEGAVIBE_USER_SETTINGS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json}"; }
 
+# True when a settings file that applies to this launch (user, project, project local) sets a
+# non-empty apiKeyHelper.
+settings_have_api_key_helper() {
+  local root f
+  root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+  for f in "$(user_settings_file)" "$root/.claude/settings.json" "$root/.claude/settings.local.json" "$PWD/.claude/settings.json" "$PWD/.claude/settings.local.json"; do
+    [ -f "$f" ] && jq -e '(.apiKeyHelper // "") != ""' "$f" >/dev/null 2>&1 && return 0
+  done
+  return 1
+}
+
 # A user-level model/effort default that changed since the last launch (a /model or /effort side
 # effect, or a deliberate choice): one line, once per change; MEGAVIBE_DEFAULT_AUTOCLEAR=1 removes it.
 # Run on every launch, fresh or resumed, before the router, which reads the same file. Never blocks.
@@ -2934,10 +2945,13 @@ elif [ "$AUTH_UNKNOWN" != 1 ] && [ "$AUTH_LOGGED_IN" != "true" ]; then
   echo ""
 fi
 
-# Unknown cannot pass the billing bar by itself: it takes a recent claude.ai record, the stored
-# (subscription) token, or the user's acceptance of API billing.
-if [ "$AUTH_UNKNOWN" = 1 ] && [ "${MEGAVIBE_ALLOW_API_BILLING:-0}" != "1" ] && ! auth_recorded_subscription; then
-  if [ -n "$TOKEN_HELPER" ] && bash "$TOKEN_HELPER" --lookup >/dev/null 2>&1; then
+# Unknown cannot pass the billing bar by itself: it takes a recent claude.ai record, an explicit or
+# stored (subscription) token, or the user's acceptance of API billing. An apiKeyHelper outranks all
+# of those credentials, so with one configured only the acceptance does.
+if [ "$AUTH_UNKNOWN" = 1 ] && [ "${MEGAVIBE_ALLOW_API_BILLING:-0}" != "1" ]; then
+  if ! settings_have_api_key_helper && { [ -n "${CLAUDE_CODE_OAUTH_TOKEN:+x}" ] || auth_recorded_subscription; }; then
+    :
+  elif ! settings_have_api_key_helper && [ -n "$TOKEN_HELPER" ] && bash "$TOKEN_HELPER" --lookup >/dev/null 2>&1; then
     AUTH_USE_TOKEN=1
   else
     echo -e "  ${RED}Refusing to launch: the login method is unknown and could be billed per token.${RESET} Retry when 'claude auth status' answers, or set MEGAVIBE_ALLOW_API_BILLING=1."
