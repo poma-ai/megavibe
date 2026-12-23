@@ -4,6 +4,7 @@
 set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/compact-window.XXXXXX") || exit 2
+T=$(cd "$T" && pwd -P)
 trap 'rm -rf "$T"' EXIT
 PASS=0; FAIL=0
 check() { if eval "$2"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); printf 'FAIL: %s\n' "$1"; [ -n "${OUT:-}" ] && printf '  output: %s\n' "$OUT"; fi; }

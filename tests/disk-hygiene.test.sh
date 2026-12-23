@@ -3,8 +3,9 @@
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd -P)
 T=$(mktemp -d "${TMPDIR:-/tmp}/disk-hygiene.XXXXXX")
+T=$(cd "$T" && pwd -P)
 trap 'task_rc=$?; if [ "$task_rc" -ne 0 ]; then for task_log in "$T/out" "$T"/worktree-*; do [ ! -f "$task_log" ] || tail -10 "$task_log"; done; fi; rm -rf "$T"; exit "$task_rc"' EXIT
-export HOME="$T/home" MEGAVIBE_HOME="$T/home/.megavibe" TMPDIR="$T/tmp"
+export HOME="$T/home" MEGAVIBE_HOME="$T/home/.megavibe" TMPDIR="$T/tmp" PYTHONDONTWRITEBYTECODE=1
 export CLAUDE_CODE_SESSION_ID=disk-hygiene-fixture MEGAVIBE_TRASH_MODEL=0 MEGAVIBE_TRASH_WORKER=0
 export MEGAVIBE_DISK_CRIT_GB=8 MEGAVIBE_TRASH_CAP_GB=20
 unset MEGAVIBE_ALLOW_CRITICAL_DISK MEGAVIBE_ALLOW_UNMEASURED_TRASH MEGAVIBE_PROJECT_VOLUME
@@ -313,9 +314,9 @@ python3 "$REPO/scripts/project-storage.py" paths "$CLAUDE_CODE_SESSION_ID" | gre
 printf 'ok: direct sweep refusal before allocation and explicit override with registered output\n'
 
 STORAGE=$(python3 "$REPO/scripts/project-storage.py" root .)
-[[ "$STORAGE" = "$T/"* ]] || [[ "$STORAGE" = "$(cd "$T" && pwd -P)/"* ]]
+[[ "$STORAGE" = "$T/"* ]] || [[ "$STORAGE" = "$(cd "$T" && pwd -P)/"* ]] || false
 COPY=$(env -u TMPDIR bash "$REPO/scripts/review-copy.sh" make --repo .)
-[[ "$COPY" = "$STORAGE/"* ]]
+[[ "$COPY" = "$STORAGE/"* ]] || false
 env -u TMPDIR bash "$REPO/scripts/review-copy.sh" list | grep -F "$COPY" >/dev/null
 python3 "$REPO/scripts/project-storage.py" paths "$CLAUDE_CODE_SESSION_ID" | grep -F "$COPY" >/dev/null
 mkdir "$STORAGE/tree"
@@ -325,7 +326,7 @@ bash "$DW" scratch-kb "$CLAUDE_CODE_SESSION_ID" >"$T/kb"
 [ "$(cat "$T/kb")" -gt 0 ]
 mkdir "$T/configured"
 ALT=$(MEGAVIBE_PROJECT_VOLUME="$T/configured" python3 "$REPO/scripts/project-storage.py" root .)
-[[ "$ALT" = "$T/configured/"* ]]
+[[ "$ALT" = "$T/configured/"* ]] || false
 # Named worktrees retain their ordinary sibling location and enforce admission.
 if FAKE_CRITICAL=1 bash "$MEGAVIBE_HOME/megavibe" worktree blocked >"$T/worktree-blocked" 2>&1; then exit 1; fi
 [ ! -e "$T/repo-blocked" ]

@@ -28,9 +28,6 @@ class Arrival(unittest.TestCase):
 
     def test_rules(self):
         cases = [
-            ('/tmp/session/output', 'safe'),
-            ('/private/tmp/session/output', 'safe'),
-            ('/private/var/folders/ab/cd/T/output', 'safe'),
             (m.HOME + '/.megavibe/scratch/run/output', 'safe'),
             (m.HOME + '/.cache/pip/wheel', 'safe'),
             (m.HOME + '/project/node_modules/pkg/index.js', 'safe'),
@@ -61,6 +58,14 @@ class Arrival(unittest.TestCase):
         for path, want in cases:
             with self.subTest(path=path):
                 self.assertEqual(m.arrival_rule(self.row(path))[0], want)
+
+    def test_temporary_storage(self):
+        for root in ('/tmp', '/private/tmp', '/var/tmp', '/private/var/tmp', '/var/folders', '/private/var/folders'):
+            # A HOME inside temporary storage (a test under the default TMPDIR) makes that storage no evidence.
+            for home, want in (('/nowhere/home', 'safe'), (os.path.realpath(root) + '/ab/cd/home', 'unsure')):
+                path = os.path.realpath(root) + '/session/output' if want == 'unsure' else root + '/session/output'
+                with self.subTest(root=root, home=home), unittest.mock.patch.object(m, 'HOME', home):
+                    self.assertEqual(m.arrival_rule(self.row(path))[0], want)
 
     def test_session_scratch_never_asks(self):
         root = Path(m.HOME) / '.megavibe' / 'scratch' / 'run'

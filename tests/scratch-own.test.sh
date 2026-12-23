@@ -27,7 +27,7 @@ stamp=$HOME/.megavibe/scratch-start/$CLAUDE_CODE_SESSION_ID
 sleep 2
 now=$(stat -f %m "$stamp" 2>/dev/null || stat -c %Y "$stamp")
 "$OWN" stamp "$CLAUDE_CODE_SESSION_ID"
-[[ $(stat -f %m "$stamp" 2>/dev/null || stat -c %Y "$stamp") == "$now" ]]
+[[ $(stat -f %m "$stamp" 2>/dev/null || stat -c %Y "$stamp") == "$now" ]] || false
 # APFS can lower birth time when mtime is backdated. Keep the stamp older
 # than the synthetic mtime, and age the fixtures before registering them.
 age() {
@@ -67,11 +67,11 @@ mkdir "$T/venvs"
       exit 1
     fi
   done
-  "$OWN" clean-unit "" 2>/dev/null || [[ $? == 4 ]]
-  "$OWN" clean-end "" 2>/dev/null || [[ $? == 4 ]]
-  [[ -d "$TMPDIR/unit-venv" && -d "$TMPDIR/end-venv" && -d "$TMPDIR/other-venv" ]]
+  "$OWN" clean-unit "" 2>/dev/null || [[ $? == 4 ]] || false
+  "$OWN" clean-end "" 2>/dev/null || [[ $? == 4 ]] || false
+  [[ -d "$TMPDIR/unit-venv" && -d "$TMPDIR/end-venv" && -d "$TMPDIR/other-venv" ]] || false
   "$OWN" clean-end venv-test
-  [[ ! -e "$TMPDIR/end-venv" && -f "$TMPDIR/recent-venv/keep" && -f "$TMPDIR/user-aged/keep" && -f "$TMPDIR/other-venv/keep" ]]
+  [[ ! -e "$TMPDIR/end-venv" && -f "$TMPDIR/recent-venv/keep" && -f "$TMPDIR/user-aged/keep" && -f "$TMPDIR/other-venv/keep" ]] || false
 
   # Neither a replacement directory nor a replacement symlink inherits registration.
   mkdir "$TMPDIR/reused" "$TMPDIR/replaced-with-link"
@@ -81,16 +81,18 @@ mkdir "$T/venvs"
   mkdir "$TMPDIR/reused"
   ln -s "$HOME/outside" "$TMPDIR/replaced-with-link"
   "$OWN" clean-unit venv-test
-  [[ ! -e "$TMPDIR/unit-venv" && ! -e "$TMPDIR/recent-venv" && -f "$TMPDIR/other-venv/keep" ]]
-  [[ -d "$TMPDIR/reused" && -L "$TMPDIR/replaced-with-link" && -f "$HOME/outside/keep" ]]
+  [[ ! -e "$TMPDIR/unit-venv" && ! -e "$TMPDIR/recent-venv" && -f "$TMPDIR/other-venv/keep" ]] || false
+  [[ -d "$TMPDIR/reused" && -L "$TMPDIR/replaced-with-link" && -f "$HOME/outside/keep" ]] || false
 )
 mkdir -p "$TMPDIR"/{venv,pip-build,codex-example-scratch.A,mv-recent,mv-unit,mv-bad,unrelated,pytest-of-test/pytest-1,pytest-of-test/pytest-current,mv-review-copy.mine,mv-review-copy.theirs,mv-review-copy.legacy,mv-review-copy.stale,claude-review-scratch.live,codex-review-scratch.dead}
 touch "$TMPDIR/venv/pyvenv.cfg" "$TMPDIR/mv-recent/new" "$TMPDIR/mv-generated-file"
 chmod a-w "$HOME/outside/keep"
 ln "$HOME/outside/keep" "$TMPDIR/mv-unit/hardlink"
-copy=$(bash "$REPO/scripts/review-copy.sh" make --repo "$REPO" README.md)
-[[ $(head -1 "$copy/.megavibe-review-copy") == mv-review-copy-v1 ]]
-[[ $(sed -n '2p' "$copy/.megavibe-review-copy") == "session $CLAUDE_CODE_SESSION_ID" ]]
+# From a repository next to the scratch folder: a copy of one on another volume is kept on that volume.
+git init -q "$T/copied"; echo text > "$T/copied/README.md"; git -C "$T/copied" add README.md
+copy=$(bash "$REPO/scripts/review-copy.sh" make --repo "$T/copied" README.md)
+[[ $(head -1 "$copy/.megavibe-review-copy") == mv-review-copy-v1 ]] || false
+[[ $(sed -n '2p' "$copy/.megavibe-review-copy") == "session $CLAUDE_CODE_SESSION_ID" ]] || false
 printf '%s\n' "$$" > "$TMPDIR/claude-review-scratch.live/.pid"
 printf 'mv-review-copy-v1\nsession unit-test\n' > "$TMPDIR/mv-review-copy.mine/.megavibe-review-copy"
 printf 'mv-review-copy-v1\nsession someone-else\n' > "$TMPDIR/mv-review-copy.theirs/.megavibe-review-copy"
@@ -129,13 +131,13 @@ mkdir "$TMPDIR/codex-review-scratch.unrecorded"
 
 rc=0
 "$OWN" list "$CLAUDE_CODE_SESSION_ID" > "$HOME/list" 2>"$HOME/errors" || rc=$?
-[[ $rc == 4 ]]
+[[ $rc == 4 ]] || false
 grep -q 'skipped.*mv-bad' "$HOME/errors"
 for name in mv-unit mv-generated-file mv-review-copy.mine codex-review-scratch.dead; do
   grep -Fq "/$name" "$HOME/list"
 done
 if grep -Eq '/(venv|pip-build|codex-example-scratch.A|mv-recent|mv-old|mv-link|mv-bad|unrelated|pytest-1|pytest-current|mv-review-copy.theirs|mv-review-copy.legacy|claude-review-scratch.live|codex-review-scratch.unrecorded|pytest-of-test)$' "$HOME/list"; then exit 1; fi
-"$OWN" other 20 > "$HOME/other" 2>/dev/null || [[ $? == 4 ]]
+"$OWN" other 20 > "$HOME/other" 2>/dev/null || [[ $? == 4 ]] || false
 grep -Eq $'^[0-9]+\t[0-9]+\tpytest-of-test$' "$HOME/other"
 for name in venv pip-build codex-example-scratch.A mv-recent mv-review-copy.theirs mv-review-copy.legacy claude-review-scratch.live codex-review-scratch.unrecorded; do
   grep -Fq "$name" "$HOME/other"
@@ -150,18 +152,18 @@ touch -h -t 200001010000 "$TMPDIR/mv-review-copy.stale/link"
 mkdir -p "$HOME/.megavibe/scripts" "$HOME/project/.agent"
 hook=$REPO/template/.claude/hooks/scratch-end.sh
 (cd "$HOME/project" && printf '{"session_id":"aged"}' | bash "$hook") > "$HOME/stdout" 2>"$HOME/end"
-[[ ! -s "$HOME/stdout" && ! -d "$TMPDIR/mv-review-copy.stale" && -d "$TMPDIR/mv-recent" && -f "$HOME/outside/keep" ]]
-[[ $(wc -l < "$HOME/end") -eq 1 ]]
+[[ ! -s "$HOME/stdout" && ! -d "$TMPDIR/mv-review-copy.stale" && -d "$TMPDIR/mv-recent" && -f "$HOME/outside/keep" ]] || false
+[[ $(wc -l < "$HOME/end") -eq 1 ]] || false
 grep -q 'removed 1 entries' "$HOME/end"
 chmod -R a-w "$TMPDIR/mv-review-copy.mine"
-"$OWN" clean-unit "$CLAUDE_CODE_SESSION_ID" > "$HOME/unit" 2>/dev/null || [[ $? == 4 ]]
+"$OWN" clean-unit "$CLAUDE_CODE_SESSION_ID" > "$HOME/unit" 2>/dev/null || [[ $? == 4 ]] || false
 for name in mv-unit mv-generated-file mv-review-copy.mine codex-review-scratch.dead; do
-  [[ ! -e "$TMPDIR/$name" ]]
+  [[ ! -e "$TMPDIR/$name" ]] || false
 done
 for name in venv pip-build codex-example-scratch.A mv-recent mv-old mv-link mv-bad unrelated pytest-of-test/pytest-1 pytest-of-test/pytest-current mv-review-copy.theirs mv-review-copy.legacy claude-review-scratch.live codex-review-scratch.unrecorded; do
-  [[ -e "$TMPDIR/$name" ]]
+  [[ -e "$TMPDIR/$name" ]] || false
 done
-[[ -f "$HOME/outside/keep" && ! -w "$HOME/outside/keep" && ! -e "$copy" ]]
+[[ -f "$HOME/outside/keep" && ! -w "$HOME/outside/keep" && ! -e "$copy" ]] || false
 # A matching marker identifies the session for measurement. Cleanup also
 # requires a valid start stamp and an entry created after it.
 (
@@ -177,7 +179,7 @@ done
   export TMPDIR="$T/odd-stamp"
   mkdir -p "$TMPDIR/mv-review-copy.unstamped"
   printf 'mv-review-copy-v1\nsession absent\n' > "$TMPDIR/mv-review-copy.unstamped/.megavibe-review-copy"
-  "$OWN" clean-unit absent > "$HOME/absent" 2>/dev/null || [[ $? == 4 ]]
+  "$OWN" clean-unit absent > "$HOME/absent" 2>/dev/null || [[ $? == 4 ]] || false
   [[ -d "$TMPDIR/mv-review-copy.unstamped" ]] || { echo "FAIL: missing stamp allowed cleanup"; exit 1; }
 )
 (
@@ -199,7 +201,7 @@ done
   mkdir -p "$HOME/outside/pip-build"
   TMPDIR="$HOME/outside" "$OWN" register alias "$HOME/outside/pip-build"
   ln -s "$HOME/outside" "$TMPDIR"
-  "$OWN" clean-unit alias > "$HOME/alias" 2>/dev/null || [[ $? == 4 ]]
+  "$OWN" clean-unit alias > "$HOME/alias" 2>/dev/null || [[ $? == 4 ]] || false
   [[ -d "$HOME/outside/pip-build" ]] || { echo "FAIL: cleanup followed a symlinked temp base"; exit 1; }
 )
 (
@@ -210,7 +212,7 @@ done
   mkdir "$TMPDIR/mv-existing"
   "$OWN" register zero "$TMPDIR/mv-existing"
   python3 -c 'import os, sys; os.utime(sys.argv[1], (0, 0))' "$HOME/.megavibe/scratch-start/zero"
-  "$OWN" clean-unit zero > "$HOME/zero" 2>/dev/null || [[ $? == 4 ]]
+  "$OWN" clean-unit zero > "$HOME/zero" 2>/dev/null || [[ $? == 4 ]] || false
   [[ -d "$TMPDIR/mv-existing" ]] || { echo "FAIL: epoch stamp allowed cleanup"; exit 1; }
 )
 (
@@ -233,7 +235,7 @@ done
   sleep 1
   mkdir "$TMPDIR/mv-keep"
   "$OWN" register bad-base "$TMPDIR/mv-keep"
-  TMPDIR="$TMPDIR/missing/.." "$OWN" clean-unit bad-base > "$HOME/bad-base" 2>/dev/null || [[ $? == 4 ]]
+  TMPDIR="$TMPDIR/missing/.." "$OWN" clean-unit bad-base > "$HOME/bad-base" 2>/dev/null || [[ $? == 4 ]] || false
   [[ -d "$TMPDIR/mv-keep" ]] || { echo "FAIL: a nonexistent temp base was interpreted as its parent"; exit 1; }
 )
 touch "$HOME/project/.agent/DECISIONS.md" "$HOME/project/.agent/LESSONS.md"
@@ -249,7 +251,7 @@ check() {
 }
 mkdir "$TMPDIR/default-register"
 check bash -c 'cd "$TMPDIR" && "$1" register default-register' _ "$OWN"
-"$OWN" list "$CLAUDE_CODE_SESSION_ID" > "$HOME/default-list" 2>/dev/null || [[ $? == 4 ]]
+"$OWN" list "$CLAUDE_CODE_SESSION_ID" > "$HOME/default-list" 2>/dev/null || [[ $? == 4 ]] || false
 check grep -Fq "$TMPDIR/default-register" "$HOME/default-list"
 if (unset CLAUDE_CODE_SESSION_ID; "$OWN" register "$TMPDIR/default-register") 2>"$HOME/no-sid"; then
   echo 'FAIL: register accepted a path without a session ID' >&2
@@ -284,7 +286,7 @@ chmod -R a-w "$session/tasks"
 "$OWN" clean-unit pad > "$HOME/pad-unit"
 check test -f "$session/tasks/output"
 for bad in '../x' 'a b' '-r' '*' '' 'a/b' $'pad\n' 'a.b'; do
-  "$OWN" clean-end "$bad" > "$HOME/bad-out" 2>/dev/null || [[ $? == 4 ]]
+  "$OWN" clean-end "$bad" > "$HOME/bad-out" 2>/dev/null || [[ $? == 4 ]] || false
 done
 for file in "$root/x/old" "$project/old" "$project/"{'a b',-r,'*',a/b,ab,another,$'pad\n'}/old "$session/tasks/output"; do
   check test -f "$file"

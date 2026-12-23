@@ -7,7 +7,7 @@ REPO=$(cd "$(dirname "$0")/.." && pwd -P)
 # lives there even when TMPDIR is on another one.
 base=${TMPDIR:-/tmp}
 [ "$(uname)" != Darwin ] || base=/private/tmp
-T=$(mktemp -d "$base/scratch-root-test.XXXXXX"); T=$(cd "$T" && pwd -P)
+T=$(mktemp -d "$base/scratch-root-test.XXXXXX") && T=$(cd "$T" && pwd -P) || exit 2
 trap 'chmod -R u+rwX "$T" 2>/dev/null; rm -rf "$T"' EXIT
 export HOME="$T/home" TMPDIR="$T/tmp"
 export MEGAVIBE_HOME="$HOME/.megavibe"

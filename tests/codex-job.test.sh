@@ -12,6 +12,10 @@
 set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/codex-job.XXXXXX") || exit 2
+T=$(cd "$T" && pwd -P)
+# The usage router that runs before a job must not see or write the caller's own files.
+export HOME="$T/home" MEGAVIBE_HOME="$T/home/.megavibe" CODEX_HOME="$T/home/.codex" CLAUDE_CONFIG_DIR="$T/home/.claude"
+unset MEGAVIBE_CODEX_HOME; mkdir -p "$MEGAVIBE_HOME" "$CODEX_HOME" "$CLAUDE_CONFIG_DIR"
 trap 'rm -r "$T"' EXIT
 PASS=0; FAIL=0
 ok() { PASS=$((PASS+1)); }

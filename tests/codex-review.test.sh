@@ -52,8 +52,8 @@ run_review
 grep -qx -- 'model_provider="openai"' "$CODEX_TEST_ARGV"
 [ "$(grep -x -B1 -- 'model_provider="openai"' "$CODEX_TEST_ARGV" | head -1)" = "-c" ]
 # The user's own model and effort settings stay in effect: no config bypass, no forced model.
-! grep -qx -- '--ignore-user-config' "$CODEX_TEST_ARGV"
-! grep -qx -- '--model' "$CODEX_TEST_ARGV"
+! grep -qx -- '--ignore-user-config' "$CODEX_TEST_ARGV" || false
+! grep -qx -- '--model' "$CODEX_TEST_ARGV" || false
 
 # R3: a single-quoted (TOML literal string) profile name selects the same profile.
 printf '%s\n' "profile = 'lit'" '[profiles.lit]' 'openai_base_url = "https://x.invalid"' > "$CODEX_HOME/config.toml"

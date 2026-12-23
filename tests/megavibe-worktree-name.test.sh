@@ -2,6 +2,7 @@
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd -P)
 T=$(mktemp -d "${TMPDIR:-/tmp}/megavibe-worktree-name.XXXXXX")
+T=$(cd "$T" && pwd -P)
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/home"
 cat > "$T/bin/git" <<'EOF'
@@ -76,6 +77,6 @@ else
     printf 'expected a one-line unreadable deliverables refusal (exit 1), got exit %s and output: %s\n' "$rc" "$out" >&2
     exit 1
   fi
-  [[ -f "$report" ]]
+  [[ -f "$report" ]] || false
 fi
 echo 'ok'

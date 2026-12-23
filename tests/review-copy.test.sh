@@ -3,7 +3,7 @@
 set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd -P)
 RC=$REPO/scripts/review-copy.sh
-T=$(mktemp -d "${TMPDIR:-/tmp}/review-copy-test.XXXXXX"); T=$(cd "$T" && pwd -P)
+T=$(mktemp -d "${TMPDIR:-/tmp}/review-copy-test.XXXXXX") && T=$(cd "$T" && pwd -P) || exit 2
 trap 'chmod -R u+rwX "$T" 2>/dev/null; rm -rf "$T"' EXIT
 export HOME=$T/home GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null TMPDIR=$T/tmp
 export MEGAVIBE_HOME="$HOME/.megavibe"

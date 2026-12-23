@@ -215,7 +215,7 @@ run 4073 MEGAVIBE_PARENT_SESSION=cleared-stale-A MEGAVIBE_LAUNCH_PPID="$$"
       jq -e --arg start "$2" ".parentPid == null and .parentProcStart == \$start" "$MEGAVIBE_HOME/launches/$pid.json" >/dev/null ||
         { echo "FAIL: restart $pid must reject the reused PID and retain the original start" >&2; exit 1; }
       restore_launch_parent
-      [[ "$MEGAVIBE_LAUNCH_PPID" = "$3" ]]
+      [[ "$MEGAVIBE_LAUNCH_PPID" = "$3" ]] || false
     done
   ' _ "$T/fn.sh" "$old_start" "$$")
 jq '.procStart = "Tue Jan  2 00:00:00 2001"' "$T/cfg/sessions/$$.json" > "$T/registry"

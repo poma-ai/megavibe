@@ -36,5 +36,5 @@ check_remote() {
 check_remote
 check_remote --autostart off
 [ "$failed" -eq 0 ] || exit 1
-[[ -f "$bot" && -f "$plist" ]]
+[[ -f "$bot" && -f "$plist" ]] || false
 echo "PASS: megavibe remote exits 1 with a removal notice and calls neither fake"

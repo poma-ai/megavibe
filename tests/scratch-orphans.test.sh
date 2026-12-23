@@ -71,7 +71,11 @@ else
   printf '%s\n' "Mon Nov 23 16:31:16 2026"
 fi
 PS
-chmod +x "$T/bin/ps"
+# The real lsof can need longer than the sweep's one second on a busy machine. The answer is
+# fixed here: pytest-1 is in use, every other run is not; TEST_LSOF_SLOW never answers in time.
+{ printf '#!/bin/bash\n[ "$1" = +D ] || exec %q "$@"\n' "$(command -v lsof || echo false)"
+  printf '[ -z "${TEST_LSOF_SLOW:-}" ] || exec sleep 5\n[ $# = 2 ] || exit 3\ncase "$2" in */pytest-1) echo in-use ;; *) exit 1 ;; esac\n'; } > "$T/bin/lsof"
+chmod +x "$T/bin/ps" "$T/bin/lsof"
 export PATH="$T/bin:$PATH"
 export TZ=UTC
 start=$TEST_START
@@ -164,7 +168,7 @@ for scenario in timezone custom sibling registered missing-config missing-sessio
         ;;
       invalid-*)
         [[ -d "$TEST_ROOT/-project/$dead" &&
-           $(cat "$T/$scenario.report") = 'scratch-own: skipped session scratch sweep due to 1 invalid session record(s)' ]]
+           $(cat "$T/$scenario.report") = 'scratch-own: skipped session scratch sweep due to 1 invalid session record(s)' ]] || false
         ;;
       attribution) grep -Eq '/-personal-notes/notes: [0-9]+ kB$' "$T/$scenario.report" ;;
       *) [[ ! -s "$T/$scenario.report" ]] ;;
@@ -205,7 +209,7 @@ for scenario in symlink oversized too-many-lines torn garbage; do
     mkdir -p "$HOME/.config/claude-new/sessions"
   else
     cmp "$T/registry-before" "$registry"
-    if [[ "$scenario" = symlink ]]; then [[ -L "$registry" ]]; fi
+    if [[ "$scenario" = symlink ]]; then [[ -L "$registry" ]] || false; fi
   fi
   TEST_ROOT="$T/attribution" TEST_USER_TEMP="$T/no-pytest" \
     "$OWN" sweep-orphans "$current" >/dev/null 2>"$T/registry-report"
@@ -238,9 +242,11 @@ PY
 touch "$P/$recent" "$P/$live" "$P/$old_parent/new-child" "$Y/pytest-2/fixture"
 exec 9< "$Y/pytest-1/fixture"
 MEGAVIBE_SCRATCH_ORPHAN_HOURS=0 "$OWN" sweep-orphans "$current"
-[[ -d "$P/$dead" && -d "$Y/pytest-0" ]]
+[[ -d "$P/$dead" && -d "$Y/pytest-0" ]] || false
 damaged="$HOME/.claude/sessions/damaged.json"
 printf '{"sessionId":' > "$damaged"
+TEST_LSOF_SLOW=1 "$OWN" sweep-orphans "$current" >/dev/null 2>"$T/slow-report" || true
+[[ -d "$Y/pytest-0" ]] || { echo "FAIL: pytest run removed although lsof did not answer" >&2; exit 1; }
 "$OWN" sweep-orphans "$current" >/dev/null 2>"$T/damaged-report"
 [[ -d "$P/$dead" && -d "$TEST_ROOT/t/tempdead" ]] || {
   echo "FAIL: session scratch removed with a damaged record" >&2
@@ -262,21 +268,21 @@ for mode in extra failed malformed timeout; do
     extra) reason='1 unrecorded Claude process(es)' ;;
     *) reason='inconclusive Claude process scan' ;;
   esac
-  [[ $(cat "$T/$mode-report") = "scratch-own: skipped session scratch sweep due to $reason" ]]
+  [[ $(cat "$T/$mode-report") = "scratch-own: skipped session scratch sweep due to $reason" ]] || false
 done
 if command -v lsof >/dev/null; then [[ ! -e "$Y/pytest-0" ]] || exit 1; fi
 rc=0
 out=$("$OWN" sweep-orphans "$current" 2>"$T/report") || rc=$?
-if [[ $(id -u) != 0 ]]; then [[ $rc = 0 ]]; else [[ $rc = 4 ]]; fi
-[[ "$out" =~ ^freed\ [0-9]+\ MB\ from\ 5\ ended\ sessions$ ]]
+if [[ $(id -u) != 0 ]]; then [[ $rc = 0 ]] || false; else [[ $rc = 4 ]] || false; fi
+[[ "$out" =~ ^freed\ [0-9]+\ MB\ from\ 5\ ended\ sessions$ ]] || false
 grep -Eq 'free-folder.*[0-9]+ kB' "$T/report"
-for sid in "$current" "$live" "$idle" "$recent" "$old_parent" "$guarded" -odd; do [[ -d "$P/$sid" ]]; done
+for sid in "$current" "$live" "$idle" "$recent" "$old_parent" "$guarded" -odd; do [[ -d "$P/$sid" ]] || false; done
 for sid in "$dead" "$reused" "$orphan" "$linked"; do [[ ! -e "$P/$sid" ]] || exit 1; done
-[[ -d "$TEST_ROOT/free-folder/notes" && -f "$T/outside/data" && -d "$TEST_ALIAS/-project/00000000-0000-0000-0000-00000000000e" ]]
-[[ ! -e "$TEST_ROOT/t/tempdead" && -d "$TEST_ROOT/t/tempidle" && -d "$TEST_ROOT/t/badmark0" ]]
-if [[ $(id -u) = 0 ]]; then [[ -d "$P/$foreign" && -f "$P/$foreign_child/fixture" ]]; fi
-[[ -d "$Y/pytest-1" && -d "$Y/pytest-2" && -L "$Y/pytest-current" && -d "$Y/pytest-not-number" ]]
-if command -v lsof >/dev/null; then [[ ! -e "$Y/pytest-0" ]]; else [[ -d "$Y/pytest-0" ]]; fi
+[[ -d "$TEST_ROOT/free-folder/notes" && -f "$T/outside/data" && -d "$TEST_ALIAS/-project/00000000-0000-0000-0000-00000000000e" ]] || false
+[[ ! -e "$TEST_ROOT/t/tempdead" && -d "$TEST_ROOT/t/tempidle" && -d "$TEST_ROOT/t/badmark0" ]] || false
+if [[ $(id -u) = 0 ]]; then [[ -d "$P/$foreign" && -f "$P/$foreign_child/fixture" ]] || false; fi
+[[ -d "$Y/pytest-1" && -d "$Y/pytest-2" && -L "$Y/pytest-current" && -d "$Y/pytest-not-number" ]] || false
+if command -v lsof >/dev/null; then [[ ! -e "$Y/pytest-0" ]] || false; else [[ -d "$Y/pytest-0" ]] || false; fi
 exec 9<&-
 unset TEST_CLAUDE_PID
 rm "$HOME/.claude/sessions/"*.json
@@ -284,10 +290,10 @@ rmdir "$HOME/.claude/sessions"
 export CLAUDE_CONFIG_DIR="$T/absent-config" TEST_ROOT="$T/zero-live"
 P="$TEST_ROOT/-project"
 mkdir -p "$P/$hook_orphan"
-[[ -z $(cd "$TMPDIR" && printf '{"session_id":"%s"}\n' "$current" | bash "$HOOK") ]]
+[[ -z $(cd "$TMPDIR" && printf '{"session_id":"%s"}\n' "$current" | bash "$HOOK") ]] || false
 touch -t 200001010000 "$P/$hook_orphan"
 (cd "$T" && printf '{"session_id":"%s"}\n' "$current" | bash "$HOOK") | grep -q 'freed .* from 1 ended sessions'
-[[ ! -e "$P/$hook_orphan" ]]
+[[ ! -e "$P/$hook_orphan" ]] || false
 printf '#!/bin/bash\nexec sleep 30\n' > "$OWN"
 python3 - "$HOOK" "$T" <<'PY'
 import subprocess, sys

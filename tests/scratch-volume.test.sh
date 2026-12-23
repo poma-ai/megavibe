@@ -3,6 +3,7 @@ set -euo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd -P)
 T=$(mktemp -d "${TMPDIR:-/tmp}/scratch-volume.XXXXXX")
 T=$(cd "$T" && pwd -P)
+trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" TMPDIR="$T/tmp"
 mkdir -p "$HOME" "$TMPDIR"
 python3 -B - "$REPO" "$T" <<'PY'
