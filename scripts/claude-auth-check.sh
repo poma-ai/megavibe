@@ -42,6 +42,12 @@ NOW="${MEGAVIBE_NOW:-$(date +%s 2>/dev/null)}"
 case "$NOW" in ''|*[!0-9]*) echo "claude-auth: cannot read the clock" >&2; exit 2 ;; esac
 command -v jq >/dev/null 2>&1 || { echo "claude-auth: jq is required" >&2; exit 2; }
 
+# The login record passes through these: an inherited allexport, or a name the user has
+# exported (which keeps its mark), must not hand it to the children.
+# Nor must an inherited xtrace print it.
+{ set +x; } 2>/dev/null
+set +a
+unset json status
 json=""; src=""
 ADVICE="run /login at the laptop (not possible over Remote Control), or \`claude setup-token\` for a long-lived headless token, BEFORE an unattended window"
 # A long-lived token from `claude setup-token` lives in the environment and Claude Code uses

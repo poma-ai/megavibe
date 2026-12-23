@@ -559,21 +559,24 @@ auth_tmpfile() {
 # came) and AUTH_UNKNOWN to 1 when it could not be had in time. A hanging CLI or network
 # would otherwise park an unattended start for good. Unknown is never "logged out".
 # MEGAVIBE_CLAUDE_STATUS_TIMEOUT sets the bound in seconds (default 15, clamped to 1-120);
-# a call that times out is tried once more with twice the bound. Without perl it is unbounded.
+# a call that times out is tried once more with twice the bound (120 at most). Without perl it is unbounded.
 read_auth_status() {
-  local secs="${MEGAVIBE_CLAUDE_STATUS_TIMEOUT:-15}" out rc bound
+  local secs="${MEGAVIBE_CLAUDE_STATUS_TIMEOUT:-15}" out rc bound again try
   case "$secs" in
     [0-9]|[0-9][0-9]|[0-9][0-9][0-9]) secs=$((10#$secs)) ;;
     *) secs=15 ;;
   esac
   if [ "$secs" -lt 1 ]; then secs=1; elif [ "$secs" -gt 120 ]; then secs=120; fi
+  again=$((secs * 2)); [ "$again" -le 120 ] || again=120
   AUTH_JSON=""; AUTH_UNKNOWN=0
   if ! command -v perl >/dev/null 2>&1; then
     AUTH_JSON=$(claude auth status 2>/dev/null) || true
   # A file, not a pipe: a process that escapes the group cannot hold the read open.
   elif out=$(auth_tmpfile); then
-    for bound in "$secs" $((secs * 2)); do
-      [ "$bound" = "$secs" ] || echo "megavibe: the login check did not answer within $secs s, trying once more (up to $bound s)" >&2
+    try=0
+    for bound in "$secs" "$again"; do
+      try=$((try + 1))
+      [ "$try" = 1 ] || echo "megavibe: the login check did not answer within $secs s, trying once more (up to $bound s)" >&2
       rc=0; run_bounded "$bound" /dev/null "$out" claude auth status || rc=$?
       [ "$rc" = 124 ] || break
     done
@@ -581,7 +584,7 @@ read_auth_status() {
       # Ctrl-C reaches run_bounded, not the call's own group; bash would carry on as if it had answered.
       130) rm -f "$out"; exit 130 ;;
       124) AUTH_UNKNOWN=1
-           echo "megavibe: the login check timed out after $secs s, and again after $((secs * 2)) s" >&2 ;;
+           echo "megavibe: the login check timed out after $secs s, and again after $again s" >&2 ;;
       2) AUTH_UNKNOWN=1 ;;
       *) AUTH_JSON=$(cat "$out" 2>/dev/null) || AUTH_JSON="" ;;
     esac
@@ -1193,6 +1196,31 @@ if [ "${1:-}" = "worktree" ]; then
           exit 1
         fi
       fi
+      # A ledger's items that git does not hold in a commit (untracked, ignored or changed) go with the worktree too.
+      if ! _ledgers=$(find "$WT" -name node_modules -prune -o -ipath '*/ledger/ledger.json' -name ledger.json -print) ||
+         ! _links=$(find "$WT" -name node_modules -prune -o -type l -iname ledger -print) ||
+         ! _wtp=$(CDPATH= cd -P -- "$WT" && pwd); then
+        printf 'Refusing to remove %s because it could not be searched for a ledger.\n' "$WT" >&2
+        exit 1
+      fi
+      # A `ledger` linked to a folder inside the worktree: that folder counts.
+      while IFS= read -r _l; do
+        [ -n "$_l" ] && _t=$(CDPATH= cd -P -- "$_l" 2>/dev/null && pwd) || continue
+        [[ "$_t" == "$_wtp"/* && -f "$_t/ledger.json" ]] && _ledgers+=$'\n'"$WT${_t#"$_wtp"}/ledger.json"
+      done <<< "$_links"
+      while IFS= read -r _l; do
+        [ -n "$_l" ] || continue
+        _l=${_l%/ledger.json}; _rel=${_l#"$WT"/}
+        # Only the worktree's own repository keeps its commits: one nested inside it goes with the folder.
+        if ! _top=$(git -C "$_l" rev-parse --show-toplevel) || [[ ! "$_top" -ef "$WT" ]] ||
+           ! _keep=$(git -C "$WT" status --porcelain --ignored --untracked-files=all -- \
+             ":(literal)$_rel" ":(exclude,literal)$_rel/.lock") ||
+           grep -qvE '(^$|/\.DS_Store"?$)' <<< "$_keep"; then
+          echo "  Not removing $WT: the ledger $_l has uncommitted items, or is in another repository inside the worktree."
+          echo "  Commit them, or copy the folder out, then run this again."
+          exit 1
+        fi
+      done <<< "$_ledgers"
       rm -f "$WT/.agent" "$WT/.claude" "$WT/megavibe-deliverables" 2>/dev/null || true
       git worktree remove "$WT" --force && echo "  Removed $WT (branch kept)"
       ;;
@@ -3247,13 +3275,18 @@ launch_claude() {
   # A name the user has exported keeps that mark, on a `local` too (bash 3.2), and `allexport` marks every one.
   set +a
   export -n _tok
-  if [[ -z "${CLAUDE_CODE_OAUTH_TOKEN:+x}" && -f "$helper" ]]; then
+  # This runs with `&`, so bash started it with Ctrl-C ignored, which it cannot undo. The token read can
+  # hang on the Keychain: it gets the signal back, and an interrupted read must not go on to start Claude.
+  local _int=(perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV')
+  # (Without perl the helper offers nothing.)
+  if [[ -z "${CLAUDE_CODE_OAUTH_TOKEN:+x}" && -f "$helper" ]] && command -v perl >/dev/null 2>&1; then
     if [[ $need == 1 ]]; then
-      _tok=$(bash "$helper" --lookup) || _tok=""
+      _tok=$("${_int[@]}" bash "$helper" --lookup) || { [[ $? != 130 ]] || exit 130; _tok=""; }
     elif [[ ${AUTH_UNKNOWN:-0} != 1 && -n "${AUTH_JSON:-}" ]] && _file=$(auth_tmpfile); then
       # A working login: the helper offers the token only if this answer says it is about to lapse.
       printf '%s' "$AUTH_JSON" > "$_file"
-      _tok=$(MEGAVIBE_CLAUDE_AUTH_STATUS="$_file" bash "$helper") || _tok=""
+      _tok=$(MEGAVIBE_CLAUDE_AUTH_STATUS="$_file" "${_int[@]}" bash "$helper") ||
+        { [[ $? != 130 ]] || { rm -f "$_file"; exit 130; }; _tok=""; }
       rm -f "$_file"
     fi
   fi

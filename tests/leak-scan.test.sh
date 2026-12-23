@@ -85,5 +85,46 @@ for tool in sed grep; do
   mv "$T/stub/$tool" "$T/stub/$tool.used"
 done
 
+# A file or a first grep that fails must not pass for "no match"; no match stays clean.
+incomplete() {  # incomplete LABEL STUBDIR
+  local status=0 output
+  output=$(PATH="$2:$PATH" bash "$REPO/scripts/leak-scan.sh" --fast 2>&1) || status=$?
+  if [[ "$status" -ne 0 && "$output" == *'incomplete'* && "$output" != *'leak-scan: clean'* && "$output" != *"$person"* ]]; then
+    PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); printf 'FAIL: %s (status %s)\n' "$1" "$status"; fi
+}
+mkdir -p "$T/none" "$T/stub-first" "$T/stub-sed"
+printf 'nothing\n' > fixture.txt
+if [ "$(id -u)" != 0 ]; then
+  chmod 000 fixture.txt
+  incomplete 'an unreadable tracked file' "$T/none"
+  chmod 644 fixture.txt
+fi
+{ printf '#!/bin/bash\ncase "$1" in -nIE*|-HnIE*) exit 2 ;; esac\n'; printf 'exec %q "$@"\n' "$(command -v grep)"; } > "$T/stub-first/grep"
+{ printf '#!/bin/bash\ncase "$*" in *":0:"*) exit 4 ;; esac\n'; printf 'exec %q "$@"\n' "$(command -v sed)"; } > "$T/stub-sed/sed"
+chmod +x "$T/stub-first/grep" "$T/stub-sed/sed"
+incomplete 'a failing first grep' "$T/stub-first"
+: > picture.png; git add picture.png
+incomplete 'a failing sed in front of the binary check' "$T/stub-sed"
+git update-index --force-remove picture.png
+# A dangling link and a submodule entry have no content to read.
+ln -s no-such-target link.txt; mkdir sub
+git update-index --add --cacheinfo 160000,0000000000000000000000000000000000000001,absent-sub
+git add link.txt; git update-index --add --cacheinfo 160000,0000000000000000000000000000000000000001,sub
+status=0; output=$(bash "$REPO/scripts/leak-scan.sh" --fast 2>&1) || status=$?
+if [[ "$status" -eq 0 && "$output" == *'leak-scan: clean'* ]]; then PASS=$((PASS + 1)); else
+  FAIL=$((FAIL + 1)); printf 'FAIL: a dangling link or a submodule is not an unreadable file (status %s)\n%s\n' "$status" "$output"; fi
+
+# A shell option the caller exported does not turn "no match" into a failure.
+status=0; output=$(env SHELLOPTS=errexit:pipefail bash "$REPO/scripts/leak-scan.sh" --fast 2>&1) || status=$?
+if [[ "$status" -eq 0 && "$output" == *'leak-scan: clean'* ]]; then PASS=$((PASS + 1)); else
+  FAIL=$((FAIL + 1)); printf 'FAIL: an exported errexit keeps a clean scan clean (status %s)\n' "$status"; fi
+
+# The file that cannot be read is named, and a file replaced by a folder is one.
+printf 'x\n' > gone.txt; printf 'x\n' > turned.txt; git add gone.txt turned.txt
+mv gone.txt "$T/gone.bak"; mv turned.txt "$T/turned.bak"; mkdir turned.txt
+status=0; output=$(bash "$REPO/scripts/leak-scan.sh" --fast 2>&1) || status=$?
+if [[ "$status" -ne 0 && "$output" == *'cannot read gone.txt'* && "$output" == *'cannot read turned.txt'* && "$output" != *'cannot read absent-sub'* ]]; then
+  PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); printf 'FAIL: unreadable files are named (status %s)\n%s\n' "$status" "$output"; fi
+
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

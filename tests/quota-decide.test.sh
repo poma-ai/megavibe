@@ -528,10 +528,20 @@ check("sprint window boundary is exact in seconds", code == 0 and out["selection
 # conflict after the earlier reset passes.
 saved_claude = (root / "claude.jsonl").read_text()
 (root / "claude.jsonl").write_text("".join(json.dumps(dict(t=now - 1, sd=dict(p=p_, r=r_), fh=dict(p=None, r=None))) + "\n"
-                                           for p_, r_ in ((10, now), (40, now + 604800))))
+                                           for p_, r_ in ((10, now), (40, now + 600000))))
 code, out = call(local=True, u=only("claude"))
 check("simultaneous generations stay a conflict after the earlier reset", code == 1
       and candidate(out, "claude")["reason"] == "conflicting_reset:weekly")
+(root / "claude.jsonl").write_text(saved_claude)
+
+# A stale high weekly value from the first minutes of a week does not count.
+opened = now - 300
+def logged(at, used):
+    return json.dumps(dict(t=at, sd=dict(p=used, r=opened + 604800), fh=dict(p=1, r=now + 3600))) + "\n"
+(root / "claude.jsonl").write_text(logged(now - 100, 3) + logged(now - 60, 99))
+code, out = call(local=True, u=only("claude"))
+check("an early-window carried reading is ignored", code == 0 and out["selection"]["provider"] == "claude"
+      and "ACTUAL 3%" in out["brief"])
 (root / "claude.jsonl").write_text(saved_claude)
 
 # Fresh process + same inputs gives the same decision; no memory or policy writes.

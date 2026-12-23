@@ -25,7 +25,8 @@
 #   --out receives the job's final message (codex -o); --log receives stdout and stderr.
 #     Both are resolved against the caller's directory, not --cwd.
 #   --inherit-env passes the caller's whole environment instead of the allow-list (for a job
-#     that needs a credential from the environment); it is logged.
+#     that needs a credential from the environment); it is logged. A token you set yourself is
+#     part of that environment; the stored one the launcher put into its session is not passed.
 #   Runs in the foreground: background it yourself, and watch it with codex-progress.sh.
 #   The job runs in its own process group. SIGTERM or SIGHUP to this script stops that whole
 #     group (codex and the commands it started) and records the end. SIGINT does the same only in
@@ -99,6 +100,10 @@ if [ "$INHERIT" -eq 0 ]; then
   cmd=("${cmd[0]}" "${cmd[1]}" "${MV_CODEX_POLICY[@]}" "${cmd[@]:2}")
 else
   echo "codex-job: --inherit-env: the job gets the caller's whole environment" >&2
+  # The launcher's stored fallback token (marked by it) is its session's, not the caller's.
+  if [ "${MEGAVIBE_OAUTH_TOKEN_SOURCE:-}" = fallback ]; then
+    unset CLAUDE_CODE_OAUTH_TOKEN MEGAVIBE_OAUTH_TOKEN_SOURCE
+  fi
 fi
 
 fail4() { echo "codex-job: $*" >&2; [ -n "${PF:-}" ] && rm -f "$PF"; exit 4; }
