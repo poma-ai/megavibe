@@ -15,6 +15,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/trash-test.XXXXXX") || exit 2
 T=$(cd "$T" && pwd -P)
 trap '/bin/rm -rf "$T"' EXIT
 export HOME="$T" MEGAVIBE_HOME="$T/.megavibe" CLAUDE_CONFIG_DIR="$T/.claude"
+mkdir -p "$T/no-volumes"; export MEGAVIBE_VOLUMES_DIR="$T/no-volumes"   # status never looks at this machine's volumes
 export MEGAVIBE_TRASH_MODEL=0 MEGAVIBE_TRASH_WORKER=0
 PASS=0; FAIL=0
 ok() { PASS=$((PASS + 1)); }
@@ -1919,6 +1920,33 @@ if te.conflict(A, [A, E], {"e": "keep"}) is not E: bad.append("a same-name recor
 print("\n".join(bad) if bad else "ok")
 EOF
 check "emptying: conflict detection is scoped to the checked Trash root on volumes" '[ "$(python3 -I "$T/conflict_test.py" "$TE_PROG")" = ok ]'
+
+# status names the Trash of every other mounted volume; only counts and sizes, never file names.
+VV="$T/volumes"; VU="$T/vol-ledger"; mkdir -p "$VV" "$VU"
+vst() { env MEGAVIBE_TRASH_DIR="$T/Trash" MEGAVIBE_TRASH_LEDGER_DIR="$VU" MEGAVIBE_VOLUMES_DIR="$VV" "$@" python3 "$REPO/scripts/trash-review.py" status; }
+base=$(vst); rc=$?
+mkdir -p "$VV/empty/.Trashes/$(id -u)" "$VV/notrash" "$VV/dsonly/.Trashes/$(id -u)"; : > "$VV/dsonly/.Trashes/$(id -u)/.DS_Store"; : > "$VV/dsonly/.Trashes/$(id -u)/._.DS_Store"; ln -s / "$VV/bootlink"
+check "no volume with anything in its Trash: status output is unchanged" '[ $rc = 0 ] && [ "$(vst)" = "$base" ]'
+mkdir -p "$VV/disk one/.Trashes/$(id -u)/secretdir"; head -c 3145728 /dev/zero > "$VV/disk one/.Trashes/$(id -u)/secretdir/private-name.bin"
+out=$(vst); rc=$?
+check "a non-empty volume Trash gets one line with its size and says Finder empties it" '[ $rc = 0 ] && [ "$(printf "%s\n" "$out" | grep -c "Trash on volume")" = 1 ] && printf "%s" "$out" | grep -q "Trash on volume \"$VV/disk one\": 3 MB.*Finder"'
+check "no file name from a volume Trash is printed" '! printf "%s" "$out" | grep -qE "secretdir|private-name"'
+chmod 000 "$VV/disk one/.Trashes/$(id -u)"; out=$(vst 2>&1); rc=$?; chmod 700 "$VV/disk one/.Trashes/$(id -u)"
+check "an unreadable volume Trash is reported as not measured, and status succeeds" '[ $rc = 0 ] && printf "%s" "$out" | grep -q "Trash on volume \"$VV/disk one\": not measured"'
+out=$(vst MEGAVIBE_VOLUME_TRASH_SECS=0.001 2>&1); rc=$?
+check "a volume that does not answer in time is reported as not measured, and status succeeds" '[ $rc = 0 ] && printf "%s" "$out" | grep -q "Trash on volume \"$VV/disk one\": not measured"'
+# One volume that never answers must not cost the others their result.
+mkdir -p "$VV/astall/.Trashes/$(id -u)"
+cat > "$T/stall.py" <<'EOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("tr", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+m.VOLUME_TRASH_SIZE = 'import sys, time\nif sys.argv[1].endswith("astall"): time.sleep(30)\n' + m.VOLUME_TRASH_SIZE
+m.volume_trash_lines()
+EOF
+out=$(env MEGAVIBE_VOLUMES_DIR="$VV" python3 "$T/stall.py" "$REPO/scripts/trash-review.py")
+check "a stalled volume alone is not measured; healthy ones keep their result" '[ "$(printf "%s\n" "$out" | grep -c "Trash on volume")" = 2 ] && printf "%s" "$out" | grep -q "astall\": not measured" && printf "%s" "$out" | grep -q "disk one\": 3 MB"'
+check "status changed nothing in the volume Trash" '[ -f "$VV/disk one/.Trashes/$(id -u)/secretdir/private-name.bin" ]'
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]
