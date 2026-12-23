@@ -96,7 +96,7 @@ branch_created() {
   local worktree
   git show-ref --verify --quiet "refs/heads/$1"
   worktree=$(git worktree list --porcelain | sed -n 's/^worktree //p' | tail -1)
-  [[ "$worktree" == "$T/.megavibe-work/"*"/worktrees/$CASE-$1" ]]
+  [[ "$worktree" == "$T/.megavibe-work/"*"/worktrees/$CASE-$1" ]] || false
   [ "$(git -C "$worktree" branch --show-current)" = "$1" ]
   # Drain the producer: grep -q can close early and fail it with EPIPE under pipefail.
   python3 "$MEGAVIBE_HOME/scripts/project-storage.py" paths | grep -Fx "$worktree" >/dev/null

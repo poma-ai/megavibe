@@ -48,7 +48,7 @@ mkdir -p "$MAIN/.claude/hooks"
 cat > "$MAIN/.claude/hooks/agent-log.sh" <<'EOF'
 #!/bin/bash
 set -euo pipefail
-[[ $1 == append && $2 == --project && $3 == "$TEST_PROJECT" ]]
+[[ $1 == append && $2 == --project && $3 == "$TEST_PROJECT" ]] || false
 cat >> "$TEST_EVENTS"
 EOF
 git -C "$MAIN" add .

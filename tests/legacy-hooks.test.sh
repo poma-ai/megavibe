@@ -59,7 +59,7 @@ settings() { jq -n --arg d "$1/.claude/hooks/" '{statusLine: {type: "command", c
                                                  {type: "command", command: ("\"" + $d + "log-tool-event.sh\"")}]}]}}' > "$1/.claude/settings.json"; }
 sblk="$T/setup-cleanup.sh"
 { echo 'set -euo pipefail'; echo 'ok(){ echo "OK $1"; }; warn(){ echo "WARN $1"; }'
-  printf 'SCRIPT_DIR=%q\n' "$REPO"; echo 'USER_SETTINGS="$HOME/.claude/settings.json"'
+  printf 'SCRIPT_DIR=%q\n' "$REPO"; printf 'PYTHON=%q\n' "$(command -v python3)"; echo 'USER_SETTINGS="$HOME/.claude/settings.json"'
   sed -n '/^LEGACY_HOOK_DIR=/,$p' "$REPO/setup.sh" \
     | awk '{print} /^if \[ -d "\$LEGACY_HOOK_DIR" \]; then$/ {f=1} f && /^fi$/ {exit}'; } > "$sblk"
 lblk="$T/launcher-heal.sh"

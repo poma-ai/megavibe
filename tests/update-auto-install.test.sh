@@ -179,7 +179,7 @@ fi
 # dpkg's conffile question has no environment switch, so an update installs no
 # OS package at all for the optional Python/pip bootstrap (jq stays required).
 check "--update installs no OS package for the optional Python and pip bootstraps" '[ "$(grep -c "an update does not install OS packages" "$REPO/setup.sh")" = 2 ] && grep -q "^if \[ -z \"\$PYTHON\" \] && \[ \"\$UPDATE_MODE\" -eq 1 \]; then" "$REPO/setup.sh" && grep -q "^  if \[ -z \"\$PIP\" \] && \[ \"\$UPDATE_MODE\" -eq 1 \]; then" "$REPO/setup.sh"'
-check "npx playwright install never asks (--yes)" 'grep -q "npx --yes playwright install chromium 2>&1" "$REPO/setup.sh" && ! grep -q "if npx playwright install" "$REPO/setup.sh"'
+check "npx playwright install never asks (--yes)" 'grep -q "if npx -y @playwright/mcp@latest install-browser chromium; then" "$REPO/setup.sh" && ! grep -oE "(^[[:space:]]*|[;&|(][[:space:]]*|(if|elif|then|else|do) +(! +)?)([A-Za-z_]+=[^ ]* +)*npx +[^ ]+" "$REPO/setup.sh" | grep -Evq "npx +(-y|--yes)\$" && ! grep -Eq "npx +playwright +install" "$REPO/setup.sh"'
 if [ "$HAVE_TTY" -eq 1 ]; then
   # Through the real pty path: a shell that ignores HUP and TERM, with a sleep.
   ( export BOUND_SECS=1; under_tty "$T/surv.out" bash -c "trap '' HUP TERM; sleep 30 & echo \$! > '$T/surv.pid'; wait" ); rc=$?

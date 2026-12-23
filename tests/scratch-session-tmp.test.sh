@@ -1,7 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd -P)
-T=$(mktemp -d "${TMPDIR:-/tmp}/mv-t.XXXXXX")
+# Under /tmp, not TMPDIR: the session TMPDIR under test has a socket-path length limit.
+T=$(mktemp -d /tmp/mv-t.XXXXXX)
 T=$(cd "$T" && pwd -P)
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" CLAUDE_ENV_FILE="$T/env" CLAUDE_CODE_TMPDIR="$T"
@@ -24,16 +25,16 @@ failed=0
 hook() { (cd "$T/project" && printf '{"session_id":"%s"}\n' "$1" | bash "$HOOK"); }
 touch "$CLAUDE_ENV_FILE"
 TMPDIR="$T/pinned" hook "$SID"
-[[ ! -s "$CLAUDE_ENV_FILE" ]]
+[[ ! -s "$CLAUDE_ENV_FILE" ]] || false
 MEGAVIBE_SESSION_TMPDIR=0 TMPDIR=/tmp hook "$SID"
-[[ ! -s "$CLAUDE_ENV_FILE" ]]
+[[ ! -s "$CLAUDE_ENV_FILE" ]] || false
 CLAUDE_ENV_FILE="$T/project" TMPDIR=/tmp hook "$SID"
-[[ ! -e "$EXPECTED" ]]
+[[ ! -e "$EXPECTED" ]] || false
 TMPDIR=/tmp hook "$SID"
 TMPDIR=/tmp hook "$SID"
-[[ $(wc -l < "$CLAUDE_ENV_FILE") -eq 2 ]]
+[[ $(wc -l < "$CLAUDE_ENV_FILE") -eq 2 ]] || false
 source "$CLAUDE_ENV_FILE"
-[[ "$TMPDIR" = "$EXPECTED" && "$(cat "$EXPECTED/.sid")" = "$SID" ]]
+[[ "$TMPDIR" = "$EXPECTED" && "$(cat "$EXPECTED/.sid")" = "$SID" ]] || false
 python3 - "$TMPDIR" <<'PY'
 import errno, os, socket, stat, sys
 path = sys.argv[1]
@@ -52,17 +53,17 @@ TMPDIR=/tmp hook "$other"
 other_dir="$ROOT/t/other-se"
 : > "$CLAUDE_ENV_FILE"
 TMPDIR=/tmp hook abcdefgh-second
-[[ ! -s "$CLAUDE_ENV_FILE" && "$(cat "$EXPECTED/.sid")" = "$SID" ]]
+[[ ! -s "$CLAUDE_ENV_FILE" && "$(cat "$EXPECTED/.sid")" = "$SID" ]] || false
 long="$T/$(printf '%0105d' 0)"
 mkdir "$long"
 CLAUDE_CODE_TMPDIR="$long" TMPDIR=/tmp hook long-session
-[[ ! -s "$CLAUDE_ENV_FILE" && ! -e "$long/claude-$(id -u)" ]]
+[[ ! -s "$CLAUDE_ENV_FILE" && ! -e "$long/claude-$(id -u)" ]] || false
 quote_base="$T/it's ok"
 mkdir "$quote_base"
 CLAUDE_CODE_TMPDIR="$quote_base" TMPDIR=/tmp hook quote-session
 (
   source "$CLAUDE_ENV_FILE"
-  [[ "$TMPDIR" = "$quote_base/claude-$(id -u)/t/quote-se" ]]
+  [[ "$TMPDIR" = "$quote_base/claude-$(id -u)/t/quote-se" ]] || false
 )
 quote_dir="$quote_base/claude-$(id -u)/t/quote-se"
 mv "$quote_dir" "$T/quote-original"
@@ -74,30 +75,30 @@ mv "$quote_dir" "$T/quote-original"
 if [[ -d "$quote_dir" ]]; then rmdir "$quote_dir"; fi
 ln -s "$T/missing-target" "$quote_dir"
 (source "$CLAUDE_ENV_FILE")
-[[ -L "$quote_dir" && ! -e "$T/missing-target" ]]
+[[ -L "$quote_dir" && ! -e "$T/missing-target" ]] || false
 : > "$CLAUDE_ENV_FILE"
 ln -s "$T/project" "$ROOT/t/symlink-"
 TMPDIR=/tmp hook symlink-session
-[[ ! -s "$CLAUDE_ENV_FILE" && ! -e "$T/project/.sid" ]]
+[[ ! -s "$CLAUDE_ENV_FILE" && ! -e "$T/project/.sid" ]] || false
 
 awk 'BEGIN { for(i=0;i<300000;i++) print "fixture" }' > "$EXPECTED/data"
 DW="$HOME/.megavibe/scripts/disk-watch.sh"
-[[ "$("$DW" scratch-kb "$SID")" -ge 2000 ]]
-[[ "$("$DW" scratch-kb abcdefgh-second)" = 0 ]]
+[[ "$("$DW" scratch-kb "$SID")" -ge 2000 ]] || false
+[[ "$("$DW" scratch-kb abcdefgh-second)" = 0 ]] || false
 "$OWN" clean-unit abcdefgh-second
 "$OWN" clean-end abcdefgh-second
-[[ -f "$EXPECTED/data" && -d "$other_dir" ]]
+[[ -f "$EXPECTED/data" && -d "$other_dir" ]] || false
 "$OWN" clean-end "$SID"
-[[ -f "$EXPECTED/data" ]]
+[[ -f "$EXPECTED/data" ]] || false
 find "$EXPECTED" -exec touch -t 200001010000 {} +
 "$OWN" clean-end "$SID"
-[[ ! -e "$EXPECTED" && -d "$other_dir" ]]
+[[ ! -e "$EXPECTED" && -d "$other_dir" ]] || false
 TMPDIR=/tmp hook "$SID"
 mkdir -p "$EXPECTED/nested"
 touch "$EXPECTED/nested/.keep" "$EXPECTED/data"
 ln -s "$T/project" "$EXPECTED/project-link"
 "$OWN" clean-unit "$SID"
-[[ -f "$EXPECTED/data" && -f "$EXPECTED/nested/.keep" ]]
+[[ -f "$EXPECTED/data" && -f "$EXPECTED/nested/.keep" ]] || false
 mv "$EXPECTED/nested/.keep" "$T/keep"
 reviewer="$EXPECTED/nested/codex-review-scratch.active"
 mkdir -p "$reviewer"
@@ -121,9 +122,9 @@ if [[ ! -d "$EXPECTED" || "$(cat "$EXPECTED/.sid")" != "$SID" ||
 else
   find "$EXPECTED" -exec touch -t 200001010000 {} +
   "$OWN" clean-end "$SID"
-  [[ ! -e "$EXPECTED" ]]
+  [[ ! -e "$EXPECTED" ]] || false
 fi
-[[ -d "$other_dir" && -d "$T/project" ]]
+[[ -d "$other_dir" && -d "$T/project" ]] || false
 [[ "$failed" -eq 0 ]] || exit 1
 TMPDIR=/tmp hook "$SID"
 if python3 -m pytest --version >/dev/null 2>&1; then
@@ -140,7 +141,7 @@ PY
     du -sk "$TMPDIR"/pytest-of-*/pytest-"$((run-1))"
   done
   retained=$(find "$TMPDIR"/pytest-of-* -type d -name 'pytest-[0-9]*' | wc -l)
-  [[ "$retained" -eq 3 ]]
+  [[ "$retained" -eq 3 ]] || false
   du -sk "$TMPDIR"/pytest-of-*
 else
   echo 'SKIP: python3 has no pytest'

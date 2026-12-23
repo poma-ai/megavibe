@@ -241,13 +241,15 @@ chmod +x "$T/bin/jq"
 printf '{"hook_event_name":"Stop","session_id":"ordinary","stop_hook_active":true,"background_tasks":[]}' | MEGAVIBE_BG_WATCH=0 MEGAVIBE_DISK_WATCH=0 bash "$REPO/template/.claude/hooks/watch-background.sh"
 check 'P2 ordinary disabled Stop creates no restart file' '[ ! -e .agent/LOGS/.restart-tasks.ordinary.json ] && [ ! -d .agent/sessions/ordinary ]'
 check 'P2 ordinary disabled Stop keeps its single existing JSON parse' '[ "$(wc -l < "$T/ordinary-jq" | tr -d " ")" = 1 ]'
-# Compare the changed startup/resume registration and registry reader to main,
-# counting actual jq processes (settings extraction is outside the count).
+# Compare the startup/resume registration and registry reader to the point where this
+# checkout left main, counting actual jq processes (settings extraction is outside the
+# count). On main itself that baseline is HEAD, so the expected counts are pinned too.
+base=$(git -C "$REPO" merge-base HEAD origin/main 2>/dev/null || git -C "$REPO" merge-base HEAD main 2>/dev/null || echo HEAD)
 unset MEGAVIBE_RESTART_PICKUP
 mkdir -p "$T/main" .claude/hooks
-git -C "$REPO" show main:template/.claude/hooks/on-session-start.sh > "$T/main/start.sh"
-git -C "$REPO" show main:template/.claude/settings.json > "$T/main/settings.json"
-git -C "$REPO" show main:scripts/sessions.sh > "$T/main/sessions.sh"
+git -C "$REPO" show "$base:template/.claude/hooks/on-session-start.sh" > "$T/main/start.sh"
+git -C "$REPO" show "$base:template/.claude/settings.json" > "$T/main/settings.json"
+git -C "$REPO" show "$base:scripts/sessions.sh" > "$T/main/sessions.sh"
 cat > .claude/hooks/on-session-start.sh <<'HOOK'
 #!/bin/bash
 echo invoked >> "$FIXTURE/start-invocations"
@@ -256,6 +258,7 @@ HOOK
 chmod +x .claude/hooks/on-session-start.sh
 cp "$REPO/template/.claude/hooks/restart-pickup.sh" .claude/hooks/
 for source in startup resume; do
+  if [ "$source" = startup ]; then expected=1; else expected=0; fi
   for version in main current; do
     if [ "$version" = main ]; then
       export START_HOOK="$T/main/start.sh"
@@ -272,7 +275,7 @@ for source in startup resume; do
     done <<< "$commands"
     wc -l < "$T/ordinary-jq" | tr -d ' ' > "$T/$version-count"
   done
-  check "ordinary $source adds no jq processes compared with main" 'cmp -s "$T/main-count" "$T/current-count"'
+  check "ordinary $source adds no jq processes compared with main" 'cmp -s "$T/main-count" "$T/current-count" && [ "$(cat "$T/current-count")" = "$expected" ]'
 done
 check 'ordinary resume gate never invokes the startup hook' '[ ! -s "$T/start-invocations" ]'
 MEGAVIBE_RESTART_PICKUP=fixture bash -c "$commands" <<<'{"source":"resume","session_id":"ordinary"}' > "$T/out"
@@ -286,6 +289,7 @@ for version in main current; do
   OWNER_ALIVE=1 bash "$script" --status > "$T/out"
   wc -l < "$T/ordinary-jq" | tr -d ' ' > "$T/$version-count"
 done
-check 'session status adds no jq processes per registry entry compared with main' 'cmp -s "$T/main-count" "$T/current-count" && [ "$(cat "$T/current-count")" = 6 ]'
+# Two registry entries at three jq calls each (parse, process start, annotate), plus two to aggregate.
+check 'session status adds no jq processes per registry entry compared with main' 'cmp -s "$T/main-count" "$T/current-count" && [ "$(cat "$T/current-count")" = 8 ]'
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

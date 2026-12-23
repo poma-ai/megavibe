@@ -15,6 +15,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/trash-test.XXXXXX") || exit 2
 T=$(cd "$T" && pwd -P)
 trap '/bin/rm -rf "$T"' EXIT
 export HOME="$T" MEGAVIBE_HOME="$T/.megavibe" CLAUDE_CONFIG_DIR="$T/.claude"
+mkdir -p "$T/tmp"; export TMPDIR="$T/tmp" PYTHONDONTWRITEBYTECODE=1   # nothing stays behind outside this folder
 mkdir -p "$T/no-volumes"; export MEGAVIBE_VOLUMES_DIR="$T/no-volumes"   # status never looks at this machine's volumes
 export MEGAVIBE_TRASH_MODEL=0 MEGAVIBE_TRASH_WORKER=0
 PASS=0; FAIL=0
@@ -1753,7 +1754,7 @@ if [ "$VOL_OK" = 1 ]; then
   te2() { run_in "$HV" "$@"; }
   led2() { cat "$HV/.megavibe/trash/ledger.jsonl"; }
   VT="$VOL/.Trashes/$(id -u)"
-  mkdir -p "$VOL/proj/sub"; head -c 204800 /dev/zero > "$VOL/proj/sub/big.bin"; echo a > "$VOL/proj/a.txt"
+  mkdir -p "$VOL/proj/sub"; head -c 204800 /dev/zero > "$VOL/proj/sub/big.part"; echo a > "$VOL/proj/a.part"   # no documents: those are backed up first, not asked about
   echo dup > "$VOL/dupname"
   trv -rf "$VOL/proj"; rc=$?
   check "volume: rm of a path on another volume exits 0 and moves it" '[ $rc = 0 ] && [ ! -e "$VOL/proj" ]'
@@ -1777,7 +1778,7 @@ if [ "$VOL_OK" = 1 ]; then
   }
   check "volume: group summary shows its size and path" 'rv2 pending --json | jq -e "select(.path|endswith(\"/proj\")) | .kb >= 200" >/dev/null'
   out=$(mkv restore "/proj" 2>&1); rc=$?
-  check "volume: restore puts it back where it was, with its content" '[ $rc = 0 ] && [ "$(wc -c < "$VOL/proj/sub/big.bin" | tr -d " ")" = 204800 ] && [ ! -e "$VT/proj" ]'
+  check "volume: restore puts it back where it was, with its content" '[ $rc = 0 ] && [ "$(wc -c < "$VOL/proj/sub/big.part" | tr -d " ")" = 204800 ] && [ ! -e "$VT/proj" ]'
   check "volume: restore leaves no claim directory behind" '[ -z "$(ls -A "$VT/.megavibe-claim" 2>/dev/null)" ]'
   # trash again, mark droppable, empty
   trv -rf "$VOL/proj"; mkv droppable "/proj" >/dev/null
@@ -1902,7 +1903,7 @@ for bad_root in ("", 0, [], ["x"], {"a": 1}, 7):
 print("\n".join(bad) if bad else "ok")
 EOF
 mkdir -p "$T/plain/.Trashes/$(id -u)"
-check "path logic: roots, shapes, identity" '[ "$(python3 -I "$T/vol_paths.py" "$REPO/scripts/trash-review.py" "$T/plain")" = ok ]'
+check "path logic: roots, shapes, identity" '[ "$(python3 -IB "$T/vol_paths.py" "$REPO/scripts/trash-review.py" "$T/plain")" = ok ]'
 
 cat > "$T/conflict_test.py" <<'EOF'
 import importlib.util, sys

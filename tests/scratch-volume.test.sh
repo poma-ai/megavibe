@@ -3,6 +3,7 @@ set -euo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd -P)
 T=$(mktemp -d "${TMPDIR:-/tmp}/scratch-volume.XXXXXX")
 T=$(cd "$T" && pwd -P)
+trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" TMPDIR="$T/tmp"
 mkdir -p "$HOME" "$TMPDIR"
 python3 -B - "$REPO" "$T" <<'PY'
@@ -33,8 +34,15 @@ home = Path(os.environ["HOME"]) / ".megavibe"
 home.mkdir()
 gib = 1024**3
 
+# The fixture stands for the boot volume, whichever volume TMPDIR is really on;
+# only the fake mount is another device.
+boot = os.stat(volume.BOOT).st_dev
+
 def device(path):
-    return os.stat(path).st_dev + int(Path(path) == mount or mount in Path(path).parents)
+    path = Path(path)
+    if path == mount or mount in path.parents:
+        return boot + 1
+    return boot if path == temp or temp in path.parents else os.stat(path).st_dev
 
 def run(path):
     out, err = io.StringIO(), io.StringIO()
@@ -116,8 +124,13 @@ from types import SimpleNamespace
 module = runpy.run_path({str(repo / 'scripts/scratch-volume.py')!r})
 os.fstatvfs = lambda _: SimpleNamespace(f_flag=0, f_frsize=1024**3, f_bavail=100, f_blocks=100)
 mount = Path({str(mount)!r})
+temp = Path({str(temp)!r})
+boot = os.stat(module['main'].__globals__['BOOT']).st_dev
 def fixture_device(path):
-    return os.stat(path).st_dev + int(path == mount or mount in Path(path).parents)
+    path = Path(path)
+    if path == mount or mount in path.parents:
+        return boot + 1
+    return boot if path == temp or temp in path.parents else os.stat(path).st_dev
 module['main'].__globals__['device'] = fixture_device
 module['main'](sys.argv[1:])
 """)

@@ -3,7 +3,11 @@
 # disk-watch.sh (relative warn line, critical clamp, signed df, mount names, moved root in the sizes scan).
 set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd -P)
-T=$(mktemp -d "${TMPDIR:-/tmp}/scratch-root-test.XXXXXX"); T=$(cd "$T" && pwd -P)
+# "Only the default root" holds for a directory on the boot volume, so the fixture
+# lives there even when TMPDIR is on another one.
+base=${TMPDIR:-/tmp}
+[ "$(uname)" != Darwin ] || base=/private/tmp
+T=$(mktemp -d "$base/scratch-root-test.XXXXXX") && T=$(cd "$T" && pwd -P) || exit 2
 trap 'chmod -R u+rwX "$T" 2>/dev/null; rm -rf "$T"' EXIT
 export HOME="$T/home" TMPDIR="$T/tmp"
 export MEGAVIBE_HOME="$HOME/.megavibe"

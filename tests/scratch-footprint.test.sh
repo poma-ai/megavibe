@@ -1,8 +1,13 @@
 #!/bin/bash
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd -P)
-T=$(mktemp -d "${TMPDIR:-/tmp}/scratch-footprint.XXXXXX")
+# The footprint counts the boot volume only, so the fixture lives there even when
+# TMPDIR is on another one.
+base=${TMPDIR:-/tmp}
+[ "$(uname)" != Darwin ] || base=/private/tmp
+T=$(mktemp -d "$base/scratch-footprint.XXXXXX")
 T=$(cd "$T" && pwd -P)
+trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" TMPDIR="$T/tmp" CLAUDE_CODE_TMPDIR="$T/boot scratch"
 unset MEGAVIBE_HOME MEGAVIBE_DISK_PATH MEGAVIBE_DISK_WATCH MEGAVIBE_DISK_WARN_GB
 export FIXTURE="$T" PATH="$T/bin:$PATH"
@@ -25,9 +30,13 @@ if [[ -n "${DF_LOG:-}" ]]; then printf "df\n" >> "$DF_LOG"; fi
 echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
 echo "/dev/x 104857600 95420416 ${FAKE_FREE:-9437184} 91% /"
 EOS
-cat > "$T/bin/git" <<'EOS'
+# Other diagnostics of the session-start hook are not under test here.
+printf 'raise SystemExit(0)\n' > "$HOME/.megavibe/scripts/disk-snapshots.py"
+cat > "$T/bin/git" <<EOS
 #!/bin/bash
-[[ "$*" == *'worktree list --porcelain -z'* ]] || exit 1
+[[ "\$*" == *'worktree list --porcelain -z'* ]] || exec "$(command -v git)" "\$@"
+EOS
+cat >> "$T/bin/git" <<'EOS'
 printf 'worktree %s\0\0worktree %s\0\0' "$FIXTURE/outside" "$HOME/.megavibe/worktrees/other project"
 EOS
 cat > "$T/bin/du" <<'EOS'
@@ -57,27 +66,27 @@ expected='megavibe: 55.0 GB of 91.0 GB used (scratch 50.0 GB, temp 2.0 GB, workt
 out=$(bash "$DW" footprint)
 [[ "$out" = "$expected" ]] || { printf 'unexpected footprint: %s\n' "$out"; exit 1; }
 out=$(printf '{}' | bash "$HOOK")
-[[ "$out" == *"$expected"* && "$out" == *"Low disk space"* ]]
+[[ "$out" == *"$expected"* && "$out" == *"Low disk space"* ]] || false
 out=$(SCRATCH_GB=20 bash "$DW" footprint)
-[[ "$out" == *"25.0 GB of 91.0 GB used"* && "$out" == *"less than half" ]]
+[[ "$out" == *"25.0 GB of 91.0 GB used"* && "$out" == *"less than half" ]] || false
 out=$(printf '{}' | CLAUDE_CODE_TMPDIR= DF_LOG="$T/healthy.df" STALL=1 FAKE_FREE=65011712 bash "$HOOK")
-[[ -z "$out" && "$(cat "$T/healthy.df")" = df && ! -e "$T/stalled.pid" ]]
+[[ -z "$out" && "$(cat "$T/healthy.df")" = df && ! -e "$T/stalled.pid" ]] || false
 start=$(python3 -c 'import time; print(time.monotonic())')
 out=$(STALL=1 bash "$DW" footprint)
 elapsed=$(python3 -c 'import sys,time; print(round(time.monotonic()-float(sys.argv[1]),3))' "$start")
-[[ "$out" == *incomplete* ]]
+[[ "$out" == *incomplete* ]] || false
 pid=$(cat "$T/stalled.pid")
 for attempt in 1 2 3; do
   kill -0 "$pid" 2>/dev/null || break
   sleep 0.03
 done
 if kill -0 "$pid" 2>/dev/null; then
-  [[ "$(ps -p "$pid" -o stat=)" == Z* ]]
+  [[ "$(ps -p "$pid" -o stat=)" == Z* ]] || false
 fi
 awk -v elapsed="$elapsed" 'BEGIN { exit !(elapsed < 4) }'
 [[ -f "$TMPDIR/unrelated/keep" && -f "$WORKTREE/.git" && -d "$T/old tmp/registered" &&
    -f "$TMPDIR/mv-review-copy.fixture/.megavibe-review-copy" &&
-   -f "$CLAUDE_CODE_TMPDIR/claude-$(id -u)/keep" ]]
+   -f "$CLAUDE_CODE_TMPDIR/claude-$(id -u)/keep" ]] || false
 printf '%s\nstalled du returned in %ss\n' "$expected" "$elapsed"
 
 python3 - "$HOME/.megavibe/scripts" <<'PYTEST'
