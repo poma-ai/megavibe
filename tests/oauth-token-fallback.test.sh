@@ -99,15 +99,15 @@ printf 'b64:!!!not-base64!!!\n' > "$T/badb64"
 run "$T/soon.json" MEGAVIBE_OAUTH_TOKEN_FILE="$T/badb64"
 check "undecodable b64 is ignored" '[ "$RC" = 1 ] && [ -z "$out" ]'
 
-# Keychain path: a fake `security` on PATH that answers only for the second default service.
+# Keychain path: a fake `security` on PATH that answers only for one service.
 FB="$T/fakebin"; mkdir -p "$FB"
-printf '#!/bin/sh\n[ "$1 $2 $3" = "find-generic-password -s armor:CLAUDE_CODE_OAUTH_TOKEN" ] && { printf "%%s\\n" "%s"; exit 0; }\nexit 44\n' "$TOKEN" > "$FB/security"
+printf '#!/bin/sh\n[ "$1 $2 $3" = "find-generic-password -s megavibe:CLAUDE_CODE_OAUTH_TOKEN" ] && { printf "%%s\\n" "%s"; exit 0; }\nexit 44\n' "$TOKEN" > "$FB/security"
 chmod +x "$FB/security"
 out=$(env -i PATH="$FB:$PATH" HOME="$T" MEGAVIBE_NOW=$NOW MEGAVIBE_CLAUDE_AUTH_STATUS="$T/soon.json" bash "$REPO/scripts/oauth-token-fallback.sh" 2>"$T/err"); RC=$?
-check "keychain: found under the second default service" '[ "$RC" = 0 ] && [ "$out" = "$TOKEN" ] && grep -q "(keychain)" "$T/err"'
+check "keychain: found under the default service" '[ "$RC" = 0 ] && [ "$out" = "$TOKEN" ] && grep -q "(keychain)" "$T/err"'
 
-printf '#!/bin/sh\ncase "$3" in megavibe:CLAUDE_CODE_OAUTH_TOKEN) printf "%%s\\n" "not-a-token"; exit 0;; armor:CLAUDE_CODE_OAUTH_TOKEN) printf "%%s\\n" "%s"; exit 0;; esac\nexit 44\n' "$TOKEN" > "$FB/security"
-out=$(env -i PATH="$FB:$PATH" HOME="$T" MEGAVIBE_NOW=$NOW MEGAVIBE_CLAUDE_AUTH_STATUS="$T/soon.json" bash "$REPO/scripts/oauth-token-fallback.sh" 2>"$T/err"); RC=$?
+printf '#!/bin/sh\ncase "$3" in megavibe:CLAUDE_CODE_OAUTH_TOKEN) printf "%%s\\n" "not-a-token"; exit 0;; other:CLAUDE_CODE_OAUTH_TOKEN) printf "%%s\\n" "%s"; exit 0;; esac\nexit 44\n' "$TOKEN" > "$FB/security"
+out=$(env -i PATH="$FB:$PATH" HOME="$T" MEGAVIBE_NOW=$NOW MEGAVIBE_OAUTH_TOKEN_KEYCHAIN="megavibe:CLAUDE_CODE_OAUTH_TOKEN other:CLAUDE_CODE_OAUTH_TOKEN" MEGAVIBE_CLAUDE_AUTH_STATUS="$T/soon.json" bash "$REPO/scripts/oauth-token-fallback.sh" 2>"$T/err"); RC=$?
 check "keychain: an invalid first service is skipped, the second is used" '[ "$RC" = 0 ] && [ "$out" = "$TOKEN" ]'
 
 # Keychain item age: a fake `security` that answers both the value and the attributes.

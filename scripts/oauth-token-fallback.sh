@@ -19,7 +19,7 @@
 #     a reading taken from a stored record alone do not count)
 #   - a token is found: a file named by MEGAVIBE_OAUTH_TOKEN_FILE, else (macOS) the first of the
 #     Keychain services in MEGAVIBE_OAUTH_TOKEN_KEYCHAIN (space separated; default
-#     "megavibe:CLAUDE_CODE_OAUTH_TOKEN armor:CLAUDE_CODE_OAUTH_TOKEN"), read through `security`
+#     "megavibe:CLAUDE_CODE_OAUTH_TOKEN"), read through `security`
 #     with a 5 s bound per service. A "b64:" prefix is decoded and CR/LF removed. The value must look
 #     like a setup-token token (sk-ant-oat, then letters, digits, _ . -; 40 to 512 bytes, one line); a service whose
 #     value does not, or whose Keychain item was last modified over MEGAVIBE_OAUTH_TOKEN_MAX_AGE_DAYS (default
@@ -75,7 +75,7 @@ if [ -n "${MEGAVIBE_OAUTH_TOKEN_FILE:-}" ]; then
     tok=$(normalize "$(head -c 1024 "$MEGAVIBE_OAUTH_TOKEN_FILE" 2>/dev/null)") && src="file" || tok=""   # a file with a second line is refused
   fi
 elif command -v security >/dev/null 2>&1; then
-  for svc in ${MEGAVIBE_OAUTH_TOKEN_KEYCHAIN:-megavibe:CLAUDE_CODE_OAUTH_TOKEN armor:CLAUDE_CODE_OAUTH_TOKEN}; do
+  for svc in ${MEGAVIBE_OAUTH_TOKEN_KEYCHAIN:-megavibe:CLAUDE_CODE_OAUTH_TOKEN}; do
     raw=$(bounded 5 security find-generic-password -s "$svc" -w 2>/dev/null) || raw=""
     [ -n "$raw" ] || continue
     if tok=$(normalize "$raw") && token_fresh "$svc"; then src="keychain"; break; fi
