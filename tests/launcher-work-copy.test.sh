@@ -300,7 +300,7 @@ done
 # Test real settings writers and worktree dispatch; stub node's external effects.
 for command in 'memory set docs_ask 1' 'memory unset docs_ask' 'reviewers set reviewer' \
     'worktree review' 'worktree remove review' 'node install' 'node session start test' \
-    'assistant' 'personal' 'trash-greenlight' 'tick' 'usage probe run'; do
+    'assistant' 'personal' 'trash-greenlight' 'tick' 'ledger init core' 'usage probe run'; do
   fixture
   mkdir -p "$PROJECT/.agent" "$ROOT/project-review"
   printf '{"env":{"MEGAVIBE_MEMORY_DOCS_ASK":"0"}}\n' > "$TEST_HOME/.claude/settings.json"
