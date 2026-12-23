@@ -419,9 +419,10 @@ elif [ "${TICK_LINEAR:-0}" = 1 ]; then
   else
     # One request, three bounded lists: comments created in the window, issues created in the
     # window, and open issues assigned to the viewer that changed in the window (with their
-    # newest history entries, to see who assigned them). Page sizes are kept small enough for
+    # newest history entries, to see who assigned them; no upper bound here, because an edit after
+    # the window's end would hide an assignment inside it: the bound is applied below). Page sizes are kept small enough for
     # Linear's query complexity limit; a full page keeps the window.
-    q=$(jq -n --arg s "$SINCE_ISO" --arg n "$NOW_ISO" '"createdAt: {gt: \"\($s)\", lte: \"\($n)\"}" as $cw | "updatedAt: {gt: \"\($s)\", lte: \"\($n)\"}" as $uw
+    q=$(jq -n --arg s "$SINCE_ISO" --arg n "$NOW_ISO" '"createdAt: {gt: \"\($s)\", lte: \"\($n)\"}" as $cw | "updatedAt: {gt: \"\($s)\"}" as $uw
       | "identifier title url createdAt updatedAt state { name } creator { id name } assignee { id name }" as $f
       | {query: "{ viewer { id name assignedIssues(first: 50, orderBy: updatedAt, filter: {\($uw), state: {type: {nin: [\"completed\", \"canceled\"]}}}) { nodes { \($f) history(first: 10) { nodes { createdAt actor { id } toAssignee { id } } } } } } comments(first: 100, orderBy: createdAt, filter: {\($cw)}) { nodes { createdAt url user { id name } issue { identifier } body } } issues(first: 50, orderBy: createdAt, filter: {\($cw)}) { nodes { \($f) } } }"}')
     # The key goes to curl as a config line on stdin (`-K -`), never in argv: argv is readable
@@ -447,7 +448,8 @@ elif [ "${TICK_LINEAR:-0}" = 1 ]; then
       # stamp, which may carry milliseconds, with the whole-second window bounds (s, n].
       LJQ='def clean($k): (. // "?") | tostring | gsub("[\\p{Cc}\\p{Cf}\u2028\u2029]+"; " ") | .[0:$k] | if . == "" then "-" else . end;
         def inwin($t): (($t // "") | tostring) as $r | ($r | sub("\\.[0-9]+Z$"; "Z")) as $b | ($r | test("\\.[0-9]*[1-9][0-9]*Z$")) as $f
-          | (($b > $s) or ($b == $s and $f)) and (($b < $n) or ($b == $n and ($f | not)));'
+          | (($b > $s) or ($b == $s and $f)) and (($b < $n) or ($b == $n and ($f | not)));
+        def after: ((. // "") | tostring) as $r | ($r | sub("\\.[0-9]+Z$"; "Z")) as $b | ($b > $s) or ($b == $s and ($r | test("\\.[0-9]*[1-9][0-9]*Z$")));'
       LN_ROWS=$(printf '%s' "$resp" | jq -r --arg s "$SINCE_ISO" --arg n "$NOW_ISO" "$LJQ"'(.data.viewer.id // "") as $meid | .data.comments.nodes[] | select($meid == "" or (.user.id // "") != $meid) | [(.createdAt // "" | clean(40)), (.user.name | clean(80)), (.issue.identifier | clean(40)), (.url // "" | clean(300)), (.body // "" | clean(160))] | @tsv' 2>/dev/null) || { LN_ROWS=""; INCOMPLETE=1; note "incomplete: Linear answer unreadable; window kept"; }
       [ "$(printf '%s' "$resp" | jq '.data.comments.nodes | length' 2>/dev/null)" = 100 ] && note "incomplete: 100 or more comments in the window; window kept"
       # Issues: created in the window, or assigned to you and changed in it; one line each.
@@ -456,7 +458,7 @@ elif [ "${TICK_LINEAR:-0}" = 1 ]; then
       # else in the window (a history entry in the window whose actor is not you, or created
       # by them in the window unless you assigned it to yourself), or created by a
       # TICK_LINEAR_PEOPLE name. History comes newest first; when the 10 entries read are all
-      # inside the window the assignment may be older than them, so the issue is marked for a
+      # newer than its start the assignment may be older than them, so the issue is marked for a
       # look by hand (as for unchecked PRs) instead of keeping the window, which would never
       # move past a busy issue.
       LI_ROWS=$(printf '%s' "$resp" | jq -r --arg s "$SINCE_ISO" --arg n "$NOW_ISO" "$LJQ"'
@@ -469,7 +471,8 @@ elif [ "${TICK_LINEAR:-0}" = 1 ]; then
         | [(.history.nodes // [])[] | select(inwin(.createdAt) and (.toAssignee.id // "") == $meid)] as $tome
         | ($meid != "" and $aid == $meid and (([$tome[] | select((.actor.id // "") != $meid)] | length > 0)
             or ($new and $cid != $meid and ([$tome[] | select((.actor.id // "") == $meid)] | length == 0)))) as $byother
-        | ($meid != "" and $aid == $meid and ($byother | not) and ((.history.nodes // []) | length == 10 and inwin(.[-1].createdAt))) as $unread
+        | ($meid != "" and $aid == $meid and ($byother | not) and ((.history.nodes // []) | length == 10 and (.[-1].createdAt | after))) as $unread
+        | select($byother or $unread or $new or inwin(.updatedAt))
         | select($byother or $unread or $meid == "" or $cid != $meid or ($aid != "" and $aid != $meid))
         | (if $byother then "assigned" elif $unread then "unread" elif $new then "created" else "updated" end) as $what
         | [$what, (if $new then .createdAt else .updatedAt end // "" | clean(40)), (.identifier | clean(40)), (.state.name | clean(40)), (.creator.name // "(none)" | clean(80)),

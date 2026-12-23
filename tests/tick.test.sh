@@ -99,12 +99,17 @@ linear_answer "[$HOSTILE]" "[$HOSTILE]" > "$T/linear-hostile.json"
 linear_answer "[]" "$(for k in $(seq 1 50); do li "BULK-$k" 2026-11-01T14:25:00.000Z 2026-11-01T14:25:00.000Z u5 "Bob B" "" "" "bulk $k"; done | jq -cs .)" > "$T/linear-issuesfull.json"
 HFULL=$(for k in $(seq 1 10); do hist "2026-11-01T14:3$((k % 10)):00.000Z" u1 u1; done | jq -cs 'add')
 linear_answer "[$(li PRJ-30 2026-10-01T09:00:00.000Z 2026-11-01T14:39:00.000Z u3 Other u1 Me "busy history" "$HFULL")]" "[]" > "$T/linear-historyfull.json"
+# Assigned inside the window by someone else, then edited after the window's end but before the request.
+linear_answer "[$(li PRJ-31 2026-10-01T09:00:00.000Z 2026-11-01T14:40:01.000Z u1 Me u1 Me "late edit" '[{"createdAt":"2026-11-01T14:40:01.000Z"},{"createdAt":"2026-11-01T14:30:00.000Z","actor":{"id":"u2"},"toAssignee":{"id":"u1"}}]'),$(li PRJ-32 2026-10-01T09:00:00.000Z 2026-11-01T14:40:02.000Z u3 Other u1 Me "only edited late" '[]')]" "[]" | jq -c '.data.comments.nodes = []' > "$T/linear-lateedit.json"
 cat > "$T/bin/curl" <<EOF
 #!/bin/bash
 # fake curl: config on stdin (never printed), -w suffix honoured; CURL_SHIM picks the answer
 cfg=\$(cat); printf '%s' "\$cfg" > "$T/curl-cfg.last"
 printf '%s\n' "\$@" > "$T/curl-argv.last"
 case "\${CURL_SHIM:-ok}" in
+  lateedit)   # the server applies the assigned-issues filter of the query: an upper bound hides both
+    if grep -Eq 'assignedIssues\([^)]*updatedAt: \{[^}]*lte: [^}]*14:40:00Z' "$T/curl-argv.last"; then printf '{"data":{"viewer":{"id":"u1","name":"Me","assignedIssues":{"nodes":[]}},"comments":{"nodes":[]},"issues":{"nodes":[]}}}'
+    else cat "$T/linear-lateedit.json"; fi; printf '\n200' ;;
   ok|hostile|issuesfull|historyfull) cat "$T/linear-\${CURL_SHIM:-ok}.json"; printf '\n200' ;;
   errors) printf '{"data":{"comments":{"nodes":[]}},"errors":[{"message":"EXAMPLE-reflected-key-would-be-here"}]}'; printf '\n200' ;;
   http500) printf '{"message":"upstream"}'; printf '\n500' ;;
@@ -216,6 +221,10 @@ o=$(CURL_SHIM=issuesfull TICK_CONF="$T/linear-only.conf" TICK_LKEY=EXAMPLE-key t
 check "linear issuesfull: INCOMPLETE, said so, window kept" '[[ "$o" == *", INCOMPLETE |"* ]] && [[ "$o" == *"incomplete: 50 or more issues created in the window; window kept"* ]] && [ ! -e "$T/mv/tick/lissuesfull.last" ] && [ "$(cat "$T/mv/tick/lissuesfull.pending")" = "$((NOW - 2400))" ]'
 o=$(CURL_SHIM=historyfull TICK_CONF="$T/linear-only.conf" TICK_LKEY=EXAMPLE-key tick --name lhistoryfull)
 check "a busy assigned issue whose history was not read to the assignment is marked for a look by hand, and the window moves ($(printf '%s' "$o" | head -1))" '[[ "$o" == "tick lhistoryfull: NEEDS ACTION (3) |"* ]] && [[ "$o" == *"! PRJ-30 issue assigned to you, history longer than read (check who assigned it by hand)"* ]] && [ "$(cat "$T/mv/tick/lhistoryfull.last")" = "$NOW" ]'
+o=$(CURL_SHIM=lateedit TICK_CONF="$T/linear-only.conf" TICK_LKEY=EXAMPLE-key tick --name llate)
+check "an assignment in the window is reported even when the issue was edited after its end; a mere late edit waits" '[[ "$o" == "tick llate: NEEDS ACTION (1) |"* ]] && [[ "$o" == *"! PRJ-31 issue assigned to you "* ]] && [[ "$o" != *"PRJ-32"* ]]'
+o=$(CURL_SHIM=lateedit TICK_NOW=$((NOW + 1800)) TICK_CONF="$T/linear-only.conf" TICK_LKEY=EXAMPLE-key tick --name llate)
+check "the next tick lists the late edit once and does not repeat the assignment" '[[ "$o" == "tick llate: quiet"* ]] && [[ "$o" != *"PRJ-31"* ]] && [[ "$o" == *"  PRJ-32 issue updated "* ]]'
 o=$(CURL_SHIM=http500 TICK_CONF="$T/linear-only.conf" TICK_LKEY=EXAMPLE-key tick --name lfail)
 check "a failing Linear call keeps the window" '[[ "$o" == *"! linear: query failed"* ]] && [ ! -e "$T/mv/tick/lfail.last" ] && [ "$(cat "$T/mv/tick/lfail.pending")" = "$((NOW - 2400))" ]'
 for mode in errors http500 exit28; do
