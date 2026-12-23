@@ -219,10 +219,15 @@ asks "added line '+++ ...' is content, not a file header" "$X" "git push" "[home
 ( cd "$X" && git reset -q --hard HEAD~1 )
 commit "$X" w.md "ok" $'subject\n\n\x01 \x02 literal delimiter bytes in a message'
 passes "literal control bytes in a message do not derail the parse" "$X" "git push"
+commit "$X" m.md "write to someone@www.example.com or ops@mail.example.org"   # EXAMPLE: fixture
+passes "addresses at subdomains of the example domains are placeholders" "$X" "git push"
+commit "$X" m.md "write to someone@example.com.corp-site.io"   # EXAMPLE: fixture
+asks "a lookalike of an example domain is an address" "$X" "git push" "[email]"
+( cd "$X" && git reset -q --hard HEAD~1 )
 commit "$X" y.md "AKIAABCDEFGHIJKLMNOP"   # EXAMPLE: fixture
-asks "unbalanced quote does not hide a push" "$X" "git commit -m 'oops && git push" "could not be parsed"
+denies "unbalanced quote does not hide a push" "$X" "git commit -m 'oops && git push" "could not be parsed"
 asks "push inside $( ) is still parsed as a command" "$X" 'echo $(git push origin main)' "[AWS key]"
-asks "push inside eval is asked about" "$X" 'eval "git push origin main"' "eval"
+denies "push inside eval is refused" "$X" 'eval "git push origin main"' "eval"
 passes "unbalanced quote without a push stays silent" "$X" "echo 'unclosed"
 ( cd "$X" && git remote set-url origin 'ext::sh -c foo' )
 asks "an ext:: remote is not silently passed" "$X" "git push" "not a GitHub host"
@@ -299,7 +304,7 @@ run "$MV" "git push origin k"; lacks "denylist value is redacted like any secret
 case "$WHY" in *"denylist"*) ok ;; *) bad "denylist hit still reported" ;; esac
 rm -f "$HOME/.megavibe/personal/public-push.deny"; ( cd "$MV" && git checkout -q main )
 
-asks "an unparseable nested shell string with a push asks" "$MV" "bash -c \"git push origin 'main\"" "nested shell"
+denies "an unparseable nested shell string with a push is refused" "$MV" "bash -c \"git push origin 'main\"" "nested shell"
 
 # 10g. Shell comments and quoted #.
 CM=$T/cm; mkrepo "$CM" https://github.com/acme/pub.git; commit "$CM" k.txt "AKIAABCDEFGHIJKLMNOP"   # EXAMPLE: fixture
@@ -542,6 +547,9 @@ commit "$ST" a.txt "internal path $USERS_DIR/realperson/x" "old private work"; (
 commit "$ST" a.txt "plain change"
 ( cd "$ST" && git remote set-url origin https://github.com/acme/pub.git && git rev-parse HEAD~1 > "$T/vis/absent" )
 asks "tracking refs the destination does not hold are not trusted: the private commit is scanned" "$ST" "git push origin main" "tracking refs" "[home path]"
+SN="$T/stale-clean"; mkrepo "$SN" https://github.com/acme/pub.git; commit "$SN" a.txt "plain change"   # EXAMPLE: fixture
+( cd "$SN" && git update-ref refs/remotes/origin/main HEAD && git rev-parse HEAD >> "$T/vis/absent" )
+passes "stale tracking refs alone do not ask when everything outgoing is clean" "$SN" "git push origin main"
 : > "$T/vis/absent"
 passes "tracking refs the destination holds are used as before" "$ST" "git push origin main"
 ( cd "$ST" && git rev-parse HEAD~1 > "$T/vis/absent" );
@@ -616,8 +624,8 @@ passes "a PR comment that mentions git push" "$PUB" "gh pr comment 12 --body 'no
 passes "a commit message with escaped backticks in double quotes" "$PUB" "git commit --allow-empty -m \"Fix \\\`git push\\\` guard\""
 passes "the word eval in a message is not an eval" "$PUB" "git commit --allow-empty -m 'handle eval of git push in hook'"
 passes "grep for eval and git push" "$PUB" "grep -rn 'eval' hooks/ | grep 'git push'"
-asks "a real eval of a push still asks" "$PUB" "eval \"git push origin main\"" "substitution or eval"
-asks "a push inside backticks still asks" "$PUB" "echo \`git push origin main\`" "substitution or eval"
+denies "a real eval of a push is refused" "$PUB" "eval \"git push origin main\"" "substitution or eval"
+denies "a push inside backticks is refused" "$PUB" "echo \`git push origin main\`" "substitution or eval"
 passes "a clean push inside \$( ) is parsed as a push and scanned" "$PUB" "echo \$(git push origin main)"
 
 # body files, escaped substitutions, variable directories
@@ -777,7 +785,7 @@ denies "a cd chain" /tmp "cd $TX && gh pr comment 3 --body-file link.md" "sessio
 denies "inside an unquoted \$( )" "$TX" "x=\$(gh pr comment 3 --body-file link.md)" "session link"
 denies "inside a double-quoted \$( ): parsed as the command bash runs" "$TX" "echo \"\$(gh pr comment 3 --body-file link.md)\"" "session link"
 passes "a double-quoted \$(gh pr create ...) to a private repository does not ask" "$PRIV" "URL=\"\$(gh pr create --title T --body 'see $SLINK')\""
-asks "a backtick inside double quotes after another command still asks" "$TX" "gh pr comment 1 -R acme/priv -b ok && echo \"\`gh issue comment 2 -b x\`\"" "substitution"
+denies "a backtick inside double quotes after another command is refused" "$TX" "gh pr comment 1 -R acme/priv -b ok && echo \"\`gh issue comment 2 -b x\`\"" "substitution"
 passes "a read inside a double-quoted \$( ) does not ask" "$TX" "T=\"\$(gh api repos/acme/pub/pulls/3 --jq .title)\""
 denies "--repo" "$PRIV" "gh pr comment 3 --repo acme/pub --body-file $TX/link.md" "session link"
 denies "-R=owner/repo" "$PRIV" "gh pr comment 3 -R=acme/pub --body-file $TX/link.md" "session link"
@@ -873,7 +881,7 @@ y'" "session link"
 passes "the \$(cat <<'EOF') form is still a heredoc" "$TX" $'gh pr create --title T --body "$(cat <<\'EOF\'\n## Summary\nClean.\nEOF\n)"'
 passes "a quoted ) inside a double-quoted \$( ) to a private repository" "$PRIV" "URL=\"\$(gh pr comment 3 --body \\\"a ) b\\\")\""
 passes "a here-string's quoted text is not a heredoc opener" "$PRIV" $'gh pr comment 3 -F - <<< \'x <<EOF\'\ngit status\nEOF'
-asks "an unquoted backtick substitution after another command asks" "$TX" "gh pr comment 1 -R acme/priv -b ok; echo \`gh issue comment 2 -b x\`" "substitution"
+denies "an unquoted backtick substitution after another command is refused" "$TX" "gh pr comment 1 -R acme/priv -b ok; echo \`gh issue comment 2 -b x\`" "substitution"
 denies "a title from a variable gets a literal-title hint" "$TX" 'gh pr create --title "$T" --body x' "title, subject or comment literally"
 PF=$T/pf; mkrepo "$PF" https://github.com/acme/pub.git
 commit "$PF" a.txt "x" "$(printf 'Old work\n\n%s' "$TRL")"
@@ -909,7 +917,7 @@ P5=pu; P5=${P5}sh
 commit "$PUB" k9.txt "key ${AKIA_PFX}ABCDEFGHIJKLMNOP"
 asks "a substitution in an unquoted heredoc body is checked" "$PUB" $'cat <<EOF\ndon\'t $(git '"$P5"$' origin main)\nEOF' "[AWS key]"
 passes "a quoted heredoc body is text" "$PUB" $'cat <<\'EOF\'\n$(git '"$P5"$' origin main)\nEOF'
-asks "a push nested deeper than the guard follows asks" "$PUB" "echo \$(echo \$(echo \$(echo \$(git $P5 origin main))))" "could not parse"
+denies "a push nested deeper than the guard follows is refused" "$PUB" "echo \$(echo \$(echo \$(echo \$(git $P5 origin main))))" "could not parse"
 ( cd "$PUB" && git reset -q --hard HEAD~1 )
 # 12e. Comments and line joins inside substitutions; gh pr create without text; :owner/:repo endpoints.
 asks "a # inside a quote within \"\$( )\" does not cut the rest of the line" "$TX" "echo \"\$(echo \"a #b\")\"; gh pr comment 3 --body 'k $USERS_DIR/jsmith/x'" "[home path]"
@@ -926,6 +934,27 @@ denies "gh api with :owner/:repo in a public checkout" "$TX" "gh api repos/:owne
 # 12f. GraphQL mutations after another operation or a comment; generated release notes.
 asks "a GraphQL mutation after a query operation asks" "$TX" "gh api graphql -f query='query Read { viewer { login } } mutation Publish { addComment(input: {subjectId: \"x\", body: \"hi\"}) { clientMutationId } }'" "GraphQL mutation"
 asks "a GraphQL mutation after a comment line asks" "$TX" $'gh api graphql -f query=\'# publish the update\nmutation { addComment(input: {subjectId: "x", body: "hi"}) { clientMutationId } }\'' "GraphQL mutation"
+# a mutation asks only when it carries text
+for M in 'resolveReviewThread(input: {threadId: "x"}) { thread { isResolved } }' 'addReaction(input: {subjectId: "x", content: THUMBS_UP}) { clientMutationId }' \
+         'addLabelsToLabelable(input: {labelableId: "x", labelIds: ["a", "b"]}) { clientMutationId }' 'mergePullRequest(input: {pullRequestId: "x", mergeMethod: SQUASH}) { clientMutationId }'; do
+  passes "a GraphQL mutation without text: ${M%%(*}" "$TX" "gh api graphql -f query='mutation { $M }'"
+done
+passes "a GraphQL mutation that takes an id from a variable" "$TX" "gh api graphql -F t=abc -f query='mutation(\$t: ID!) { resolveReviewThread(input: {threadId: \$t}) { thread { isResolved } } }'"
+for M in 'createIssue(input: {repositoryId: "x", title: "hi"}) { clientMutationId }' 'updateRepository(input: {repositoryId: "x", description: "hi"}) { clientMutationId }' \
+         'updateTopics(input: {repositoryId: "x", topicNames: ["internal"]}) { clientMutationId }' 'addComment(input: {subjectId: "x", body: """hi"""}) { clientMutationId }' \
+         'addComment(input: $i) { clientMutationId }' 'addComment(input: {subjectId: "x", body: $b}) { clientMutationId }'; do
+  asks "a GraphQL mutation with text: ${M%%(*}" "$TX" "gh api graphql -f query='mutation { $M }'" "GraphQL mutation"
+done
+for Q in $'addComment(input: {subjectId: "x", body: # a note\n "hi"}) { clientMutationId }' $'addComment(input: {subjectId: "x", body\n:\n\n"hi"}) { clientMutationId }' \
+         $'updateTopics(input: {repositoryId: "x", topicNames: [ # a note\n "internal"]}) { clientMutationId }' $'updateTopics(input: {repositoryId: "x", topicNames: [EN, "internal"]}) { clientMutationId }' \
+         $'addComment(input: {subjectId: "x", body: # a "note"\r $b}) { clientMutationId }' $'addComment(input: {subjectId: "x", , body:,"""hi"""}) { clientMutationId }' \
+         $'createIssue(input: {labelIds: ["a"], assignees: [{name: "hi"}]}) { clientMutationId }' $'addComment(input: {subjectId: "a \\" body", body: "hi"}) { clientMutationId }'; do
+  asks "a GraphQL mutation with text behind ignored characters: ${Q:0:60}" "$TX" "gh api graphql -f query='mutation { $Q }'" "GraphQL mutation"
+done
+for Q in $'resolveReviewThread(input: {threadId: # body: "x"\n "x"}) { thread { isResolved } }' $'addLabelsToLabelable(input: {labelableId: "x", labelIds: [ # a note\n "a", "b"]}) { clientMutationId }' \
+         $'resolveReviewThread(input: {threadId: "body: \\"x\\""}) { thread { isResolved @include(if: $ok) } }'; do
+  passes "a GraphQL mutation without text, with ignored characters: ${Q:0:60}" "$TX" "gh api graphql -f query='mutation { $Q }'"
+done
 passes "a comment that mentions a mutation in a GraphQL query is a read" "$PRIV" $'gh api graphql -f query=\'# no mutation here\nquery { viewer { login } }\''
 denies "release create --generate-notes on a public repository cannot be checked" "$TX" "gh release create v1 --generate-notes" "generate-notes" "--notes-file FILE"
 denies "release create --notes-from-tag on a public repository cannot be checked" "$TX" "gh release create v1 --notes-from-tag" "notes-from-tag"

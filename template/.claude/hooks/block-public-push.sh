@@ -31,8 +31,9 @@ set -u
 #                                 substitution, a pipe or redirection, an unquoted heredoc that expands,
 #                                 --fill, --editor, --generate-notes, --notes-from-tag, a missing file, a file another command in the same call
 #                                 names) is DENIED with the instruction to pass a file. A question about a
-#                                 text shows its length and first lines. `gh api graphql` with a mutation asks
-#                                 (its repository cannot be placed); a query is a read.
+#                                 text shows its length and first lines. `gh api graphql` with a mutation that
+#                                 carries text asks (its repository cannot be placed); one that passes only ids and enums (resolve a
+#                                 thread, add a reaction) publishes nothing, and a query is a read.
 #   built-in rules                for commit and tag messages and every published text, on a PUBLIC target,
 #                                 with no configuration: a Claude Code session link (claude.ai/code/session_…)
 #                                 and a `Claude-Session:` trailer are DENIED, not asked (a commit another remote already holds, or a tag on one, asks).
@@ -80,7 +81,7 @@ set -u
 # The tracking refs are used only when the destination really holds them: the boundary
 # commits of the outgoing range (five at most) are looked up with `gh api`, and when one
 # is definitely absent (the remote's URL was changed since the last fetch) every commit
-# that would go out is scanned and the prompt says so.
+# that would go out is scanned; a prompt or refusal that follows for another reason says so.
 #   generic     home paths (/Users/<name>/, /home/<name>/; placeholders such as
 #               /Users/<you>/ pass, the real login name never does), private keys and
 #               token shapes (AWS, GitHub, Slack, Anthropic/OpenAI sk-, Google AIza,
@@ -90,7 +91,7 @@ set -u
 #               patterns too: only the denylist still applies to it), email addresses other than: the authors and
 #               committers of the outgoing commits and your user.email (they are
 #               published anyway), trailer lines (Co-authored-by:, Signed-off-by:),
-#               noreply addresses, example.com/.org/.net and the reserved .example/.invalid/.test
+#               noreply addresses, example.com/.org/.net with their subdomains and the reserved .example/.invalid/.test
 #               domains, and your allow file
 #   denylist    ~/.megavibe/personal/public-push.deny, outside any repo. One entry
 #               per line; `#` starts a comment; case-insensitive literal text, or a
@@ -118,7 +119,7 @@ set -u
 # expansion, a case-pattern `)` or a `)` inside ${…} within $( ), a quoted command word such as git "push" or gh
 # "pr", gh aliases, eval of single-quoted text, a script fed to a shell on stdin, a ` #` inside a quote nested in
 # backticks or ${…} within double quotes, which cuts the rest of that line);
-# a GraphQL mutation always asks, private repositories included; a heredoc followed by another standard-input
+# a GraphQL mutation that carries text asks, private repositories included; a heredoc followed by another standard-input
 # redirection in the same command (the hook reads the heredoc); file content sent as base64 in a contents-API --input
 # JSON (decoded only from -f/-F fields);
 # the commits `gh pr create` may push itself are not scanned either: the pull request part only asks when its
@@ -178,6 +179,8 @@ def ask(lines):
 RETRY = []   # the guard could not see this push, and the agent can simply issue it again in a form it can see
 def retry(msg):
     RETRY.append(msg); return None
+
+OWN_CALL = " Issue the push (or the gh command) as its own call, outside substitutions and eval and with its quotes closed."
 
 def deny(lines):
     why = "Public-push guard: NOTHING in this call ran (earlier commands such as git add or git commit included), nothing was pushed or published. " + lines[0] + "\n" + "\n".join(lines[1:])
@@ -665,7 +668,7 @@ def subst_spans(text, quotes=True):
     return out
 def scan_substs(text, depth=1, quotes=True):
     if depth > 3:
-        if GITPUSH.search(text): SUBSTS_LEFT.append(1)   # nested deeper than this guard follows: ask, never pass
+        if GITPUSH.search(text): SUBSTS_LEFT.append(1)   # nested deeper than this guard follows: refuse, never pass
         return
     spans = subst_spans(text, quotes)
     if spans is None:
@@ -682,7 +685,7 @@ def scan_substs(text, depth=1, quotes=True):
 toks = split_tokens(TEXT)
 if toks is None:
     # the text cannot be tokenised (an unclosed quote, say): do not let that hide a push
-    if GITPUSH.search(TEXT) or GITPUSH.search(CMD): ask(["this command mentions a push or a public-repository operation but could not be parsed (unbalanced quotes?), so its target was not checked."])
+    if GITPUSH.search(TEXT) or GITPUSH.search(CMD): deny(["this command mentions a push or a public-repository operation but could not be parsed (unbalanced quotes?), so its target was not checked." + OWN_CALL])
     sys.exit(0)
 for c in commands(toks):
     scan_argv(c)
@@ -690,9 +693,9 @@ scan_substs(TEXT)
 for _b in BODIES:   # an unquoted heredoc body runs its substitutions too
     if not _b["literal"]: scan_substs("\n".join(_b["lines"]), 1, quotes=False)
 if SUBSTS_LEFT:
-    ask(["a push or public-repository operation sits inside a command substitution this guard could not parse, so its target was not checked."])
+    deny(["a push or public-repository operation sits inside a command substitution this guard could not parse, so its target was not checked." + OWN_CALL])
 if UNPARSED:
-    ask(["a nested shell command mentions a push or a public-repository operation but could not be parsed, so its target was not checked."])
+    deny(["a nested shell command mentions a push or a public-repository operation but could not be parsed, so its target was not checked." + OWN_CALL])
 # a substitution or an eval that holds a push; `eval` only where a command starts, and never text in single quotes
 # (a commit message or a comment body that mentions `git push` publishes nothing)
 SUBST = re.compile(r"(?:\$\(|`|(?:^|[;&|(])\s*eval\b)[^)`]*(?:" + GITPUSH.pattern + ")")
@@ -721,7 +724,7 @@ _DQ_LEFT = False
 if dq_substs(_BL) is None and GITPUSH.search(_BL): _DQ_LEFT = True
 if any(q.startswith('"') and "`" in q and SUBST.search(q) for q in _QUOTED.findall(_BL)): _DQ_LEFT = True   # a backtick inside double quotes is not parsed
 if (not ACTIONS and SUBST.search(_BL)) or _DQ_LEFT or any(not m.group(0).startswith("$(") for m in SUBST.finditer(_BL)):
-    ask(["a push or public-repository operation sits inside a command substitution or eval, which this guard does not parse: its target was not checked."])
+    deny(["a push or public-repository operation sits inside a command substitution or eval, which this guard does not parse: its target was not checked." + OWN_CALL])
 if not ACTIONS:
     sys.exit(0)
 
@@ -891,7 +894,7 @@ REAL_USER = os.path.basename(HOME.rstrip("/")).lower()
 EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 TRAILER = re.compile(r"^\s*[A-Za-z][A-Za-z-]*-by:", re.I)
 DEFAULT_EMAIL_ALLOW = ["git@*", "*@users.noreply.github.com", "noreply@*", "no-reply@*", "*@example.com", "*@example.org",
-                       "*@example.net", "*@localhost", "*@*.example", "*@*.invalid", "*@*.test"]
+                       "*@example.net", "*@*.example.com", "*@*.example.org", "*@*.example.net", "*@localhost", "*@*.example", "*@*.invalid", "*@*.test"]
 
 # built-in, no configuration: a link back to a Claude Code session and the session trailer of a commit message
 BUILTIN_RES = [
@@ -1217,7 +1220,7 @@ def handle_push(act):
         # tracking refs describe what the FETCH side holds: use them only when we push to that same place
         _track = remote_name if (remote_name and u in fetch_urls) else None
         if _track and stale_tracking(act, host, parts[0] + "/" + parts[1], revargs, _track):
-            problems.append("the local tracking refs of `%s` hold commits that %s does not have (did its URL change since the last fetch?), so they were not used to decide what is already published: every commit that would go out was scanned. `git fetch --prune %s` brings them up to date." % (_track, slug, _track))
+            NOTES.append("the local tracking refs of `%s` hold commits that %s does not have (did its URL change since the last fetch?), so they were not used to decide what is already published: every commit that would go out was scanned. `git fetch --prune %s` brings them up to date." % (_track, slug, _track))
             _track = None
         hits, total, trunc_, sc = scan_range(act, revargs, _track)
         if total or trunc_:
@@ -1424,32 +1427,31 @@ def gh_target(act):
         return host, str(repo), False, None
     return host, None, False, None
 
+GQL_TOKEN = re.compile(r'#[^\r\n]*|"""(?:\\"""|(?!""").)*(?:"""|$)|"(?:\\.|[^"\\\r\n])*"?|\$?\w+|[^\s,\ufeff]', re.S)
+
+def gql_tokens(doc):
+    """The tokens of a GraphQL document; comments, whitespace, commas and a byte-order mark are ignored, as GraphQL does."""
+    return [t for t in GQL_TOKEN.findall(doc) if t[0] != "#"]
+
 def gql_mutation(doc):
-    """True when a GraphQL document has a mutation operation: the word `mutation` outside strings, comments and
-    every { } ( ) [ ] (a field of that name is not an operation; commas and a byte-order mark are ignored, as in GraphQL)."""
-    i, n, depth = 0, len(doc), 0
-    while i < n:
-        c = doc[i]
-        if c == "#":
-            while i < n and doc[i] not in "\r\n": i += 1
-        elif doc.startswith('"""', i):
-            i += 3
-            while i < n and not doc.startswith('"""', i):
-                i += 4 if doc.startswith('\\"""', i) else 1
-            i += 3
-        elif c == '"':
-            i += 1
-            while i < n and doc[i] not in '"\r\n':
-                i += 2 if doc[i] == "\\" else 1
-            i += 1
-        elif c in "{([": depth += 1; i += 1
-        elif c in "})]": depth = max(0, depth - 1); i += 1
-        elif c.isalpha() or c == "_":
-            j = i
-            while j < n and (doc[j].isalnum() or doc[j] == "_"): j += 1
-            if depth == 0 and doc[i:j] == "mutation": return True
-            i = j
-        else: i += 1
+    """True when a GraphQL document has a mutation operation: the word `mutation` outside every { } ( ) [ ]."""
+    depth = 0
+    for t in gql_tokens(doc):
+        if t in "{([": depth += 1
+        elif t in "})]": depth = max(0, depth - 1)
+        elif t == "mutation" and not depth: return True
+    return False
+
+def gql_text(doc):
+    """True when a GraphQL document passes text: a string or a variable to an argument that is not an id
+    (body: "...", title: $t, input: $i, topicNames: ["..."]). `threadId: "..."`, enums, numbers and booleans
+    publish nothing."""
+    key, stack, toks = "", [], gql_tokens(doc)
+    for t, after in zip(toks, toks[1:] + [""]):
+        if after == ":": key = t.lstrip("$")      # an argument, an alias, or the definition of a variable
+        elif t in "{(": stack.append(key)
+        elif t in "})": key = stack.pop() if stack else ""
+        elif t[0] in '"$' and not re.search(r"(?:Id|Ids|OID|Oid|^id|^ids|^if|^clientMutationId)$", key): return True
     return False
 
 def handle_text(act):
@@ -1467,11 +1469,10 @@ def handle_text(act):
     pieces, unseen = gh_texts(act)
     if graphql:
         q_unseen = [u for u in unseen if u.startswith(("field query", "input", "an argument", "it runs"))]
-        mut = any(gql_mutation(t) for l, t in pieces if l.startswith("field query")) or \
-              any(gql_mutation(q) for q in input_queries(act))
+        mut = any(gql_mutation(q) and gql_text(q) for q in [t for l, t in pieces if l.startswith("field query")] + input_queries(act))
         if q_unseen or mut:
             sc = scan_texts(pieces)
-            return (["%s runs a GraphQL mutation; this guard cannot tell which repository it writes to, or whether that repository is public." % what]
+            return (["%s runs a GraphQL mutation that carries text; this guard cannot tell which repository it writes to, or whether that repository is public." % what]
                     + (["  text this guard could not see: " + "; ".join(unseen)] if unseen else []) + sc.hits + preview(pieces))
         return None
     if nwo and "{" in nwo:   # repos/{owner}/name or repos/owner/{repo}: the missing half is the checkout's

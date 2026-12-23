@@ -38,7 +38,15 @@ def check(case):
 
 
 work = [(command, command, expected) for command, expected in cases["typed"]]
-(root / "quiet").mkdir(parents=True, exist_ok=True)
+# Every line of this list holds a delete and was asked about before the guard learned to drop what it cannot read:
+# it must still ask (or be refused), whatever the reason says.
+work += [("kept " + command, command, "stops") for command in cases["kept"]]
+# A client in a variable or behind a helper is judged at least as strictly as the same line with the client written out.
+work += [("twin " + command, command, "stops") for pair in cases["twins"] for command in pair]
+(root / "quiet" / "deploy files").mkdir(parents=True, exist_ok=True)
+(root / "quiet" / "deploy files" / "payload.sh").write_text("rm -rf /srv/old\n")
+(root / "quiet" / "big.txt").write_text("plain line of text\n" * 20000)
+(root / "quiet" / "daemon.log").write_text('Jan 01 12:00:00 node dockerd[1]: level=info msg="ignoring event" module=libcontainerd\n' * 2000)
 for name, body, tool in cases["scripts"]:
     (root / "quiet" / (name + ".sh")).write_text("#!/bin/bash\n" + body + "\n")
     work.append(("script " + name, f"bash quiet/{name}.sh", tool and f"Runs a local script that sends a delete through {tool};"))
