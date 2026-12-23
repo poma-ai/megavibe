@@ -10,7 +10,8 @@ subscription Haiku. Only unsure and restore-candidate items count toward review;
 the human decides those groups. Nothing here empties the Trash.
 
   trash-review.py trash [rm options] PATH...   what trash.sh runs; exit 3 = not handled, use rmtrash
-  trash-review.py status            counts needing review, queued backups, droppable and manually closed items
+  trash-review.py status            counts needing review, queued backups, droppable and manually closed items, and
+                                    the size of the Trash on every other mounted volume (report only)
   trash-review.py droppable [--json]  the items marked droppable that are still in the Trash (read only)
   trash-review.py pending [--json]  unreviewed items still in the Trash (--all: kept and droppable ones too)
   trash-review.py nudge             hook helper: prints a message once per review-due state
@@ -1432,6 +1433,69 @@ def cmd_status():
         kb = sum(kb_of(r) for r in d)
         print(f"{len(d)} item(s), {human(kb)}, marked droppable: ~/.megavibe/scripts/trash-empty.sh frees them "
               f"(a permission prompt asks first, also on the phone), or empty the Trash in Finder")
+    volume_trash_lines()
+
+
+VOLUMES = os.environ.get("MEGAVIBE_VOLUMES_DIR") or "/Volumes"
+# Runs in its own process per volume: a stalled mount must not hang `status`. Prints kilobytes, or nothing when
+# there is nothing to report; a non-zero exit means "could not measure". It never prints a file name.
+VOLUME_TRASH_SIZE = """
+import os, stat, sys
+vol, uid = sys.argv[1:]
+if os.path.islink(vol): sys.exit(0)
+root = os.path.join(vol, ".Trashes", uid)
+try:
+    top = os.lstat(root)
+    if not stat.S_ISDIR(top.st_mode): sys.exit(0)
+    names = os.listdir(root)
+except (FileNotFoundError, NotADirectoryError):
+    sys.exit(0)
+if not any(n not in (".DS_Store", "._.DS_Store") for n in names): sys.exit(0)
+def fail(e): raise e
+blocks = 0
+for d, dirs, files in os.walk(root, onerror=fail):
+    for n in dirs + files:
+        st = os.lstat(os.path.join(d, n))
+        if st.st_dev == top.st_dev: blocks += st.st_blocks
+        elif n in dirs: dirs.remove(n)
+print(blocks // 2)
+"""
+
+
+def volume_trash_lines():
+    """One line for every other volume whose Trash of this user is not empty. Report only: Finder empties those."""
+    try:
+        names = sorted(n for n in os.listdir(VOLUMES) if not n.startswith("."))
+    except OSError:
+        return
+    try:
+        limit = float(os.environ.get("MEGAVIBE_VOLUME_TRASH_SECS", 3))
+    except ValueError:
+        limit = 3.0
+    deadline = time.monotonic() + limit
+    running = []
+    for name in names:
+        vol = os.path.join(VOLUMES, name)
+        try:
+            running.append((vol, subprocess.Popen([sys.executable, "-I", "-c", VOLUME_TRASH_SIZE, vol, str(UID)],
+                                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)))
+        except OSError:
+            running.append((vol, None))
+    # All of them share the deadline, so read none before it: a slow one must not use up the others' time.
+    while any(p is not None and p.poll() is None for _, p in running) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    for vol, p in running:
+        size = None
+        if p is not None:
+            if p.poll() is None:
+                p.kill()                  # not waited for: a process stuck on a dead mount cannot be reaped yet
+            elif p.returncode == 0:
+                out = p.stdout.read()
+                if not out.strip():
+                    continue
+                size = human(int(out))
+        print(f"Trash on volume {json.dumps(vol, ensure_ascii=True)}: {size or 'not measured (slow or unreadable)'}"
+              f" (not reached by emptying ~/.Trash; Finder's Empty Trash frees it)")
 
 
 def cmd_droppable(as_json):
