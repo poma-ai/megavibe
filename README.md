@@ -652,6 +652,22 @@ A session hands you work in one visible place instead of burying it in the hidde
 
 ---
 
+## Ledger (opt-in)
+
+For work that outlives a session, `megavibe ledger` keeps a system of record: a `ledger/` folder with one plain JSON file per decision, task, question, read or incident, each with its state, its answer and a log of every change. Nothing creates one for you, and a project without the folder behaves as before. Commit the folder or gitignore it, as you like (the log carries login names; `ledger/.lock` never needs committing).
+
+```bash
+megavibe ledger init myproject                                   # creates ./ledger
+megavibe ledger add --kind decision --title "Which database?" --choice a=Postgres --choice b=SQLite --suggest b --state waiting-lead
+megavibe ledger answer 1 "b, one file is enough" --by lead       # --done closes it too
+megavibe ledger set 1 state=in-work owner=me                     # note 1 "..." adds to the log
+megavibe ledger list                                             # show 1, render (writes ledger/OPEN.md)
+```
+
+A command uses the nearest `ledger/` here or above: at most 8 folders, the current one included, and none above your home folder. A folder in a linked git worktree uses the ledger its counterpart in the main checkout uses, so all worktrees share one and a `ledger/` committed inside a worktree is not used there (a repository whose `.git` is stored elsewhere is not recognised). A `ledger` folder that is a symlink is followed. When a nearer `ledger.json` is invalid, reading passes over it with a warning and writing refuses. `megavibe ledger where` prints the folder, `-L DIR` or an absolute `MEGAVIBE_LEDGER` names another, `MEGAVIBE_LEDGER=0` switches recognition off. Parallel sessions can write at the same time. Nothing is deleted: an answer is replaced only with `--revise` and the earlier one stays in the item, and an item file that cannot be read is reported and never overwritten. `megavibe ledger --help` lists states and fields. Test: `tests/ledger.test.sh`.
+
+---
+
 ## Installed files and hooks
 
 To opt a project out of individual Megavibe hooks (for example, a coordinator session whose recurring commands are known), create `.claude/megavibe-hooks.off` with one shipped hook filename per line; `#` comments and blank lines are ignored, unknown names warn once and are ignored, and no file is created by default. Launch, initialization and update sync remove those registrations only in that project; the launcher names the disabled hooks and `megavibe doctor` lists them (the mandatory reviewer is an agent, unaffected by this hook list). Listing `block-dangerous-bash.sh` gives up its guards for pattern kills, production exec, remote deletes and emptying the Trash, along with its other Bash checks.
