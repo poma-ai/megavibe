@@ -18,6 +18,9 @@
 # Usage: scripts/leak-scan.sh [--fast]
 
 set -uo pipefail
+# Bytewise everywhere: in a UTF-8 locale a single invalid byte makes grep skip its line and sed
+# abort, and both look like "nothing found".
+export LC_ALL=C
 cd "$(git rev-parse --show-toplevel)" || exit 2
 
 FAST=0
@@ -42,6 +45,14 @@ report() {
   [ "$n" -gt 20 ] && printf '    ... and %d more\n' "$((n - 20))"
 }
 
+# grep in a filter chain: "no match" is fine, anything else must not pass for an empty result.
+# -a: one zero byte must not replace every line by "Binary file matches".
+filter() { grep -a "$@"; [ $? -le 1 ]; }
+broken() {
+  FOUND=1
+  printf '  FAIL  a filter failed: the check after this line is incomplete\n'
+}
+
 # Placeholders that legitimately look like the thing they stand in for.
 PLACEHOLDER='your-|YOUR_|example|EXAMPLE|placeholder|<[a-z]|\$\{|\$[A-Z]|\.\.\.|xxx|XXX|changeme|redacted|REDACTED'
 
@@ -50,8 +61,8 @@ PLACEHOLDER='your-|YOUR_|example|EXAMPLE|placeholder|<[a-z]|\$\{|\$[A-Z]|\.\.\.|
 # in four of the six checks — and a scanner that always reports something is a
 # scanner nobody reads.
 scan_tracked() {
-  git ls-files -z | xargs -0 grep -nIE "$1" 2>/dev/null \
-    | grep -vE "$PLACEHOLDER" | grep -v '^scripts/leak-scan\.sh:'
+  git ls-files -z | { xargs -0 grep -nIE "$1" 2>/dev/null || true; } \
+    | filter -vE "$PLACEHOLDER" | filter -v '^scripts/leak-scan\.sh:'
 }
 
 echo "leak-scan: $(git rev-parse --abbrev-ref HEAD) @ $(git rev-parse --short HEAD)"
@@ -59,41 +70,48 @@ echo "leak-scan: $(git rev-parse --abbrev-ref HEAD) @ $(git rev-parse --short HE
 # --- 1. Credential shapes ---------------------------------------------------
 # Provider-specific prefixes. High precision: these have no innocent spelling.
 SECRETS='(AIza[0-9A-Za-z_-]{30,}|sk-[A-Za-z0-9]{32,}|ghp_[A-Za-z0-9]{30,}|gho_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[baprs]-[A-Za-z0-9-]{20,}|glpat-[A-Za-z0-9_-]{15,}|lin_api_[A-Za-z0-9]{20,}|[0-9]{9,10}:AA[A-Za-z0-9_-]{30,}|ya29\.[A-Za-z0-9_-]{40,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)'
-report "credential shapes (tracked)" "$(scan_tracked "$SECRETS")"
+H=$(scan_tracked "$SECRETS") || broken
+report "credential shapes (tracked)" "$H"
 
 # --- 2. Assigned literals ---------------------------------------------------
 # A secret with no recognisable prefix, caught by its NAME plus a value long
 # enough not to be a flag or a path fragment. Values starting with / or ~ are
 # dropped: `KUBE_TOKEN_FILE=/path/the/keeper/writes` names where a secret lives
 # rather than being one, and that spelling is common in this repo's docs.
-report "secret-named assignments" \
-  "$(scan_tracked '(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|APIKEY)[A-Z_]*=["'"'"']?[A-Za-z0-9_+.-][A-Za-z0-9_/+.-]{19,}')"
+H=$(scan_tracked '(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|APIKEY)[A-Z_]*=["'"'"']?[A-Za-z0-9_+.-][A-Za-z0-9_/+.-]{19,}') || broken
+report "secret-named assignments" "$H"
 
 # --- 3. Internal infrastructure ---------------------------------------------
 # Loopback and RFC1918 are fine — they are in every dev-server example here.
-report "internal infra (IPs, hosts, DSNs, GCP projects)" \
-  "$(scan_tracked '([0-9]{1,3}\.){3}[0-9]{1,3}|[a-z0-9-]+\.(poma-ai|tigon)\.(com|cc)|[a-z0-9-]+\.(internal|svc\.cluster\.local)|(postgres|postgresql|mysql|mongodb|mongodb\+srv|redis|amqp)://|gs://|projects/[a-z0-9-]{6,}' \
-    | grep -vE '127\.0\.0\.1|0\.0\.0\.0|localhost|192\.168\.|10\.0\.0|255\.255|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+-|v?[0-9]+\.[0-9]+\.[0-9]+')"
+H=$(scan_tracked '([0-9]{1,3}\.){3}[0-9]{1,3}|[a-z0-9-]+\.(poma-ai|tigon)\.(com|cc)|[a-z0-9-]+\.(internal|svc\.cluster\.local)|(postgres|postgresql|mysql|mongodb|mongodb\+srv|redis|amqp)://|gs://|projects/[a-z0-9-]{6,}' \
+    | filter -vE '127\.0\.0\.1|0\.0\.0\.0|localhost|192\.168\.|10\.0\.0|255\.255|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+-|v?[0-9]+\.[0-9]+\.[0-9]+') || broken
+report "internal infra (IPs, hosts, DSNs, GCP projects)" "$H"
 
 # --- 4. People and machines -------------------------------------------------
 # Commit authorship is excluded by construction: this reads file CONTENT only.
 # Contributors' own names in their own commit metadata are their choice, not a
 # leak, and cannot be scrubbed without rewriting their history.
-report "personal identifiers in file content" \
-  "$(scan_tracked '[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}|/Users/[a-z]+/|/home/[a-z]+/' \
-    | grep -vE 'megavibe@poma-ai\.com|user@|you@|name@|noreply|@example|\$HOME|~/')"
+PERSONAL='[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}|/Users/[a-z]+/|/home/[a-z]+/'
+# Replace only the generic SSH account (by a token, so its neighbours cannot join into one of the
+# exclusions below), then check what remains so another
+# identifier on the same line still counts. Do not match a longer local part.
+H=$(scan_tracked "$PERSONAL" \
+  | sed -E 's/(^|[^a-zA-Z0-9._%+@!-])git@[a-z0-9.-]+\.[a-z]{2,}/\1 GIT-ACCOUNT /g' \
+  | filter -E "$PERSONAL" \
+  | filter -vE 'megavibe@poma-ai\.com|user@|you@|name@|noreply|@example|\$HOME|~/') || broken
+report "personal identifiers in file content" "$H"
 
 # --- 5. Binaries ------------------------------------------------------------
 # An icon has leaked here before. Images and archives are also where metadata
 # and whole documents hide from every grep above.
-BIN=$(git ls-files | grep -iE '\.(png|jpg|jpeg|gif|icns|ico|pdf|zip|tar|gz|sqlite|db|xlsx|docx)$')
+BIN=$(git ls-files | filter -iE '\.(png|jpg|jpeg|gif|icns|ico|pdf|zip|tar|gz|sqlite|db|xlsx|docx)$') || broken
 report "binary/asset files tracked" "$(printf '%s' "$BIN" | sed 's/$/:0:/')"
 
 # --- 6. History -------------------------------------------------------------
 # The expensive one, and the one that matters: a secret removed in a later
 # commit is still served by GitHub at its blob URL forever.
 if [ "$FAST" -eq 0 ]; then
-  H=$(git log -p --all --no-color 2>/dev/null | grep -aE '^\+' | grep -aE "$SECRETS" | grep -vE "$PLACEHOLDER")
+  H=$(git log -p --all --no-color 2>/dev/null | filter -aE '^\+' | filter -aE "$SECRETS" | filter -vE "$PLACEHOLDER") || broken
   if [ -n "$H" ]; then
     FOUND=1
     printf '  FAIL  credential shapes (history)\n'
@@ -117,7 +135,7 @@ fi
 # Legitimate hits exist (repo URL, licence, the poma-memory dependency), so this
 # never fails the run. It prints a count and asks for eyes.
 ORG_ALLOW='github\.com/poma-ai/megavibe|raw\.githubusercontent\.com/poma-ai|api\.github\.com/repos/poma-ai|poma-ai/megavibe|megavibe@poma-ai\.com|POMA AI GmbH|poma-memory|poma_memory|poma-serve|POMA_STATE|POMA_TAIL|\.poma-heal'
-ORG=$(scan_tracked 'poma|tigon' | grep -viE "$ORG_ALLOW")
+ORG=$(scan_tracked 'poma|tigon' | filter -viE "$ORG_ALLOW") || broken
 if [ -n "$ORG" ]; then
   printf '  REVIEW  org-specific references outside the known-good set (%d)\n' \
     "$(printf '%s\n' "$ORG" | wc -l | tr -d ' ')"
