@@ -164,7 +164,7 @@ def analyze():
     if m:
         rest = segs[1:]
     for seg in rest:
-        w = re.split(r"[ \t]+", seg, 1)
+        w = re.split(r"[ \t]+", seg, maxsplit=1)
         if not w or w[0] not in RM_WORDS:
             return
     simple = True            # set before cd_dir: its path may use $TMPDIR / ~

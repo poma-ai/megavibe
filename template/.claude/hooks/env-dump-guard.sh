@@ -7,7 +7,7 @@
 # print the whole environment: a bare `env`, `env NAME=` with no command after
 # it, `printenv`, `export`, `export -p`, `set`, `declare -p` and `declare -x`.
 #
-# Registered twice, for Bash only:
+# Registered for Bash only:
 #   PreToolUse:  refuses (exit 2) a command where one of those runs with its output
 #                going to the tool result or into a pipe, i.e. not redirected to a file.
 #                `env > file`, `printenv HOME`, `env A=1 cmd`
@@ -15,6 +15,7 @@
 #                redirected (`(env) > f`, `{ env; } > f`,
 #                `if ...; then env; fi > f`). Heredoc bodies and quoted text are data,
 #                not commands, and are not inspected.
+#                The refusal shows only the command name.
 #   PostToolUse and PostToolUseFailure (a command that exits non-zero is a
 #                failed call, and its output still went out):
 #                when a result still looks like an environment dump (many
@@ -34,6 +35,37 @@
 #
 # Runs in every project (a dump is not project-specific), like
 # block-dangerous-bash.sh. Without python3 it does nothing. Parse failures pass.
+#
+# Off switch: set "MEGAVIBE_ENV_DUMP_GUARD": "0" in the env block of your own
+# ~/.claude/settings.json. Both checks are then off. The hook cannot tell a variable
+# exported before launch from one Claude Code injected from a project's
+# .claude/settings*.json, which a cloned repository controls, so the process value
+# alone never counts: it must be exactly 0 AND the user-level settings file (found
+# through $HOME, the same trust boundary as scripts/memory-config.sh) must set it to
+# exactly "0". A value set inside the guarded command never counts. Anything unclear
+# (file missing, not a regular file, unreadable, too large, unparseable) keeps the
+# guard on.
+if [ "${MEGAVIBE_ENV_DUMP_GUARD-}" = "0" ] && [ -n "${HOME-}" ] && command -v python3 >/dev/null 2>&1; then
+  if python3 -I -c '
+import json, os, stat, sys
+try:
+    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 1048576:
+            sys.exit(1)
+        raw = os.read(fd, 1048577)
+    finally:
+        os.close(fd)
+    data = json.loads(raw.decode("utf-8-sig"))
+except Exception:
+    sys.exit(1)
+env = data.get("env") if isinstance(data, dict) else None
+sys.exit(0 if isinstance(env, dict) and env.get("MEGAVIBE_ENV_DUMP_GUARD") == "0" else 1)' "$HOME/.claude/settings.json" 2>/dev/null; then
+    cat >/dev/null 2>&1
+    exit 0
+  fi
+fi
 command -v python3 >/dev/null 2>&1 || exit 0
 
 # Cheap prefilter in bash, so python starts only when there is something to look at.
@@ -267,7 +299,7 @@ def dumps(w):
                 a += 1
                 continue
             return dumps(args[a:])   # env runs the rest: a dump only if the rest is one
-        return "env" + ("" if not args else " " + " ".join(args[:3]))
+        return "env"
     if cmd == "printenv":
         if any(not x.startswith("-") or x in ("--help", "--version") for x in args):
             return None              # one named variable, or usage or version
@@ -278,7 +310,7 @@ def dumps(w):
         flags = "".join(x[1:] for x in args if x.startswith("-"))
         if any(not x.startswith("-") for x in args) or "f" in flags.lower():
             return None
-        return cmd + ("" if not args else " " + " ".join(args))
+        return cmd
     if cmd == "set":
         return "set" if not args else None
     return None

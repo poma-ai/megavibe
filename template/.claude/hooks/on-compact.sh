@@ -12,8 +12,10 @@ set -u
 
 # Megavibe — auto re-hydrate context after compaction
 # Triggered by: SessionStart (matcher: "compact")
-# Only acts when source === "compact" (after a compaction; documented for both
-# automatic and manual /compact, though on-pre-compact.sh does not rely on it)
+# Only acts when source === "compact". SessionStart:compact runs after both an
+# automatic and a manual /compact (confirmed in a real transcript under Claude
+# Code 2.1.337, which overturned an earlier note that a manual /compact might
+# not run it). It is the only hook that sets the rehydration flag.
 #
 # Strategy (since 2026-10-11 nothing large is injected; see the end of the script):
 # - Write the orientation to .agent/LOGS/rehydration-instructions.<sid>.md:
@@ -107,6 +109,14 @@ rm -f ".agent/LOGS/injected.${SID}.log" ".agent/LOGS/session-writes.${SID}.log" 
 # silence the hook for the rest of the session — the exact failure it exists to
 # prevent, reintroduced by its own success. Cleared here because this is the one
 # hook that runs at the cycle boundary.
+# Order matters for the rehydrate reminder: a Stop can run while this hook
+# does. First the old nag count goes and the grace window starts (so no
+# reminder re-creates the count), then the spent Stop-block marker goes, and
+# the new flag is published last (below). The other way round, a Stop between
+# the steps saw an old flag, an old count and no block marker, and spent the
+# new compaction's one block before its first reminder.
+rm -f ".agent/LOGS/.rehydrate-nagcount.${SID}" 2>/dev/null || true
+date +%s > ".agent/LOGS/.compact-ts.${SID}" 2>/dev/null || true
 rm -f ".agent/LOGS/.closeout-done.${SID}"       ".agent/LOGS/.closeout-blocked.${SID}"       ".agent/LOGS/.closeout-count.${SID}"       ".agent/LOGS/.rehydrate-nudge.${SID}"       ".agent/LOGS/.rehydrate-blocked.${SID}" 2>/dev/null || true
 
 WC_PATH="${SESSION_DIR}/WORKING_CONTEXT.md"
@@ -148,6 +158,28 @@ case "$WC_STATE" in
   *)     WC_WHY="This session has no working context yet" ;;
 esac
 
+FULL_CONTEXT_SIZE=$(wc -c < .agent/FULL_CONTEXT.md 2>/dev/null || echo "0")
+FULL_CONTEXT_SIZE=$(echo "$FULL_CONTEXT_SIZE" | tr -d ' ')
+FULL_CONTEXT_LINES=$(wc -l < .agent/FULL_CONTEXT.md 2>/dev/null || echo "0")
+FULL_CONTEXT_LINES=$(echo "$FULL_CONTEXT_LINES" | tr -d ' ')
+case "$FULL_CONTEXT_SIZE" in ''|*[!0-9]*) FULL_CONTEXT_SIZE=0 ;; esac
+case "$FULL_CONTEXT_LINES" in ''|*[!0-9]*) FULL_CONTEXT_LINES=0 ;; esac
+
+# --- Rehydration flag: one policy for every size ---
+# Published here, BEFORE the orientation below is built: this hook is the only
+# writer of the flag, so an unrelated read error while building the orientation
+# (an unreadable DECISIONS.md, a git failure) must not end the hook through the
+# error trap before the flag exists. It comes after the ordered resets above
+# (nag count and grace window, then the spent Stop-block marker).
+# Pending unless the WORKING_CONTEXT is fresh (newer than every event and
+# register; then /rehydrate is optional and nothing reminds). An empty .agent/ always needs the
+# recording steps, so the bootstrap case never counts as fresh.
+if [ "$FULL_CONTEXT_LINES" -gt 10 ] && [ "$WC_FRESH" -eq 1 ]; then
+  rm -f ".agent/LOGS/.needs-rehydration.${SID}" 2>/dev/null || true
+else
+  echo 0 > ".agent/LOGS/.needs-rehydration.${SID}" 2>/dev/null || true
+fi
+
 # --- Read structured files (capped by bytes; they go into the orientation file
 # below, which Claude reads on demand — NOT into the hook output, see the end
 # of this script). DECISIONS
@@ -174,9 +206,10 @@ _cap_inline() {
     "$max_bytes" "$size" "$total_lines" "$path"
   tail -c "$max_bytes" "$path"
 }
-DECISIONS=$(_cap_inline .agent/DECISIONS.md 8192)
-TASKS=$(_cap_inline .agent/TASKS.md 6144)
-LESSONS=$(_cap_inline .agent/LESSONS.md 6144)
+# Best-effort: an unreadable register leaves a placeholder, never the error trap.
+DECISIONS=$(_cap_inline .agent/DECISIONS.md 8192 2>/dev/null) || DECISIONS="(unreadable: .agent/DECISIONS.md)"
+TASKS=$(_cap_inline .agent/TASKS.md 6144 2>/dev/null) || TASKS="(unreadable: .agent/TASKS.md)"
+LESSONS=$(_cap_inline .agent/LESSONS.md 6144 2>/dev/null) || LESSONS="(unreadable: .agent/LESSONS.md)"
 
 # --- Inline /catchup: git state + pre-compact WORKING_CONTEXT (if any) ---
 # Folding catchup into the hook means post-compact Claude only has to run
@@ -208,10 +241,6 @@ ${OLD_WC_BODY}"
 fi
 
 # --- Check FULL_CONTEXT.md size ---
-FULL_CONTEXT_SIZE=$(wc -c < .agent/FULL_CONTEXT.md 2>/dev/null || echo "0")
-FULL_CONTEXT_SIZE=$(echo "$FULL_CONTEXT_SIZE" | tr -d ' ')
-FULL_CONTEXT_LINES=$(wc -l < .agent/FULL_CONTEXT.md 2>/dev/null || echo "0")
-FULL_CONTEXT_LINES=$(echo "$FULL_CONTEXT_LINES" | tr -d ' ')
 
 echo "FULL_CONTEXT: ${FULL_CONTEXT_SIZE} bytes, ${FULL_CONTEXT_LINES} lines" >&2
 
@@ -332,18 +361,6 @@ ${TASKS}
 ${LESSONS}
 
 ${OLD_WC}"
-fi
-
-# --- Rehydration flag: one policy for every size ---
-# Pending unless the WORKING_CONTEXT is fresh (newer than every event and
-# register; then /rehydrate is optional and nothing reminds). An empty .agent/ always needs the
-# recording steps, so the bootstrap case never counts as fresh. The nag count
-# restarts with each compaction.
-rm -f ".agent/LOGS/.rehydrate-nagcount.${SID}" 2>/dev/null || true
-if [ "$FULL_CONTEXT_LINES" -gt 10 ] && [ "$WC_FRESH" -eq 1 ]; then
-  rm -f ".agent/LOGS/.needs-rehydration.${SID}" 2>/dev/null || true
-else
-  echo 0 > ".agent/LOGS/.needs-rehydration.${SID}" 2>/dev/null || true
 fi
 
 # --- Record cooldown for proactive compaction ---

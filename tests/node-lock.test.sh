@@ -37,6 +37,7 @@ STUB
 cat > "$B/tmux" <<'STUB'
 #!/bin/bash
 "$MEGAVIBE_NODE_TEST_BIN/spawn" tmux
+ls "$TMPDIR"/megavibe-node.* >> "$HOME/tmpseen" 2>/dev/null
 [ "${CLI_NO_PA:-}" != 1 ] || [ "$1" != has-session ] || exit 1
 case "$1" in
   list-windows) echo fixture ;;
@@ -55,7 +56,7 @@ chmod +x "$B"/*
 export MEGAVIBE_NODE_TEST_BIN="$B" PATH="$B:/usr/bin:/bin:/usr/sbin:/sbin"
 fresh() {
   export HOME="$T/home-$1" MEGAVIBE_HOME="$T/home-$1/install" CLAUDE_CONFIG_DIR="$T/home-$1/config"
-  N="$MEGAVIBE_HOME/node"
+  N="$MEGAVIBE_HOME/node"; export TMPDIR="$HOME/tmpdir"; mkdir -p "$TMPDIR"
   mkdir -p "$N" "$MEGAVIBE_HOME/scripts" "$HOME/.local/bin" "$CLAUDE_CONFIG_DIR"
   cp "${NODE_UNDER_TEST:-$REPO/template/node/node.sh}" "$N/node.sh"
   cp "$REPO/scripts/git-size-guard.py" "$MEGAVIBE_HOME/scripts/"
@@ -250,7 +251,7 @@ check 'failure file permissions are owner-only' 'perl -e '\''exit(((stat $ARGV[0
 touch "$HOME/short"; node
 check 'next failure replaces previous report and suppresses arbitrary values before writing' 'grep -qx "exit status: 23" "$F" && grep -q "age is not installed" "$F" && grep -q "unrecognized diagnostic" "$F" && ! grep -q EXAMPLE_80 "$F" && ! grep -R -q EXAMPLE_VALUE "$N"'
 touch "$HOME/succeed"; node
-check 'success removes failure report and scratch stderr files' '[ ! -e "$F" ] && ! compgen -G "$N/.secret-stderr.*" >/dev/null'
+check 'success removes failure report and scratch stderr files' '[ ! -e "$F" ] && ! compgen -G "$TMPDIR"/megavibe-node.* >/dev/null'
 rm "$HOME/succeed"; node
 rm "$N/pa.on"; node
 check 'removing pa.on after a failed sync removes the stale failure report' '[ "$RC" = 0 ] && [ ! -e "$F" ]'
@@ -287,7 +288,7 @@ STUB
 chmod +x "$HOME/.local/bin/secret"
 start=$(seconds); node; end=$(seconds)
 check 'secret capture returns at the helper deadline despite a child holding stderr' 'within_bound "$start" "$end" && [ "$RC" = 0 ] && kill -0 "$(head -1 "$HOME/children")"'
-check 'timed-out sync writes filtered partial diagnostics and alarm exit status' 'grep -qx "exit status: 142" "$N/secret-sync-failed.txt" && grep -q "age is not installed" "$N/secret-sync-failed.txt" && ! compgen -G "$N/.secret-stderr.*" >/dev/null'
+check 'timed-out sync writes filtered partial diagnostics and alarm exit status' 'grep -qx "exit status: 142" "$N/secret-sync-failed.txt" && grep -q "age is not installed" "$N/secret-sync-failed.txt" && ! compgen -G "$TMPDIR"/megavibe-node.* >/dev/null'
 check 'secret descendant cannot retain lock after timed-out capture' 'free_lock'
 rm "$N/pa.on"
 start=$(seconds); node; end=$(seconds)
@@ -298,7 +299,7 @@ check 'next run works while the secret descendant is alive' 'within_bound "$star
 # substitution pipe. On old code bounded_output is absent: bounded reproduces it.
 fresh stdout-descendant
 short_bound
-sed -n '/^bounded()/,/^restart_note()/p' "$N/node.sh" | sed '$d' > "$HOME/bounds.sh"
+awk '/^bounded\(\)/ { p = 1 } /^restart_note\(\)/ { exit } p { print } p && /^\)$/ { exit }' "$N/node.sh" > "$HOME/bounds.sh"
 cat > "$HOME/output-helper" <<'STUB'
 #!/bin/bash
 : > "$HOME/helper-created"
@@ -316,7 +317,7 @@ for mode in exit timeout; do
   expected=23; [ "$mode" != timeout ] || expected=142
   check "stdout capture: $mode preserves output/status without waiting for descendants" 'within_bound "$start" "$end" && [ "$rc" = "$expected" ] && [ "$value" = partial-output ]'
 done
-check 'stdout capture removes temporary files' '! compgen -G "$N/.bounded-output.*" >/dev/null'
+check 'stdout capture removes temporary files' '! compgen -G "$TMPDIR/megavibe-node.*" >/dev/null'
 check 'stdout capture preserves the helper umask (including for new tmux sessions)' 'perl -e '\''exit(((stat $ARGV[0])[2] & 0777) != 0644)'\'' "$HOME/helper-created"'
 
 # CLI paths: real scratch repositories, with a wrapper that checks *every* fd
@@ -380,6 +381,54 @@ GIT_FAIL_VERB=fetch ctl memory clone "$origin"
 check 'CLI clone preserves failure and removes half-made repo in worker EXIT cleanup' '[ "$RC" = 1 ] && [ ! -e "$MEGAVIBE_HOME/personal/.git" ] && grep -q "half-made repo" "$HOME/cli.stderr" && [ ! -e "$HOME/leaked" ] && free_lock'
 rm "$B/git"
 unset CLI_NO_PA
+
+# A lock-only note left by a stuck contender must vanish on the next run, not turn into a
+# permanent note carrying just a sync status.
+fresh stale-note
+printf 'Node lock: held\n' > "$N/restart-note.txt"
+node
+check 'a lock-only note is removed, not kept with a sync status' '[ ! -e "$N/restart-note.txt" ]'
+printf 'back after 99 min (x)\nNode lock: held\n' > "$N/restart-note.txt"
+node
+check 'a note with restart details keeps them and gains the sync status' 'grep -q "^back after 99 min" "$N/restart-note.txt" && grep -q "^Secret sync succeeded since start:" "$N/restart-note.txt" && ! grep -q "^Node lock:" "$N/restart-note.txt"'
+
+# Captures live under TMPDIR, are seen there during a run and are gone after it. A run deletes nothing
+# in the node folder, whatever the names of the old files there.
+fresh captures
+: > "$HOME/tmpseen"
+for f in .bounded-output.Ab12_x .secret-stderr.Cd34_y restart-note.txt.Ef56_z restart-note.txt.backup; do : > "$N/$f"; touch -t 202001010000 "$N/$f"; done
+node
+check 'captures are created under TMPDIR during a run' '[ -s "$HOME/tmpseen" ]'
+check 'no captures remain after a normal run' '! compgen -G "$TMPDIR/megavibe-node.*" >/dev/null'
+check 'a run deletes nothing in the node folder' '[ -e "$N/.bounded-output.Ab12_x" ] && [ -e "$N/.secret-stderr.Cd34_y" ] && [ -e "$N/restart-note.txt.Ef56_z" ] && [ -e "$N/restart-note.txt.backup" ]'
+# A status-only note (left by an earlier version) is removed, not refreshed.
+fresh status-only
+printf 'Secret sync succeeded since start: no (sync disabled or tool unavailable)\n\n' > "$N/restart-note.txt"
+node
+check 'a status-only note is removed' '[ ! -e "$N/restart-note.txt" ]'
+
+# log_once: the cooldown starts only after a successful append, the stamp inode is never removed,
+# and without a usable stamp the line still reaches an existing log.
+fresh once-stamp
+awk '/^log_once\(\)/ { p = 1 } p { print } p && /^}$/ { exit }' "$N/node.sh" > "$HOME/log-once.sh"
+once() { /bin/bash -c 'N="$MEGAVIBE_HOME/node"; source "$HOME/log-once.sh"; log_once tempfile "$1"' once "$1"; }
+mkdir "$N/node.log"
+once first
+check 'a failed log write keeps the stamp inode' '[ -e "$N/.once-tempfile" ]'
+rm -r "$N/node.log"
+once second
+check 'the diagnostic is logged once logging works again' 'grep -q second "$N/node.log"'
+once third
+check 'the cooldown applies after a successful append' '! grep -q third "$N/node.log"'
+rm -f "$N/.once-tempfile"; : > "$N/node.log"
+chmod 555 "$N"
+once fourth
+chmod 755 "$N"
+check 'without a creatable stamp the line still goes to an existing log' 'grep -q fourth "$N/node.log" && [ ! -e "$N/.once-tempfile" ]'
+rm -f "$N/node.log"; chmod 555 "$N"
+once fifth
+chmod 755 "$N"
+check 'without a stamp or a log nothing is created' '[ ! -e "$N/node.log" ]'
 
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

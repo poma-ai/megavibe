@@ -99,6 +99,19 @@ operational-boundaries section and is not a rung.
 
 The ladder runs after you understand the problem, not instead of it.
 
+**In a plan you already write, state the unverified assumptions** that would
+change the implementation or how it is checked. No checklist of the obvious.
+
+**Match nearby conventions** (naming, quoting, comments, error handling) where
+they satisfy the project's rules and the required behaviour; an explicit rule
+wins over a local habit.
+
+**Remove what this change demonstrably made unused, within the task's
+authorized scope.** Check indirect callers and keep supported interfaces (a CLI
+flag, an exported name) even when nothing in the repo calls them, unless the
+task explicitly changes them. Report incidental dead code, and cleanup that is
+uncertain or outside the task's scope.
+
 **A bug report names a symptom, not the cause.** Check the other callers of what
 you are about to change. If they share the defect, it belongs in the shared
 function once rather than in the one path the report happened to name. If that

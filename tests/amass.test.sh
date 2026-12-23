@@ -578,7 +578,7 @@ for doc in help readme; do
   check "$doc explains provider routing, full model ids and unknown comparative precision" 'grep -q -- "--provider" "$T/doc" && grep -q "gpt-5.6-luna" "$T/doc" && grep -q "gpt-6-luna" "$T/doc" && grep -q "headroom" "$T/doc" && grep -qE "unknown until compared|not a settled ranking" "$T/doc"'
 done
 
-# 12. Mixed runs: both providers in one run, split inversely to the projected usage.
+# 12. Legacy batch split: both providers in one run, weighted inversely to projected usage.
 ncl() { ls -d "$FAKE_LOG"/call_*/apikey 2>/dev/null | wc -l | tr -d ' '; }
 ncx() { ls -d "$FAKE_LOG"/call_*/output 2>/dev/null | wc -l | tr -d ' '; }
 splitline() { "$AM" run --out "$T/sl-unused" --no-lens --whole "$1" --dry-run "${@:2}" "$T/a.txt" 2>&1 | grep '^split:'; }

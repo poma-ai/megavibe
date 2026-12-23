@@ -11,7 +11,7 @@
 #           is what keeps an unattended session alive; a warning here goes to the user NOW
 #   sessions: `sessions.sh --status` (live sessions whose launcher session ended; pids only), silent when none
 #   usage:  both subscriptions' weekly windows (N% used, the projection for the end of
-#           the window, time to reset) and `usage-route.sh balance` when it has a preference
+#           the window, time to reset) and the per-unit pick (`usage-route.sh pick`)
 #   github: per repo, inside the window: PRs updated (author named; your own PRs left out),
 #           review requests addressed to you (always listed while open), reviews and issue /
 #           review comments by others. [bot] accounts left out; TICK_PEOPLE marked "!".
@@ -167,11 +167,17 @@ fi
 # --- usage ------------------------------------------------------------------
 UR="$SELF_DIR/usage-route.sh"; [ -f "$UR" ] || UR="$MV/scripts/usage-route.sh"
 if [ -f "$UR" ]; then
-  fmt_status() {   # $1 label, $2 combined status/pace snapshot, $3 forecast %, $4 spare points (usage-route.sh forecast)
+  fmt_status() {   # $1 label, $2 combined status/pace snapshot, $3 forecast and budget record
     local b u p r s _ lp rate rp; IFS='|' read -r b u p r s _ _ _ _ lp rate rp _ <<<"$2"
     [ -n "$u" ] || { printf '%s: no reading' "$1"; return; }
+    local fu fc points days daily quality freshness
+    IFS='|' read -r _ fu _ fc _ _ _ _ points days daily quality freshness _ <<<"$3"
+    [[ "$fu" =~ ^[0-9]+([.][0-9]+)?$ ]] && u=$fu
     printf '%s %s%% used' "$1" "$u"
-    [[ "$3" =~ ^[0-9]+([.][0-9]+)?$ ]] && printf ' (recent-pace forecast ~%s%% by week end, spare %s pts to %s%%)' "${3%%.*}" "${4%%.*}" "${MEGAVIBE_USAGE_TARGET:-95}"
+    if [ "$freshness" = fresh ]; then
+      LC_ALL=C awk -v p="$points" -v t="${MEGAVIBE_USAGE_TARGET:-95}" -v d="$days" -v a="$daily" 'BEGIN { printf "; %.2f points to %s%%, %.2f days left, %.2f points/day before reserve", p, t, d, a }'
+    else printf ' [budget unavailable]'; fi
+    [[ "$fc" =~ ^[0-9]+([.][0-9]+)?$ ]] && printf ' (forecast ~%s%% [%s; advisory only])' "$fc" "$quality"
     if [ -n "$p" ]; then printf ' (linear estimate ~%s%% by week end)' "$p"
     elif [ -n "$lp" ]; then printf ' [linear estimate ~%s%%]' "${lp%%.*}"
     else printf ' [linear estimate unavailable]'; fi
@@ -184,11 +190,12 @@ if [ -f "$UR" ]; then
   }
   cl=$(MEGAVIBE_ROUTER_PROVIDER=claude bash "$UR" status-pace --peek 2>/dev/null)
   cx=$(MEGAVIBE_ROUTER_PROVIDER=codex bash "$UR" status-pace --peek 2>/dev/null)
-  bal=$(bash "$UR" balance --peek 2>/dev/null); pref="${bal%%|*}"
-  IFS='|' read -r _ _ _ cff cfs _ <<<"$(MEGAVIBE_ROUTER_PROVIDER=claude bash "$UR" forecast 2>/dev/null)" || true
-  IFS='|' read -r _ _ _ xff xfs _ <<<"$(MEGAVIBE_ROUTER_PROVIDER=codex bash "$UR" forecast 2>/dev/null)" || true
-  line="usage: $(fmt_status Claude "$cl" "${cff:-}" "${cfs:-}") | $(fmt_status Codex "$cx" "${xff:-}" "${xfs:-}")"
-  case "$pref" in claude|codex) line="$line | lean optional work on $pref" ;; esac
+  pick=$(bash "$UR" pick --peek 2>/dev/null); pref="${pick%% *}"
+  cff=$(MEGAVIBE_ROUTER_PROVIDER=claude bash "$UR" forecast 2>/dev/null)
+  xff=$(MEGAVIBE_ROUTER_PROVIDER=codex bash "$UR" forecast 2>/dev/null)
+  line="usage: $(fmt_status Claude "$cl" "${cff:-}") | $(fmt_status Codex "$cx" "${xff:-}")"
+  # the per-unit pick (usage-route.sh pick): the side and its rule, without the figures already on the line
+  case "$pref" in claude|codex) why="${pick#* }"; line="$line | pick: $pref (${why%% (*})" ;; esac
   say "$line"
 fi
 

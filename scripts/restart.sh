@@ -12,6 +12,25 @@ owner=${MEGAVIBE_RESTART_OWNER:-}
 exec 3>&2
 [ "$mode" != capture ] || exec 2>/dev/null
 valid_id() { [[ "$1" =~ ^[A-Za-z0-9-]{1,64}$ ]]; }
+# Whether a process is Claude: 0 = Claude, 1 = not Claude, 2 = cannot tell (a process ps cannot read, or a node or
+# version-named process without a claude launcher or cli.js in its arguments): the caller stops there, so a hook can
+# never climb past a nested Claude to its parent's request.
+is_claude() {
+  local c a
+  c=$(ps -o comm= -p "$1" 2>/dev/null) && [ -n "$c" ] || return 2   # cannot look: no owner (fails closed)
+  c=${c##*/}
+  [ "$c" = claude ] && return 0
+  # A native install running under its version's file name (2.1.337), or node running Claude Code: the claude launcher
+  # or cli.js is in its arguments, matched by the end of its path (paths may contain spaces; node options may take
+  # values). A wrong match fails closed: ownership still needs the recorded pid. Anything else of these two kinds stops
+  # the walk, so a hook in a nested Claude never reaches its parent's request.
+  if [ "$c" = node ] || [[ "$c" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+    a=$(ps -o args= -p "$1" 2>/dev/null) || return 2
+    [[ "$a" =~ (/claude|/claude-code/cli\.js)($|[[:space:]]) ]] && return 0
+    return 2
+  fi
+  return 1
+}
 notice() {
   if valid_id "$sid"; then
     printf 'megavibe restart: skipped: %s; start by hand: megavibe --resume %s (capture retained).\n' "$1" "$sid" >&3
@@ -19,7 +38,60 @@ notice() {
     printf 'megavibe restart: skipped: %s; start by hand: megavibe --resume and select the conversation (capture retained).\n' "$1" >&3
   fi
 }
-case "$mode" in request|capture|complete|cancel|replace|show|active) ;; *) exit 2 ;; esac
+if [ "$mode" = tasks ] && ! command -v jq >/dev/null 2>&1; then
+  echo 'Registry unavailable; running tasks unknown (jq unavailable).'
+  exit 0
+fi
+# Both preview forms use the same output limit. The snapshot stays on disk.
+preview_tasks() {
+  local snapshot=".agent/LOGS/.restart-tasks.$sid.json" source=stop rendered
+  local recorded=".agent/LOGS/.bg-tasks.$sid.jsonl"
+  # Bash 3.2 compares mtimes at whole-second precision. A tie cannot prove
+  # the Stop snapshot is newer: prefer the conservative tool observation.
+  if { [ ! -e "$snapshot" ] && [ ! -L "$snapshot" ]; } ||
+     { [ -f "$recorded" ] && [ ! -L "$recorded" ] && ! [ "$snapshot" -nt "$recorded" ]; }; then
+    snapshot="$recorded"
+    source=tool
+  fi
+  if [ ! -f "$snapshot" ] || [ -L "$snapshot" ] ||
+     { [ "$source" = tool ] && [ ! -s "$snapshot" ]; }; then
+    echo 'Registry unavailable; running tasks unknown.'
+    return
+  fi
+  if rendered=$(jq -ers --arg source "$source" '
+    (if $source == "tool" then .
+     elif length == 1 and (.[0] | type == "array") then .[0]
+     else error("invalid task snapshot") end) |
+    if any(.[]; type != "object") then error("invalid task record") else . end |
+    "\(length) running tasks last observed (expected to end with the session).",
+    (.[:8][] |
+      (.id | tostring | .[:128] | gsub("[^A-Za-z0-9_-]"; "?")) as $id |
+      ((.started // .startTime) | if type == "number" then tostring | .[:32] else "unknown" end) as $start |
+      ((.path // .outputFile) |
+        if type == "string" and startswith("/") and
+          (test("(?i)key|token|secret|password|auth|bearer|://|[[:cntrl:]]") | not)
+        then .[:96] else "[omitted]" end) as $path |
+      "- \($id), start: \($start), output: \($path)")
+  ' "$snapshot" 2>/dev/null); then
+    printf '%s\nSnapshot: %s\n' "$rendered" "$snapshot"
+  else
+    printf 'Registry unreadable; running tasks unknown. Snapshot: %s\n' "$snapshot"
+  fi
+}
+case "$mode" in
+  tasks)
+    case "${3:-}" in ''|full|--full) ;; *) exit 2 ;; esac
+    [ "$#" -le 3 ] || exit 2
+    if [ "$sid" = --full ]; then sid=''; fi
+    if [ -n "$sid" ]; then
+      valid_id "$sid" && [ -d .agent ] || exit 1
+      preview_tasks
+      exit 0
+    fi
+    ;;
+  request|capture|complete|cancel|replace|show|active) ;;
+  *) exit 2 ;;
+esac
 # The nearest registered process wins even when its session ID differs. Never
 # climb past a child Claude to claim its parent's request, including after /clear.
 pid=''; current_sid=''
@@ -29,13 +101,34 @@ if [ "$mode" != complete ] && [ "$mode" != replace ]; then
     [[ "$p" =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] || break
     if [ -f "$REG/$p.json" ]; then
       pid=$p
-      current_sid=$(jq -r '.sessionId // empty' "$REG/$p.json")
+      current_sid=$(jq -r '.sessionId // empty' "$REG/$p.json" 2>/dev/null) || {
+        [ "$mode" = tasks ] || exit 1
+        current_sid=''
+      }
       break
+    fi
+    # Claude Code writes its registry entry after the SessionStart hooks and removes
+    # it before the SessionEnd hooks (measured on 2.1.337), so the hooks' own Claude
+    # process has none: it is the nearest Claude by executable, and its conversation
+    # is the one the hook was given. /clear is still cancelled by its end reason.
+    if [ "$mode" = capture ] || [ "$mode" = show ] || [ "$mode" = tasks ]; then
+      rc=0; is_claude "$p" || rc=$?
+      if [ "$rc" = 0 ]; then pid=$p; current_sid=$sid; break; fi
+      [ "$rc" = 1 ] || break   # an unidentifiable node process: no owner (fails closed)
     fi
     p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ') || break
   done
 else
   pid=$supplied_pid
+fi
+if [ "$mode" = tasks ]; then
+  sid=$current_sid
+  if valid_id "$sid" && [ -d .agent ]; then
+    preview_tasks
+  else
+    echo 'Registry unavailable; running tasks unknown (current session ID could not be established).'
+  fi
+  exit 0
 fi
 if [ "$mode" = request ]; then
   sid=${sid:-$current_sid}
@@ -47,9 +140,18 @@ if [ "$mode" = request ]; then
      [ "$(ps -o ppid= -p "$pid" | tr -d ' ')" != "$wrapper" ]; then
     notice 'owning launcher or Claude process unavailable'; exit 1
   fi
+  # An optional switch (MEGAVIBE_SWITCH_MODEL, MEGAVIBE_SWITCH_EFFORT from /megavibe-restart --model/--effort): the
+  # launcher resumes with that model and effort, compacting first with the old model when the model changes.
+  sw_model=${MEGAVIBE_SWITCH_MODEL:-}; sw_effort=${MEGAVIBE_SWITCH_EFFORT:-}
+  if [ -n "$sw_model" ] && ! [[ "$sw_model" =~ ^[a-z0-9][a-z0-9.-]{0,63}(\[1m\])?$ ]]; then
+    notice "model '$sw_model' is not a model name (like sonnet or claude-sonnet-5-5)"; exit 1
+  fi
+  case "$sw_effort" in ''|low|medium|high|xhigh|max) ;; *) notice "effort '$sw_effort' is not low, medium, high, xhigh or max"; exit 1 ;; esac
   generation=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   record=$(jq -nc --arg g "$generation" --arg w "$owner" --arg wp "$wrapper" --arg p "$pid" --arg s "$sid" \
-    '{generation:$g, wrapper:$w, wrapperPid:$wp, claudePid:$p, sessionId:$s, state:"armed", replacementPid:null}')
+    --arg m "$sw_model" --arg e "$sw_effort" \
+    '{generation:$g, wrapper:$w, wrapperPid:$wp, claudePid:$p, sessionId:$s, state:"armed", replacementPid:null}
+     + (if $m == "" and $e == "" then {} else {switch: {model: (if $m == "" then null else $m end), effort: (if $e == "" then null else $e end)}} end)')
 else
   [ -n "$marker" ] && [ -f "$marker" ] || exit 1
   record=$(cat "$marker")

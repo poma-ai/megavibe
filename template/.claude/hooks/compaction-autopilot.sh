@@ -92,7 +92,9 @@ case "$REMIND_EVERY" in ''|*[!0-9]*) REMIND_EVERY=25 ;; esac
 # threshold. Rehydrate wins: when its Stop block fires, this hook does nothing
 # else on that event.
 #
-# on-compact.sh sets .needs-rehydration when the working context is stale;
+# on-compact.sh (SessionStart:compact) sets .needs-rehydration when the working
+# context is stale; it is the only writer, because PreCompact also fires for a
+# compaction that fails or is cancelled;
 # log-tool-event.sh clears it the moment WORKING_CONTEXT.md is written. So the
 # flag being gone is proof the work happened, not a promise that it will.
 REHYDRATE_FLAG="${LOGDIR}/.needs-rehydration.${SID}"
@@ -123,9 +125,8 @@ fi
 
 # Already closed out this fill cycle: ongoing refreshes follow the protocol;
 # no further close-out reminders or Stop blocks are needed. (After the
-# rehydrate block on purpose: a stale .closeout-done from before a manual
-# /compact, which on-compact.sh may not see, must not swallow the rehydrate
-# escalation.)
+# rehydrate block on purpose: a stale .closeout-done from an earlier fill
+# cycle must not swallow the rehydrate escalation.)
 [ -f "$DONE_FLAG" ] && exit 0
 
 # --- measure, fresh, every time -------------------------------------------

@@ -6,41 +6,44 @@
 #   usage-route.sh band       just the band name (over | normal | under)
 #   usage-route.sh codex      the same line for Codex: band||effort|reason (effort is always empty: reviews use the config's own)
 #   usage-route.sh codex-band just the Codex band name
-#   usage-route.sh balance    one line: prefer|sentence — which subscription optional work (digests, exploration,
-#                             second opinions) should lean on; prefer is claude, codex or - (no preference)
-#                             decided on each side's effective projection: the router projection, else the straight-line
-#                             estimate (from 5% of the window), else the used percent; a side at 85 or more is never leaned on
+#   usage-route.sh pick       one line: `claude|codex <reason>` — which subscription the next unit of work goes to (rule at
+#                             pick_line below); `- <reason>` only when neither side has a fresh weekly reading
+#   usage-route.sh balance    one line: prefer|sentence — the pick worded for optional work (digests, exploration,
+#                             second opinions); prefer is - only when neither side is readable. When the picked side
+#                             has no room either, the sentence says to defer optional work
 #   usage-route.sh status     band|used|proj|rem|stale|reason for the weekly window of $MEGAVIBE_ROUTER_PROVIDER (claude, default, or codex)
 #   usage-route.sh pace       provider|used|elapsed_pct|linear_proj|recent_pts_per_day|recent_proj|remaining_days
 #                             display only; linear from 5% elapsed, recent from samples within the last 6h that span at least 2h
-#   usage-route.sh forecast   provider|used|fc_pace_per_h|forecast|spare|spend_per_h|basis|forecast_7d (see below; read-only)
+#   usage-route.sh forecast   provider|used|fc_pace_per_h|forecast|spare|spend_per_h|basis|forecast_7d|points_left|days_left|points_per_day|quality|freshness|five_hour_used|five_hour_freshness (read-only)
 #     --peek --credit-display adds a labelled credit-deadline forecast when available.
 #   usage-route.sh status-pace internal: status fields followed by pace fields from one history snapshot
 #   usage-route.sh windows    which Claude windows Claude Code reports (five_hour / seven_day), from the statusline's key-name record
 #   usage-route.sh sprint     provider|state|hours_left|used|forecast|spare|spend_per_h|basis|reason|five_hour_projected (end-of-window sprint, see below; read-only)
 #   usage-route.sh sprint-advice  one sentence per subscription in the sprint state (Claude, then Codex), else nothing
+#   usage-route.sh redeemed [epoch]  record a redeemed reset credit (MEGAVIBE_ROUTER_PROVIDER picks claude or codex); see README
 #   usage-route.sh sprint-render  the same sentences from sprint rows read on stdin (no second read of the history)
 #
-# Recent-pace forecast (added 2026-11-22, reworked 2026-11-24; extra trailing fields, nothing existing changed):
-# pace is a property of time, not of the weekly window: the use over the trailing 6, 24 and 168 hours, summed across
-# resets, so it exists from the first minute of a window. Per weekly window the use is (highest reading up to now) minus
-# (highest reading before the horizon began); a window that began inside the horizon counts from 0 (after a reset the new
-# reading is the use since it). Row-to-row changes are never summed: readings come from several sessions and lag by a
-# point, which inflates such a sum several times over. Forecast pace = 0.6 x the 6 h + 0.4 x the 24 h pace (basis 6h+24h,
-# 6h, 24h), else the 7-day pace (7d), else the window average (week, one reading only); forecast = used + pace x hours left;
-# spare = target - forecast (target 95, MEGAVIBE_USAGE_TARGET); spend = points per hour that would reach the target exactly;
-# the last field is the forecast at the 7-day pace. Unknown only with no history, no window or a stale newest reading.
-# A stretch with no rows is a stretch with no session open, not evidence of uniform use: the pace is the use over the horizon
-# (or since the window start), a gap is not guessed at, and a pace needs a span of at least an hour. Windows that overlap the
-# selected one (a second account's rows in the same file) are not summed in; so is the old window after an early or
-# unscheduled reset whose resets_at is still ahead (errs low, only the week after such a reset). Known gaps: reset stamps
-# jittering by more than 3 minutes, or chained across the boundary of two windows, can split or merge windows.
+# Forecast (added 2026-11-22, reworked 2026-11-24; the ordinary forecast reworked again to elapsed days; extra trailing fields,
+# nothing existing changed). Ordinary forecast: consumption divided by elapsed days of the selected window (one-hour denominator floor),
+# projected through the time left. Redemption marks retain their segmentation and accepted post-credit readings.
+# The first eight fields retain their meanings: pace/hour, forecast = used + pace * hours_left,
+# spare = target - forecast (target 95, MEGAVIBE_USAGE_TARGET), spend/hour = actual points left / hours_left,
+# basis = elapsed-window, and forecast_7d = the trailing seven-day estimate.
+# Appended budget: max(0, target - actual_used), days until reset, and points/day, unrounded and before reserve.
+# Budget needs fresh actual data, independently of pace history. Quality: unreliable-early-window during the first
+# 24 elapsed hours of a scheduled window, estimate later, unavailable on invalid forecast inputs. Marks and observed
+# overlapping earlier windows indicate restarts; absent that evidence, the scheduled start is reset minus seven days.
+# Freshness: fresh or unavailable for the weekly budget; fresh, stale or missing for the five-hour reading.
+# These are shared account budgets. Balance, tick and the hook lead with actual usage and the daily budget.
+# Sprint keeps the recent-pace blend: 0.6 * trailing 6h + 0.4 * trailing 24h, else 6h, 24h, 7d or window average.
+# Trailing use sums window peaks minus baselines across resets, never row-to-row changes from lagging sessions.
+# Reset stamps within three minutes are grouped; overlapping windows are excluded from trailing sums.
 # SHORTCUT: the history is the last 5000 rows (about 7 days at one row per two minutes; denser logs keep less). The Codex
 # history is a time-bucketed sample of the last 8 days of rollout files under a byte and time budget (see _rollout_sample),
 # so a heavy account loses resolution, not the baselines; the 2-minute Codex cache (15 s when empty) can hold a figure from before
 # the newest reading. The forecast is clipped at 999.
-# The bands still decide on the straight-line projection (hysteresis and the `under` guard were tuned on it); balance
-# and the advisory use the forecast. Reported by the `forecast` mode only: status and pace lines are byte-identical.
+# The bands still decide on the straight-line projection (hysteresis and the `under` guard were tuned on it); pick and
+# balance use actual daily budgets. Status and pace retain their field contracts.
 #
 #
 # End-of-window sprint (added 2026-11-23; advice only, no band, launch or balance decision reads it): quota left at a
@@ -99,15 +102,15 @@ MV="${MEGAVIBE_HOME:-$HOME/.megavibe}"
 FILE="${MEGAVIBE_USAGE_FILE:-$MV/usage/claude.jsonl}"
 STATE="${MEGAVIBE_USAGE_STATE:-$MV/usage/route-state.json}"
 NOW="${MEGAVIBE_NOW:-$(date +%s 2>/dev/null)}"
-SETTINGS="${MEGAVIBE_USER_SETTINGS:-$HOME/.claude/settings.json}"
+SETTINGS="${MEGAVIBE_USER_SETTINGS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json}"
 UP="${MEGAVIBE_ROUTER_UP:-opus}"
 MODE="${1:-claude}"; PEEK=0; [ "${2:-}" = "--peek" ] && PEEK=1   # --peek: report, never advance the hysteresis state
 CREDIT_DISPLAY=0
 if [ "$MODE" = forecast ]; then
   for opt in "${@:2}"; do [ "$opt" != --credit-display ] || CREDIT_DISPLAY=1; done
 fi
-case "$MODE" in pace|forecast|sprint|sprint-advice) PEEK=1 ;; esac   # display must never update routing state or trim history
-FCMODE=0; case "$MODE" in forecast|sprint) FCMODE=1 ;; esac          # modes that read the long history a forecast needs
+case "$MODE" in pace|forecast|sprint|sprint-advice|pick) PEEK=1 ;; esac   # display must never update routing state or trim history
+FCMODE=0; case "$MODE" in forecast|sprint|redeemed) FCMODE=1 ;; esac          # modes that sample the longer Codex rollout history
 FSTALE=""; SPRINT_BURST=0                                            # set by sprint mode only, never taken from the environment
 SPRINT_FRESH=0; [ "$MODE" = sprint ] && [ "${_MEGAVIBE_SPRINT_FRESH:-}" = 1 ] && SPRINT_FRESH=1   # internal: sprint re-running itself past the Codex cache
 PROVIDER="${MEGAVIBE_ROUTER_PROVIDER:-claude}"; STALE=21600
@@ -124,6 +127,17 @@ if [ "$MODE" = windows ]; then   # which Claude windows Claude Code actually rep
 fi
 if [ "$PROVIDER" = codex ]; then
   FILE=""; STATE="${MEGAVIBE_CODEX_STATE:-$MV/usage/codex-route-state.json}"; STALE=86400
+fi
+# Redemption marks: one append-only line {"t": epoch, "pk": peak before it, "st": {session: its last value before it}} per redeemed reset credit, written by `megavibe usage redeemed`
+# (usage-route.sh redeemed [epoch]). A credit resets the weekly use but keeps the reset time, so without a mark the router
+# keeps the old peak until the week ends. A mark counts only inside the weekly window it falls in. No marks file: no change.
+MARKS_FILE="${MEGAVIBE_USAGE_MARKS:-$MV/usage/$PROVIDER-redeemed.jsonl}"
+MARKS='[]'
+if [ -f "$MARKS_FILE" ] && [ -r "$MARKS_FILE" ] && command -v jq >/dev/null 2>&1; then
+  MARKS=$(tail -n 2000 "$MARKS_FILE" 2>/dev/null | jq -cR 'fromjson? | select(type == "object" and (.t | type) == "number" and .t > 0 and .t < 100000000000) | {t, pk: (.pk | if type == "number" and . >= 0 and . <= 1000 then . else null end), st: (.st | if type == "object" then with_entries(select((.value | type) == "number")) else {} end)}' 2>/dev/null \
+    | jq -sc 'sort_by(.t) | reduce .[] as $m ([]; if length > 0 and $m.t - .[-1].t < 7200
+                then .[-1].pk = ([.[-1].pk, $m.pk] | map(numbers) | max) | .[-1].st = (if .[-1].st == {} then $m.st else .[-1].st end) else . + [$m] end)' 2>/dev/null) || MARKS='[]'   # marks within 2 h of an earlier one are that credit: earliest time, highest peak, the earliest mark's last-values (a session first seen after the credit is not stale)
+  [ -n "$MARKS" ] || MARKS='[]'
 fi
 
 # Codex rows in the history's shape ({t, sd:{p,r}, fh:{p,r}}) from the six (a time-bucketed sample for the forecast modes) most recently written rollout files
@@ -220,7 +234,7 @@ none() {   # no evidence: the normal band, in the shape of the mode asked for
     fresh=$(_MEGAVIBE_SPRINT_FRESH=1 MEGAVIBE_ROUTER_PROVIDER=codex bash "$0" sprint 2>/dev/null)
     case "$fresh" in codex\|*) printf '%s\n' "$fresh"; exit 0 ;; esac
   fi
-  case "$MODE" in advisory) ;; status-pace) printf 'normal||||||%s||||||\n' "$PROVIDER" ;; pace) printf '%s||||||\n' "$PROVIDER" ;; forecast) printf '%s|||||||\n' "$PROVIDER" ;; sprint) printf '%s|-||||||||\n' "$PROVIDER" ;; sprint-advice) ;; band|codex-band) echo normal ;; status) echo 'normal|||||' ;; balance) echo '-|' ;; *) printf 'normal|||\n' ;; esac
+  case "$MODE" in advisory) ;; status-pace) printf 'normal||||||%s||||||\n' "$PROVIDER" ;; pace) printf '%s||||||\n' "$PROVIDER" ;; forecast) printf '%s|||||||||||unavailable|unavailable||missing\n' "$PROVIDER" ;; sprint) printf '%s|-||||||||\n' "$PROVIDER" ;; sprint-advice) ;; band|codex-band) echo normal ;; status) echo 'normal|||||' ;; balance) echo '-|' ;; pick) echo '- no usage reading (jq or the clock unavailable)' ;; *) printf 'normal|||\n' ;; esac
   exit 0
 }
 # Pace has no routing fallback: without jq it is silent, and never blocks a caller.
@@ -272,42 +286,52 @@ TARGET=95; case "${MEGAVIBE_USAGE_TARGET:-}" in ""|*[!0-9]*|0*) ;; *) [ "${#MEGA
 # the sprint target is a whole number from 1 to 99, else 99; the sprint window a whole number of hours from 1 to 24, else 4
 STARGET=99; case "${MEGAVIBE_SPRINT_TARGET:-}" in ""|*[!0-9]*|0*) ;; *) [ "${#MEGAVIBE_SPRINT_TARGET}" -le 2 ] && STARGET=$MEGAVIBE_SPRINT_TARGET ;; esac
 SHOURS=4; case "${MEGAVIBE_SPRINT_HOURS:-}" in ""|*[!0-9]*|0*) ;; *) [ "${#MEGAVIBE_SPRINT_HOURS}" -le 2 ] && [ "$MEGAVIBE_SPRINT_HOURS" -le 24 ] && SHOURS=$MEGAVIBE_SPRINT_HOURS ;; esac
-# Forecast of the selected weekly window: pace|forecast|spare|spend_per_h|basis|forecast_7d (all empty when unknown).
-# Pace is a property of time, not of the window, so it exists from the first minute of a window: the used points of the
-# trailing H hours are summed across resets. Per weekly window: (highest reading up to now) minus (highest reading before the
-# horizon began); a window that began inside the horizon counts from 0. Row-to-row changes are never summed: readings come
-# from several sessions and lag by a point, which inflates such a sum several times over.
-# FSTALE (sprint mode) tightens how old the newest reading may be; TARGET is whatever the caller measures against.
+# Forecast prefix plus actual budget and quality fields; sprint returns only the original six-field payload.
+# Ordinary pace uses elapsed-window consumption; sprint preserves trailing horizons and burst checks.
+# FSTALE tightens sprint freshness; TARGET is whatever the caller measures against.
 emit_forecast() {
-  LC_ALL=C jq -r --argjson now "$NOW" --argjson stale "${FSTALE:-$STALE}" --argjson burst "${SPRINT_BURST:-0}" --argjson decision "$DECISION" --argjson target "$TARGET" '
+  LC_ALL=C jq -r --argjson now "$NOW" --argjson stale "${FSTALE:-$STALE}" --argjson burst "${SPRINT_BURST:-0}" --argjson decision "$DECISION" --argjson target "$TARGET" --argjson marks "$MARKS" '
     . as $all
     | def sec: if . > 100000000000 then . / 1000 else . end;
     def r1: . * 10 | round / 10 | if . == 0 then 0 else . end;
     $decision.wk as $w | ($decision.mx.sd.r // 0) as $reset
     | [ $all[] | select(type == "object")
         | select((.t | type) == "number" and (.sd.p? | type) == "number" and (.sd.r? | type) == "number")
-        | {t, p: .sd.p, r: (.sd.r | sec)}
+        | {t, p: .sd.p, r: (.sd.r | sec), sid: (.sid // "")}
         | select(.t > 0 and .t <= $now and .p >= 0 and .p <= 1000 and .r > 0 and .r <= $now + 608400) ] as $rowsA
     | ($rowsA | map(.r) | unique) as $ru
     | ($ru | reduce .[] as $x ({prev: null, rep: null, m: {}}; if .prev != null and $x - .prev <= 180 then .m[($x | tostring)] = .rep | .prev = $x else .rep = $x | .m[($x | tostring)] = $x | .prev = $x end) | .m) as $rkm   # chains of resets within 3 minutes of each other are one window
     | ($rowsA | map(. + {rk: $rkm[(.r | tostring)]})) as $rowsA
     | ($rkm[($reset | tostring)] // null) as $selk
     | ([ $rowsA[] | select((.r - $reset | fabs) <= 180 and .t >= $reset - 604800) ] | sort_by(.t)) as $rows
-    | if $w == null or ($rows | length) == 0 or $w.stale or $reset <= $now or $reset > $now + 604800 + 600 or $now - ($rows | last | .t) > $stale then "|||||"
+    # the latest redemption mark of the selected window: the sprint burst and the window-average fallback count from it,
+    # with the same rule for sessions that have not refreshed since it
+    | ([$marks[] | select(.t > $reset - 604800 and .t <= $reset and .t <= $now)] | max_by(.t)) as $mkr | ($mkr.t // null) as $mkw
+    | (if $mkw == null then $rows else ([ $rows[] | select(.t >= $mkw) ] | (reduce .[] as $x ({fl: {}, out: []}; (($x.sid // "") as $s | (($mkr.st // {}))[$s] // null) as $v | if $v == null or (.fl[($x.sid // "")] != null and $x.t >= .fl[($x.sid // "")]) or ($x | .p) < $v or ($x.t > $mkw + 900 and ($x | .p) != $v) then .fl[($x.sid // "")] = (.fl[($x.sid // "")] // $x.t) | .out += [$x] else . end)) | .out) end) as $rowsB
+    | (if $w == null or ($rowsB | length) == 0 or $w.stale or $reset <= $now or $reset > $now + 604800 + 600 or $now - ($rowsB | last | .t) > $stale then "|||||"
       else
-        ($rows | last) as $last
+        ($rowsB | last) as $last
         | (($reset - $now) / 3600) as $left
         | def trailing($h):
             ($now - $h * 3600) as $t0
             | [ $rowsA | group_by(.rk)[]
-                | . as $rs | ($rs | map(.r) | max) as $wr | ($wr - 604800) as $ws
+                | . as $rw | ($rw | map(.r) | max) as $wr | ($wr - 604800) as $wst
                 | select(.[0].rk == $selk or $wr <= $reset - 604800 + 180)   # the selected window and the ones before it; a concurrent other window (another account) is not summed in
                 | select($wr > $t0)   # a window that ended before the horizon began used nothing inside it (a late-logged row of it is no use)
+                # A redemption mark splits its window: each part after a mark counts from its first reading (a credit need
+                # not go to 0), from readings of sessions that have refreshed since the mark (the same rule as the router).
+                # No mark: one part, the whole window, exactly as before.
+                | ([$marks[] | select(.t > $wst and .t <= $wr and .t <= $now)] | sort_by(.t)) as $mko | ($mko | map(.t)) as $mks
+                | ([$wst] + $mks) as $starts
+                | range(0; $starts | length) as $j
+                | $starts[$j] as $ws | (if $j + 1 < ($starts | length) then $starts[$j + 1] else 1e18 end) as $we
+                | ([ $rw[] | select(($j == 0 or .t >= $ws) and .t < $we) ] | if $j == 0 then . else (sort_by(.t) | (reduce .[] as $x ({fl: {}, out: []}; (($x.sid // "") as $s | (($mko[$j - 1].st // {}))[$s] // null) as $v | if $v == null or (.fl[($x.sid // "")] != null and $x.t >= .fl[($x.sid // "")]) or ($x | .p) < $v or ($x.t > $ws + 900 and ($x | .p) != $v) then .fl[($x.sid // "")] = (.fl[($x.sid // "")] // $x.t) | .out += [$x] else . end)) | .out) end) as $rs
+                | select(($rs | length) > 0)
                 | [ $rs[] | select(.t >= $t0) ] as $in
                 | [ $rs[] | select(.t < $t0) ] as $bfr | ($bfr | map(.p)) as $bf | (if ($bf | length) > 0 then ($bf | max) else null end) as $bm
                 | select(($in | length) > 1 or ($bf | length) > 0 or $ws >= $t0)   # a lone reading of an older window is no baseline
                 | select(($in | length) > 0)
-                | (if $bm != null then $bm elif $ws >= $t0 then 0 else ($in | (map(.t) | min) as $t1 | map(select(.t == $t1) | .p) | max) end) as $sv
+                | (if $bm != null then $bm elif $ws >= $t0 and $j == 0 then 0 else ($rs | (map(.t) | min) as $t1 | map(select(.t == $t1) | .p) | max) end) as $sv   # a part after a mark counts from its first reading (a credit need not go to 0)
                 # the use counts over the horizon (or since the window start): a stretch with no rows is a stretch with no session open, not evidence of uniform use
                 | { used: ([($rs | map(.p) | max) - $sv, 0] | max),
                     first: (if $bm != null then ([$t0, $ws] | max) elif $ws >= $t0 then $ws else ($in | map(.t) | min) end) } ] as $g
@@ -315,10 +339,12 @@ emit_forecast() {
               else (($now - ($g | map(.first) | min)) / 3600) as $span
                 | if $span >= 1 then (($g | map(.used) | add) / $span) else null end
               end;
-        trailing(6) as $r6 | trailing(24) as $r24 | trailing(168) as $r7
-        | ((604800 - ($reset - $now)) / 3600) as $el
-        | ($w.used / ([$el, 1] | max)) as $wk   # a first-minute reading counts as an hour: no history is no pace, but the window average is a floor
-        | (if $r6 != null and $r24 != null then {v: (0.6 * $r6 + 0.4 * $r24), b: "6h+24h"}
+        (if $burst == 1 then trailing(6) else null end) as $r6
+        | (if $burst == 1 then trailing(24) else null end) as $r24 | trailing(168) as $r7
+        | (if $mkw != null then (($now - $mkw) / 3600) else ((604800 - ($reset - $now)) / 3600) end) as $el
+        | ((if $mkw != null then ($w.used - ($rowsB[0].p // 0)) else $w.used end) / ([$el, 1] | max)) as $wk   # a first-minute reading counts as an hour: no history is no pace, but the window average is a floor (after a mark: the rise since its first counted reading)
+        | (if $burst == 0 then {v: $wk, b: "elapsed-window"}
+           elif $r6 != null and $r24 != null then {v: (0.6 * $r6 + 0.4 * $r24), b: "6h+24h"}
            elif $r6 != null then {v: $r6, b: "6h"}
            elif $r24 != null then {v: $r24, b: "24h"}
            elif $r7 != null then {v: $r7, b: "7d"}
@@ -341,8 +367,8 @@ emit_forecast() {
                  # EVERY recent endpoint counts, not only the newest level: each row of the last 90 minutes is a possible high, paired with
                  # every earlier row within 90 minutes of it (and with the row just before it, whatever its age), so a one-point follow-up
                  # after a surge (80, 93, then 94) cannot move the endpoint away from the evidence. The highest rate wins.
-                 ([range(0; $rows | length) as $hi | $rows[$hi] as $H | select($H.t >= $now - 5400)
-                   | range(0; $hi) as $lo | $rows[$lo] as $L
+                 ([range(0; $rowsB | length) as $hi | $rowsB[$hi] as $H | select($H.t >= $now - 5400)
+                   | range(0; $hi) as $lo | $rowsB[$lo] as $L
                    | select(($H.t - $L.t) <= 5400 or $lo == $hi - 1)
                    | select(($H.p - $L.p) >= 2)
                    | (($H.p - $L.p + 1) / (([($now - $L.t), 1800] | max) / 3600))] | max)
@@ -365,12 +391,31 @@ emit_forecast() {
                    (if $r7 != null then ([$w.used + $r7 * $left, 999] | min | r1) else "" end)]
                 | map(tostring) | join("|")
               end
+      end ) as $forecast
+    | if $burst == 1 then $forecast
+      else
+        # A credit can be partial. The decision validates freshness and remembers
+        # accepted sessions even after their refresh rows leave the pace history.
+        # Neither the mark nor rejected pre-credit values establish a balance.
+        ($w != null and ($w.stale | not)
+          and ($mkw == null or ($decision.mx.sd.mk == $mkw and (($decision.mx.sd.fl // {}) | length) > 0))
+          and $reset > $now and $reset <= $now + 605400) as $fresh
+        | (if $fresh then ([($target - $w.used), 0] | max) else null end) as $points
+        | (if $fresh then ($reset - $now) / 86400 else null end) as $days
+        | ($mkw != null or any($rowsA[]; .rk != $selk and .r > $reset - 604800 + 180 and .t < ($rows[0].t // 0))) as $restarted
+        | (if $forecast == "|||||" then "unavailable"
+           elif $now - ($reset - 604800) < 86400 and ($restarted | not) then "unreliable-early-window"
+           else "estimate" end) as $quality
+        | $forecast + "|" + ([$points, $days, (if $days != null then $points / $days else null end),
+            $quality, (if $fresh then "fresh" else "unavailable" end),
+            $decision.five_hour.used, (if $decision.five_hour == null then "missing" elif $decision.five_hour.stale then "stale" else "fresh" end)]
+            | map(if . == null then "" else tostring end) | join("|"))
       end
   ' <<<"$HISTORY" 2>/dev/null
 }
 
 # Optional display only. Read validated saved credits; never import observations,
-# write receipts, or use credit metadata in the weekly forecast or decisions.
+# write receipts, or use credit metadata in the weekly forecast or bands (pick_line counts a lapsing credit, read-only).
 credit_forecast_text() {
   local directory="${MEGAVIBE_QUOTA_DIR:-$MV/personal/quota-resets}" helper credits deadline expiry stamp rate used reset
   case "$directory" in \~) directory="$HOME" ;; \~/*) directory="$HOME/${directory#\~/}" ;; esac
@@ -446,59 +491,174 @@ if [ "$MODE" = sprint-advice ]; then
   exit 0
 fi
 
-if [ "$MODE" = balance ]; then
-  # Where should OPTIONAL work (digests, exploration, second opinions) lean? Each subscription's weekly
-  # window projects its end-of-window use; spend the one with room. The reviewer floor never moves.
-  # Hysteresis: a preference is entered at a 20-point gap and kept until the gap falls under 10. The caller (the
-  # advisory hook) passes its last preference in MEGAVIBE_BALANCE_PREV; without it the rule is a plain 20.
-  pk=""; [ "$PEEK" = 1 ] && pk="--peek"
-  IFS='|' read -r cb cu cp _ cs _ _ _ _ clp crate crp _ < <(MEGAVIBE_ROUTER_PROVIDER=claude bash "$0" status-pace $pk 2>/dev/null) || true
-  IFS='|' read -r xb xu xp _ xs _ _ _ _ xlp xrate xrp _ < <(MEGAVIBE_ROUTER_PROVIDER=codex bash "$0" status-pace $pk 2>/dev/null) || true
-  IFS='|' read -r _ _ _ cff _ _ _ _ < <(MEGAVIBE_ROUTER_PROVIDER=claude bash "$0" forecast 2>/dev/null) || true
-  IFS='|' read -r _ _ _ xff _ _ _ _ < <(MEGAVIBE_ROUTER_PROVIDER=codex bash "$0" forecast 2>/dev/null) || true
-  LC_ALL=C awk -v cff="${cff:-}" -v xff="${xff:-}" -v clp="${clp:-}" -v crp="${crp:-}" -v crate="${crate:-}" -v xlp="${xlp:-}" -v xrp="${xrp:-}" -v xrate="${xrate:-}" \
-    -v cb="${cb:-}" -v cu="${cu:-}" -v cp="${cp:-}" -v xb="${xb:-}" -v xu="${xu:-}" -v xp="${xp:-}" -v cs="${cs:-0}" -v xs="${xs:-0}" -v prev="${MEGAVIBE_BALANCE_PREV:-}" '
-  function estimate(label, used, proj, linear, recent, rate, stale, fc, text) {
-    text = sprintf("%s %d%% used", label, used)
-    if (fc != "") text = text sprintf(" (recent-pace forecast ~%d%% by week end)", fc)
-    if (proj != "") text = text sprintf(" (linear estimate ~%d%% by week end)", proj)
-    else if (linear != "") text = text sprintf(" [linear estimate ~%d%%]", linear)
-    else text = text " [linear estimate unavailable]"
-    if (recent != "" && rate ~ /^[0-9]+([.][0-9]+)?$/) text = text sprintf(" (recent estimate ~%d%% at %s pts/day)", recent, rate)
-    if (stale == 1) text = text " [stale reading]"
-    return text
+# The per-unit pick, shared by `pick` and `balance`: one line side|room|reason|claude text|codex text.
+#   side   claude or codex; - only when neither side has a fresh weekly reading
+#   room   1 when the picked side has room for optional work (below the target, points left per day > 0, five-hour
+#          window below 85% or not reported), else 0
+# Rule, in order, among the sides with a fresh weekly reading (a stale or missing one is unknown, never spare):
+#   1. only one readable: that one (the reason says the other is unknown)
+#   2. hard backstop: a side at or over 100% is not picked while the other is below 100%
+#   3. a side whose five-hour window is at 85% or more, or stale, is not picked while the other's is fine and the other
+#      has at least one actual point left per day, credit not counted (a hot five-hour window clears within hours; a
+#      nearly full week does not)
+#   4. the side with more points left per day: (target - used + credit) / days left to its reset, signed, so a
+#      side over the target ranks below one under it. credit: a reset credit for that weekly window that lapses
+#      before the reset (quota-resets.sh list, status available) is use-it-or-lose-it capacity; it counts as the
+#      used percent now, what redeeming it now would return (later spending could make it worth more; the pick counts
+#      only what is certain, and one credit, since a second one returns nothing until use rises again)
+#   5. no points left per day on either side, credits counted (a lapsing credit is capacity, so a side over the target
+#      with one is not "over" here), or a tie (within 1e-9 relative): the lower forecast (both known), else the lower used, else Claude
+#   6. a side ranked first only by its credit (at or over the target) has no room until the owner redeems the credit: the
+#      unit goes to the other side when that one has room (below the target and 100%, actual points left, five-hour window
+#      fine), and the reason says "redeem the <side> credit to use it"; otherwise it stays, with the same hint
+# Equal unit costs: a caller with an expensive unit still checks cost and reserve in that window.
+# Reads the two forecast rows into $c and $x first (read_rows), so a caller that also renders them reads each once.
+read_rows() {
+  c=$(MEGAVIBE_ROUTER_PROVIDER=claude bash "$0" forecast 2>/dev/null)
+  x=$(MEGAVIBE_ROUTER_PROVIDER=codex bash "$0" forecast 2>/dev/null)
+}
+pick_line() {
+  local credits=""
+  local qd="${MEGAVIBE_QUOTA_DIR:-$MV/personal/quota-resets}"
+  case "$qd" in \~) qd="$HOME" ;; \~/*) qd="$HOME/${qd#\~/}" ;; esac
+  if [ -d "$qd" ]; then
+    # bounded: balance runs inside the advisory hook; a helper that does not answer in 3 s counts no credit
+    credits=$(MEGAVIBE_NOW="$NOW" perl -e 'alarm 3; exec @ARGV' bash "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/quota-resets.sh" list 2>/dev/null </dev/null \
+      | jq -r '.credits[]? | select(.window == "weekly" and .status == "available" and (.provider == "claude" or .provider == "codex") and (.expires_at | type) == "number") | "credit|\(.provider)|\(.expires_at)"' 2>/dev/null) || credits=""
+  fi
+  LC_ALL=C awk -F'|' -v target="$TARGET" -v now="$NOW" '
+  function num(v) { return v ~ /^[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?$/ }   # jq prints a tiny days_left as 3.4e-05
+  function label(s) { return s == "codex" ? "Codex" : "Claude" }
+  # room for work without redeeming anything: below the target and 100%, actual points left per day, five-hour window fine
+  function hasroom(s) { return (ok[s] && used[s] < target && used[s] < 100 && act[s] > 0 && fhok[s]) ? 1 : 0 }
+  $1 == "credit" { if (num($3)) { n = ++nexp[$2]; cexp[$2, n] = $3 + 0 }; next }
+  $1 == "claude" || $1 == "codex" {
+    s = $1; seen[s] = 1
+    ok[s] = ($13 == "fresh" && num($2) && num($10) && $10 > 0)
+    used[s] = $2 + 0; days[s] = $10 + 0; p9[s] = $9 + 0; p11[s] = $11; fc[s] = (num($4) ? $4 + 0 : ""); fh[s] = $14; fhs[s] = $15
+    fhok[s] = ($15 == "missing" || ($15 == "fresh" && num($14) && $14 < 85))
   }
-  BEGIN {
-    if (cu == "" || xu == "") { print "-|"; exit }
-    # Effective projection: the router projection, else the straight-line estimate (from 5 percent of the
-    # window), else the used percent. The straight-line estimate matters early in a window, where the router
-    # has no projection yet: used percent alone made a subscription 0.6 days into its week look like headroom.
-    if (clp !~ /^[0-9]+([.][0-9]+)?$/) clp = ""; if (xlp !~ /^[0-9]+([.][0-9]+)?$/) xlp = ""   # numbers only
-    # The recent-pace forecast (usage-route.sh forecast) leads when it exists: it follows the current pace, not the week average.
-    if (cff !~ /^[0-9]+([.][0-9]+)?$/) cff = ""; if (xff !~ /^[0-9]+([.][0-9]+)?$/) xff = ""
-    cj = (cff != "" ? cff : (cp != "" ? cp : (clp != "" ? clp : cu))) + 0; xj = (xff != "" ? xff : (xp != "" ? xp : (xlp != "" ? xlp : xu))) + 0
-    known = ((cff != "" || cp != "" || clp != "") && (xff != "" || xp != "" || xlp != ""))
-    pref = "-"
-    if (cb == "over" && xb == "over") { print "-|"; exit }          # nowhere to lean
-    if (cb == "over" && xb != "over") pref = "codex"
-    else if (xb == "over" && cb != "over") pref = "claude"
-    else if (known && cj - xj >= (prev == "codex" ? 10 : 20)) pref = "codex"     # enter at 20 points, leave at 10
-    else if (known && xj - cj >= (prev == "claude" ? 10 : 20)) pref = "claude"
-    # Never lean on a subscription already projected to end near its limit.
-    if ((pref == "codex" && xj >= 85) || (pref == "claude" && cj >= 85)) pref = "-"
-    # An old reading only under-states use (it grows inside a window): never send work to a subscription
-    # whose figure is stale, only away from one.
-    if ((pref == "codex" && xs == 1) || (pref == "claude" && cs == 1)) pref = "-"
-    if (pref == "-") { print "-|"; exit }
-    st = estimate("Claude", cu, cp, clp, crp, crate, cs, cff) "; " estimate("Codex", xu, xp, xlp, xrp, xrate, xs, xff)
-    hot = (cb == "over" || xb == "over") ? " (one is running hot)" : ""
-    to = (pref == "codex" ? "Codex" : "the Claude subagents")
-    printf "%s|usage balance: %s%s. Lean optional work (digests, exploration, second opinions) on %s; the review floor does not move.\n", pref, st, hot, to
-  }'
+  END {
+    for (i = 0; i < 2; i++) {
+      s = (i == 0 ? "claude" : "codex")
+      cr[s] = 0
+      if (ok[s]) { for (k = 1; k <= nexp[s]; k++) if (cexp[s, k] > now && cexp[s, k] < now + days[s] * 86400) { cr[s] = used[s]; break } }
+      # the router own unrounded points/day where it has one (under the target), else signed from used and days
+      ppd[s] = !ok[s] ? 0 : ((num(p11[s]) && p9[s] > 0) ? p11[s] + cr[s] / days[s] : (target - used[s] + cr[s]) / days[s])
+      # actual points left per day, without the credit (redeeming it is a manual step), computed directly: no float residue
+      act[s] = !ok[s] ? 0 : ((num(p11[s]) && p9[s] > 0) ? p11[s] + 0 : (target - used[s]) / days[s])
+      if (!ok[s]) txt[s] = label(s) ": no fresh reading (unknown)"
+      else {
+        txt[s] = sprintf("%s %s%% used, %.2f days left, %.2f points/day to %s%%", label(s), used[s], days[s], ppd[s], target)
+        if (cr[s] > 0) txt[s] = txt[s] sprintf(" (incl. a reset credit lapsing before the reset, counted as %s points)", used[s])
+        if (fc[s] != "") txt[s] = txt[s] sprintf(", forecast ~%s%%", fc[s])
+        if (fhs[s] == "fresh" && num(fh[s])) txt[s] = txt[s] sprintf(", five-hour %s%%", fh[s])
+        else if (fhs[s] == "stale") txt[s] = txt[s] ", five-hour stale"
+      }
+    }
+    if (!ok["claude"] && !ok["codex"]) { printf "-|0|no fresh weekly reading for either subscription|%s|%s\n", txt["claude"], txt["codex"]; exit }
+    if (ok["claude"] != ok["codex"]) { p = ok["claude"] ? "claude" : "codex"; why = "only readable side; " (p == "claude" ? "Codex" : "Claude") " is unknown" }
+    else if ((used["claude"] >= 100) != (used["codex"] >= 100)) { p = used["claude"] >= 100 ? "codex" : "claude"; why = "backstop: " (p == "claude" ? "Codex" : "Claude") " is at or over 100%" }
+    else if (fhok["claude"] != fhok["codex"] && act[fhok["claude"] ? "claude" : "codex"] >= 1) { p = fhok["claude"] ? "claude" : "codex"; why = "the other side'"'"'s five-hour window is at 85% or more, or stale" }
+    else {
+      d = ppd["claude"] - ppd["codex"]
+      # equal within float noise (two divisions of the same budget) is a tie, decided by the forecast
+      tol = 1e-9 * ((ppd["claude"] < 0 ? -ppd["claude"] : ppd["claude"]) + (ppd["codex"] < 0 ? -ppd["codex"] : ppd["codex"]))
+      if ((ppd["claude"] > 0 || ppd["codex"] > 0) && (d > tol || d < -tol)) { p = d > 0 ? "claude" : "codex"; why = "more points left per day to the target" }
+      else {
+        if (fc["claude"] != "" && fc["codex"] != "" && fc["claude"] != fc["codex"]) { p = fc["claude"] < fc["codex"] ? "claude" : "codex"; why = "lower forecast" }
+        else { p = used["claude"] <= used["codex"] ? "claude" : "codex"; why = "lower used percent" }
+        why = ((ppd["claude"] > 0 || ppd["codex"] > 0) ? "equal points left per day; " : "both at or over the target; ") why
+      }
+    }
+    # a side ranked first only by its lapsing credit (at or over the target) has no room until the owner redeems it: the
+    # unit, required or optional, goes to the other side when that one has room; the reason names the credit to redeem
+    if (cr[p] > 0 && used[p] >= target) {
+      q = (p == "claude" ? "codex" : "claude")
+      if (hasroom(q)) why = label(p) " ranks first only by a lapsing reset credit and has no room until it is redeemed, so " label(q) " has room; redeem the " label(p) " credit to use it"
+      else why = why "; " label(p) " is over the target until its lapsing reset credit is redeemed; redeem the " label(p) " credit to use it"
+      if (hasroom(q)) p = q
+    }
+    room = hasroom(p)
+    printf "%s|%d|%s|%s|%s\n", p, room, why, txt["claude"], txt["codex"]
+  }' <<<"$c
+$x${credits:+
+$credits}"
+}
+
+if [ "$MODE" = pick ]; then
+  # One line: claude|codex <reason>, or "- <reason>" only when neither side has a fresh weekly reading.
+  read_rows; IFS='|' read -r side _ why ct xt < <(pick_line) || true
+  printf '%s %s (%s; %s)\n' "${side:--}" "${why:-no reading}" "${ct:-Claude: no reading}" "${xt:-Codex: no reading}"
   exit 0
 fi
 
+if [ "$MODE" = balance ]; then
+  # The pick, worded for optional work. Equal-cost preference only; callers still check task cost and reserve in each window.
+  read_rows; IFS='|' read -r side room why _ < <(pick_line) || true
+  case "$side" in claude|codex) ;; *) echo '-|'; exit 0 ;; esac
+  LC_ALL=C awk -F'|' -v target="$TARGET" -v pref="$side" -v room="$room" -v why="$why" '
+  function num(v) { return v ~ /^[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?$/ }
+  function describe(label, text) {
+    if (!num($2)) return label ": no reading"
+    text = sprintf("%s %s%% used", label, $2)
+    if ($13 == "fresh" && num($9) && num($10) && num($11))
+      text = text sprintf("; %.2f points to %s%%, %.2f days left, %.2f points/day before reserve", $9, target, $10, $11)
+    else text = text " [budget unavailable]"
+    if (num($4)) text = text sprintf("; forecast ~%s%% [%s; advisory only]", $4, $12)
+    return text
+  }
+  $1 == "claude" { ct = describe("Claude") }
+  $1 == "codex" { xt = describe("Codex") }
+  END {
+    who = (pref == "codex" ? "Codex" : "the Claude subagents")
+    # after a hand-off from a credit side, keep the hint: the credit lapses unless the owner redeems it
+    hint = ""; if (index(why, "redeem the ") > 0) { hint = substr(why, index(why, "redeem the ")); hint = " R" substr(hint, 2) "." }
+    if (room == 1) printf "%s|usage balance: %s; %s. Lean optional work (digests, exploration, second opinions) on %s for equal task costs; check cost and reserve in each window. The review floor does not move.%s\n", pref, ct, xt, who, hint
+    else printf "%s|usage balance: %s; %s. The picked subscription has no room for optional work by this measure: defer it until a reset; a unit that must run goes to %s (%s). The review floor does not move.\n", pref, ct, xt, who, why
+  }' <<<"$c
+$x"
+  exit 0
+fi
+
+if [ "$MODE" = redeemed ]; then
+  at="${2:-$NOW}"
+  case "$at" in ''|*[!0-9]*) echo "usage-route.sh redeemed: the time must be epoch seconds" >&2; exit 2 ;; esac
+  if [ "$at" -gt "$((NOW + 300))" ]; then echo "usage-route.sh redeemed: that time is in the future" >&2; exit 2; fi
+  if [ "$at" -lt "$((NOW - 604800))" ]; then echo "usage-route.sh redeemed: the time must lie within the last 7 days" >&2; exit 2; fi
+  at=$((10#$at))
+  # Each session's last reading before the mark (st, Claude rows carry a session id; Codex rows are its own answers and
+  # need none) and the peak since an earlier mark (pk, for the message and the record), from the history.
+  pk=""; st="{}"
+  if command -v jq >/dev/null 2>&1; then
+    if [ "$PROVIDER" = codex ]; then HROWS=$(codex_row 2>/dev/null | jq -c '.[]' 2>/dev/null)
+    elif [ -f "$FILE" ] && [ -r "$FILE" ]; then HROWS=$(tail -n 5000 "$FILE" 2>/dev/null)
+    else HROWS=""; fi
+    prevt=$( { [ -f "$MARKS_FILE" ] && tail -n 2000 "$MARKS_FILE" 2>/dev/null; } | jq -cR 'fromjson? | .t? | numbers' 2>/dev/null | jq -s --argjson at "$at" '[.[] | select(. < $at)] | max // 0' 2>/dev/null) || prevt=0
+    case "$prevt" in ''|*[!0-9]*) prevt=0 ;; esac
+    rec=$(printf '%s\n' "$HROWS" | jq -cR 'fromjson? | select(type == "object") | select((.t | type) == "number" and (.sd.p? | type) == "number" and (.sd.r? | type) == "number")' 2>/dev/null \
+      | jq -cs --argjson at "$at" --argjson prev "$prevt" 'def sec: if . > 100000000000 then . / 1000 else . end;
+          ([.[] | .sd.r | sec | select(. > $at)] | min // 0) as $r   # the window the mark falls in: the nearest reset after it (an idle session logging an old window is not it)
+          | [.[] | select(.t == $at and ((.sd.r | sec) - $r | fabs) <= 180)] as $same
+          | [.[] | select(.t < $at and ((.sd.r | sec) - $r | fabs) <= 180)] | sort_by(.t) as $pre
+          | {pk: ([$pre[] | select(.t >= $prev) | .sd.p] | max),
+             # a session whose only readings fall in the same second as the mark is known by the highest of them (a mark
+             # written at the time of a reading must not miss a session that showed the old level in that same second)
+             st: (([$same[] | select((.sid | type) == "string" and .sid != "")] | group_by(.sid) | map({key: .[0].sid, value: (map(.sd.p) | max)}) | from_entries)
+                  + ([$pre[] | select((.sid | type) == "string" and .sid != "")] | group_by(.sid) | map({key: .[0].sid, value: (last | .sd.p)}) | from_entries))}' 2>/dev/null) || rec=""
+    if [ -n "$rec" ]; then
+      pk=$(printf '%s' "$rec" | jq -r '.pk // empty' 2>/dev/null); st=$(printf '%s' "$rec" | jq -c '.st' 2>/dev/null) || st="{}"
+    fi
+    case "$pk" in ''|*[!0-9.]*) pk="" ;; esac
+    [ -n "$st" ] || st="{}"
+  fi
+  mkdir -p "$(dirname "$MARKS_FILE")" && printf '{"t":%s%s,"st":%s}\n' "$at" "${pk:+,\"pk\":$pk}" "$st" >> "$MARKS_FILE" || { echo "usage-route.sh redeemed: cannot write $MARKS_FILE" >&2; exit 1; }
+  echo "$PROVIDER redemption recorded at $(date -r "$at" '+%Y-%m-%d %H:%M' 2>/dev/null || date -d "@$at" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "$at")${pk:+, peak before it $pk%}"
+  exit 0
+fi
 ROW=""; HISTORY="[]"
+# All displays and decisions share the retained history: idle heartbeats must not
+# evict the selected window's accepted peak from a shorter routing tail.
 if [ "$PROVIDER" = codex ]; then
   # Sprint: was this read served from the (2-minute) cache? Only then is a fresh re-read past the cache worth a second scan.
   CODEX_CACHED=0
@@ -511,47 +671,70 @@ if [ "$PROVIDER" = codex ]; then
   fi
   ROW=$(codex_row); HISTORY="${ROW:-[]}"
 elif [ -f "$FILE" ] && [ -r "$FILE" ]; then
-  if [ "$MODE" = pace ] || [ "$MODE" = status-pace ] || [ "$FCMODE" = 1 ]; then
-    # One read for both outputs. Slice raw lines before parsing, exactly as status
-    # does, so malformed rows cannot change which 50 lines the router considers.
-    RAW=$(tail -n 5000 "$FILE" 2>/dev/null && printf 'x') || none
-    RAW=${RAW%x}   # preserve trailing blank lines stripped by command substitution
-    HISTORY=$(printf '%s' "$RAW" | jq -cR 'fromjson? | select(type == "object")' 2>/dev/null | jq -sc '.' 2>/dev/null) || none
-    [ -n "$HISTORY" ] || none
-    ROW=$(printf '%s' "$RAW" | tail -n 50 | jq -cR 'fromjson? | select(type == "object")' 2>/dev/null | jq -sc 'select(length > 0)' 2>/dev/null) || none
-  else
-    ROW=$(tail -n 50 "$FILE" 2>/dev/null | jq -cR 'fromjson? | select(type == "object")' 2>/dev/null | jq -sc 'select(length > 0)' 2>/dev/null)
-  fi
+  # Bound the input before parsing it once. The decision engine reduces each
+  # selected window to its accepted peak; forecast and pace use this same snapshot.
+  HISTORY=$(tail -n 5000 "$FILE" 2>/dev/null | jq -cR 'fromjson? | select(type == "object")' 2>/dev/null | jq -sc '.' 2>/dev/null) || none
+  [ -n "$HISTORY" ] || none
+  ROW=$(jq -c 'select(length > 0)' <<<"$HISTORY" 2>/dev/null) || none
 fi
 PREV=$( [ -f "$STATE" ] && cat "$STATE" 2>/dev/null | jq -sc 'map(select(type == "object")) | last // empty' 2>/dev/null)
 [ -n "$ROW" ] || { { [ "$MODE" = advisory ] && exit 0; [ "$MODE" = band ] && { echo normal; exit 0; }; none; }; }
 [ -n "$PREV" ] || PREV='{}'
 
 # shellcheck disable=SC2016
-DECISION=$(jq -c --argjson now "$NOW" --argjson stale "$STALE" --argjson prev "$PREV" '
+DECISION=$(jq -c --argjson now "$NOW" --argjson stale "$STALE" --argjson prev "$PREV" --argjson marks "$MARKS" '
   def sec: if . > 100000000000 then . / 1000 else . end;      # a resets_at in milliseconds
   # A window is live while its resets_at is ahead. Rows from idle sessions can be logged late
   # and carry an old window, so liveness (not append order) picks the window: the newest live
   # row names it, and usage only grows inside a window, so the highest reading of it is current.
   # The highest reading of a live window is also kept in the state file, keyed by its reset
-  # time in seconds, so a flood of later rows outside the 50-row slice read here, or a
-  # seconds/ms mismatch, cannot hide it. With no live row at all the remembered reading stands
+  # time in seconds, so a peak outside the retained history, or a seconds/ms
+  # mismatch, cannot hide it. With no live row at all the remembered reading stands
   # alone and counts as stale (no basis for `under`).
   def pick($k):
     [.[] | select(((.[$k].r? // null) | type) == "number" and ((.[$k].p? // null) | type) == "number" and .[$k].p >= 0 and ((.t? // 0) | type) == "number" and (.t? // 0) <= $now + 300 and ((.[$k].r | sec) > $now))] as $live   # a row without a numeric, non-negative reading, or dated in the future, is not evidence
     | (($prev.mx[$k]? // null) | if type == "object" and (.r | type) == "number" and (.p | type) == "number" and .r > $now then . else null end) as $alone
-    | if ($live | length) == 0 then (if $alone == null then null else {p: $alone.p, r: $alone.r, t: 0} end)
+    | if ($live | length) == 0 then (if $alone == null then null else {p: $alone.p, r: $alone.r, t: 0} + (if $alone.mk != null then {mk: $alone.mk, fl: ($alone.fl // {})} else {} end) end)
       else ($live | last) as $l | ($l[$k].r | sec) as $rn
-        | ([$live[] | select((.[$k].r | sec) == $rn) | .[$k].p | select(type == "number")] | max) as $p0
+        | [$live[] | select((.[$k].r | sec) == $rn)] as $wr
         | ($prev.mx[$k]? // null) as $m
-        | {p: (if ($m | type) == "object" and $m.r == $rn and ($m.p | type) == "number" then ([$p0, $m.p] | max) else $p0 end),
-           r: $rn, t: ([$live[] | select((.[$k].r | sec) == $rn) | .t | select(type == "number")] | max // 0)} end;   # freshness = the newest row of that window
+        # the latest redemption mark inside this weekly window (none: unchanged behaviour)
+        | (if $k == "sd" then ([$marks[] | .t | select(. > $rn - 604800 and . <= $rn and . <= $now)] | max) else null end) as $mk
+        | if $mk == null then
+            # One reduction for the peak and freshness, irrespective of heartbeat count.
+            ($wr | reduce .[] as $x ({p: null, t: 0};
+              .p = ([.p, $x[$k].p] | max) | .t = ([.t, $x.t // 0] | max))) as $peak
+            | $peak + {p: (if ($m | type) == "object" and $m.r == $rn and ($m.p | type) == "number" then ([$peak.p, $m.p] | max) else $peak.p end), r: $rn}
+          else
+            # After a mark the use is the highest reading since it, from readings of sessions that have refreshed since it: a
+            # session seen before the mark counts again from its first reading below its last value before the mark, or its
+            # first changed reading more than 15 minutes after it (no answer from before the credit is still in flight); a
+            # session that merely repeats its old value never counts, however late. Sessions that have refreshed are kept in
+            # the state, so a later climb back past the old value counts even after their fall left the rows read here.
+            ($wr | map(select((.t | type) == "number")) | sort_by(.t)) as $wr
+            | (($m | type) == "object" and $m.r == $rn and ($m.p | type) == "number" and $m.mk == $mk) as $mr
+            | ([$marks[] | select(.t == $mk) | .st] | first // {}) as $st
+            # when each session refreshed: only its readings from that moment on count, so an earlier answer in flight stays out
+            | (if $mr and ($m.fl | type) == "object" then ($m.fl | with_entries(select((.value | type) == "number"))) else {} end) as $fl0
+            # Reduce accepted rows once; do not build a growing array per heartbeat.
+            | (reduce ($wr[] | select(.t >= $mk)) as $x ({fl: $fl0, p: null, t: 0};
+                (($x.sid // "") as $s | ($st)[$s] // null) as $v
+                | if $v == null or (.fl[($x.sid // "")] != null and $x.t >= .fl[($x.sid // "")]) or $x[$k].p < $v or ($x.t > $mk + 900 and $x[$k].p != $v)
+                  then .fl[($x.sid // "")] = (.fl[($x.sid // "")] // $x.t)
+                    | .p = ([.p, $x[$k].p] | max) | .t = ([.t, $x.t] | max)
+                  else . end)) as $o
+            # An old state with an empty refresh map can contain the former
+            # synthetic zero. A mark alone never establishes a usage reading.
+            | {p: ([$o.p] + (if $mr and ($fl0 | length) > 0 then [$m.p] else [] end) | max),
+               r: $rn, t: $o.t, mk: $mk, fl: $o.fl}
+          end end;
   def win($w; $len):
     if ($w | type) != "object" or ($w.p | type) != "number" or ($w.r | type) != "number" then null
     else (($w.r | sec) - $now) as $rem
       | ((1 - $rem / $len) | if . < 0 then 0 elif . > 1 then 1 else . end) as $el
       | {r: ($w.r | sec), used: $w.p, rem: $rem, el: $el, proj: (if $el >= 0.25 then $w.p / $el else null end),
          stale: (($now - ($w.t | tonumber? // 0)) > $stale)}      # old reading in a live window: still a floor for `over`, no basis for `under`
+      + (if $w.mk != null then {mk: $w.mk, fl: $w.fl} else {} end)
     end;
   def human($s): if $s >= 172800 then "\($s / 86400 | floor)d"
                  elif $s >= 3600 then "\($s / 3600 | floor)h" else "\([$s / 60 | floor, 1] | max)m" end;
@@ -589,8 +772,9 @@ DECISION=$(jq -c --argjson now "$NOW" --argjson stale "$STALE" --argjson prev "$
   | (if $which == "5h" then $fh else $sd end) as $w0
   | (if $w0 != null then [$which, $w0] elif $which == "5h" then ["7d", $sd] else ["5h", $fh] end) as $pair   # a held band may have lost its own window to a reset
   | {band: $n.b, since: $n.s, pend: $n.p, calm: $n.c,
-     mx: {fh: ($fh | if . == null then null else {r: .r, p: .used} end), sd: ($sd | if . == null then null else {r: .r, p: .used} end)},
+     mx: {fh: ($fh | if . == null then null else {r: .r, p: .used} end), sd: ($sd | if . == null then null else {r: .r, p: .used} + (if .mk != null then {mk, fl} else {} end) end)},
      wk: ($sd | if . == null then null else {used, proj, rem, stale} end),
+     five_hour: ($fh | if . == null then null else {used, stale} end),
      reason: (if $pair[1] == null then "" else "\($pair[0]) \($pair[1].used | floor)% used, resets in \(human($pair[1].rem))" end)}
 ' <<<"$ROW" 2>/dev/null) || none
 [ -n "$DECISION" ] || { { [ "$MODE" = advisory ] && exit 0; [ "$MODE" = band ] && { echo normal; exit 0; }; none; }; }
@@ -610,7 +794,7 @@ if [ "$PEEK" = 0 ] && { [ ! -e "$STATE" ] || [ -f "$STATE" ]; } && [ "$NEWSTATE"
 fi
 
 if [ "$MODE" = forecast ]; then
-  FC=$(emit_forecast) || FC=""; [ -n "$FC" ] || FC="|||||"
+  FC=$(emit_forecast) || FC=""; [ -n "$FC" ] || FC="|||||||||unavailable|unavailable||missing"
   printf '%s|%s|%s\n' "$PROVIDER" "$(jq -r '(.wk.used // "")' <<<"$DECISION")" "$FC"
   [ "$CREDIT_DISPLAY" = 0 ] || credit_forecast_text
   exit 0

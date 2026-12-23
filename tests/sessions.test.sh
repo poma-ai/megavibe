@@ -9,10 +9,17 @@ cleanup() { for p in ${pids[@]+"${pids[@]}"}; do kill "$p" 2>/dev/null || true; 
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-mkdir -p "$T/cfg/sessions" "$T/home/launches"
+mkdir -p "$T/cfg/sessions" "$T/home/launches" "$T/bin"
 export CLAUDE_CONFIG_DIR="$T/cfg" MEGAVIBE_HOME="$T/home" HOME="$T/hm"
 mkdir -p "$HOME"
-sess() { env -i PATH="$PATH" HOME="$HOME" CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" MEGAVIBE_HOME="$MEGAVIBE_HOME" bash "$S" "$@"; }
+cat > "$T/bin/ps" <<'EOF'
+#!/bin/bash
+[[ "$1" == -o && "$2" == lstart= && "$3" == -p ]] || exit 1
+[[ "$4" != "${UNREADABLE_PID:-}" ]] || exit 1
+echo 'Tue Jan  2 00:00:00 2001'
+EOF
+chmod +x "$T/bin/ps"
+sess() { env -i PATH="$T/bin:$PATH" HOME="$HOME" CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" MEGAVIBE_HOME="$MEGAVIBE_HOME" UNREADABLE_PID="${UNREADABLE_PID:-}" bash "$S" "$@"; }
 
 live() { sleep 120 >/dev/null 2>&1 & LIVE=$!; pids+=("$LIVE"); }   # sets $LIVE (a command substitution would wait for the sleep and lose pids)
 now=$(date +%s)
@@ -133,8 +140,29 @@ echo "$out" | grep comboChild | grep -q 'not found' || fail "/clear plus resume 
 sess --status | grep -q "ended or cannot be found.*$Z2" || fail "status must carry a not-found row's pid in the one line"
 [ "$(sess --status | wc -l | tr -d ' ')" = 1 ] || fail "status is one line however many classes there are"
 sess --orphans | grep comboChild | grep -q 'not found' || fail "--orphans must list a not-found row (no silent false negative)"
+register "$Z2" combo-child comboChild 10
+launched "$Z2" clear-old-id 10 null "$HOME/proj"
+jq --argjson original "$((now - 400))" '.originalStartedAt = $original' "$T/home/launches/$Z2.json" > "$T/record"
+mv "$T/record" "$T/home/launches/$Z2.json"
+sess --orphans | grep comboChild | grep -q 'not found' || fail "a restart must compare the resumed parent to the original child launch"
+register "$Z2" combo-child comboChild 400
 launched "$Z2" clear-old-id 400 999998 "$HOME/elsewhere"
 sess | grep comboChild | grep -q ORPHAN || fail "no live session in the parent's cwd: orphan"
+
+# A stranger can acquire the parent's PID before the child restarts, so its
+# registry entry can be older than the child's replacement process.
+live; STRANGER=$LIVE; live; RESTARTED=$LIVE
+register "$STRANGER" stranger-id stranger 100
+register "$RESTARTED" restarted-id restartedchild 10
+launched "$RESTARTED" gone-parent 10 "$STRANGER"
+jq '.parentProcStart = "Mon Jan  1 00:00:00 2001"' "$T/home/launches/$RESTARTED.json" > "$T/record"
+mv "$T/record" "$T/home/launches/$RESTARTED.json"
+sess | grep restartedchild | grep -q ORPHAN || fail "a reused PID must not nest the restarted child under a stranger"
+sess --orphans | grep restartedchild | grep -q 'which has ended' || fail "a reused PID must not hide an orphan"
+jq '.parentProcStart = "Tue Jan  2 00:00:00 2001"' "$T/home/launches/$RESTARTED.json" > "$T/record"
+mv "$T/record" "$T/home/launches/$RESTARTED.json"
+sess | grep -q '└ restartedchild' || fail "a matching parent process start must keep the child nested"
+rm -f "$T/cfg/sessions/$STRANGER.json" "$T/cfg/sessions/$RESTARTED.json"
 
 # Siblings in the parent's cwd must not hide each other: with the parent ended for good, both helpers stay reported.
 live; S1=$LIVE; live; S2=$LIVE
@@ -160,9 +188,15 @@ sess --orphans | grep legacychild | grep -q 'which has ended' || fail "a record 
 live; PS1=$LIVE; register "$PS1" stale-reg staleregistry 90
 jq '. + {procStart: "Mon Jan  1 00:00:00 2001"}' "$T/cfg/sessions/$PS1.json" > "$T/cfg/sessions/$PS1.tmp" && mv "$T/cfg/sessions/$PS1.tmp" "$T/cfg/sessions/$PS1.json"
 sess | grep -q staleregistry && fail "a registry file whose procStart disagrees with the live process must be skipped"
-live_ps=$(TZ=UTC LC_ALL=C ps -o lstart= -p "$PS1" | sed 's/^ *//; s/ *$//')
+live_ps=$("$T/bin/ps" -o lstart= -p "$PS1")
 jq --arg s "$live_ps" '. + {procStart: $s}' "$T/cfg/sessions/$PS1.json" > "$T/cfg/sessions/$PS1.tmp" && mv "$T/cfg/sessions/$PS1.tmp" "$T/cfg/sessions/$PS1.json"
 sess | grep -q staleregistry || fail "a matching procStart must be accepted"
+live; PC=$LIVE
+register "$PC" registry-child registrychild 30
+launched "$PC" stale-reg 30 "$PS1"
+sess | grep -q '└ registrychild' || fail "a verified registry entry must supply the parent"
+UNREADABLE_PID="$PS1" sess --orphans | grep -q registrychild || fail "an unverified procStart must not supply a parent by PID or session ID"
+rm -f "$T/cfg/sessions/$PC.json"
 
 # Both script lists the wrapper installs from must carry sessions.sh (a missed list leaves existing installs without it).
 [ "$(grep -c 'scripts/sessions.sh' "$REPO/setup.sh")" -ge 1 ] || fail "setup.sh does not install sessions.sh"

@@ -13,21 +13,26 @@ and automatic brief injection are the next integration steps described below.
 
 ## Diagnosis: remembering a rule is not executing it
 
-The current text contributes to the failure modes; this is not simply an agent
-failing to obey otherwise adequate instructions. In this checkout the former
+The diagnosis below records the earlier design, before actual-use allocation
+replaced forecast-based admission. Ordinary allocation now leads with fresh
+actual use and points left per day, after cost and reserve. Its secondary
+forecast uses elapsed-window consumption and flags the first day of a scheduled
+window as unreliable; a forecast alone never triggers the hard backstop.
+In this checkout the former
 `.claude/rules/delegation.md` lives at
 [`template/.claude/skills/delegation/SKILL.md`](../template/.claude/skills/delegation/SKILL.md).
 
-| Failure mode | Why the current design permits it | Required change |
+| Historical failure mode | Why the earlier design permitted it | Required change |
 |---|---|---|
-| Premature quota stop: for example, 87% actual with a forecast above 100% could strand usable capacity and an expiring credit. | The continuous-allocation paragraph explicitly defines its **hard backstop in terms of forecast**, and the protocol calls it projected usage. Treating that as a stop is consistent with the text, despite the different intended goal. | Actual-use backstop; a separate target budget; separately recorded credit expiry. |
+| Premature quota stop: for example, 87% actual with a forecast above 100% could strand usable capacity and an expiring credit. | The earlier continuous-allocation paragraph defined its **hard backstop in terms of forecast**, and the protocol called it projected usage. | Actual-use backstop; a separate target budget; separately recorded credit expiry. |
 | An earlier burst keeps restricting work hours into a quiet period. | The 6h/24h blend describes those trailing periods. A fresh *reading* does not make that historical average a measurement of current burn. Cross-reset pace can also inflate the new week's forecast. | Label the forecast's horizon and evidence; use fresh actual readings for admission. Never infer zero burn merely from no new samples. |
 | Jobs inherit default effort or stop before their defined work is complete. | `codex-review.sh` accepts model/effort but defaults to user config; review prose explicitly says to omit effort. Agent briefs and raw exec prompts are written separately. The Agent advisory itself says it arrives after model selection. | One generated fragment plus adapter-applied model/effort parameters. Text mentioning high effort does not set the process's effort. |
 | A compaction drops a temporary quota instruction. | Summaries select information; even durable memory requires retrieval and interpretation at every spawn. “Zero information loss” is too strong a claim for a control mechanism built on summaries. | Read the policy again at admission. Recovery displays policy state; it never reconstructs authorization from remembered prose. |
 | Reset deadlines and credits disappear from working memory. | A note is not a timer, delivery receipt or inventory. Reset and credit expiry are different events. | Persist both, with one delivery owner and explicit deadlines, outside the coordinator's conversation. |
 
-There are competing calculations today: launch bands use a linear projection;
-continuous allocation uses the blended forecast; sprint has a burst adjustment,
+There are distinct calculations today: launch bands use a linear projection;
+continuous allocation uses actual use and points left per day; sprint retains
+the recent-pace blend, a burst adjustment,
 another forecast gate and a five-hour projection. A session can simultaneously
 receive “over, economize” and “sprint, use the top tier.” The prose resolves some
 precedence, but asks each coordinator and each child to implement it again.
@@ -248,7 +253,7 @@ changing 180 to 999 cannot change admission, rank, phase or model. The local
 adapter does not compute a second forecast. `--now` is for replay/tests only.
 
 For later planning, retain `usage-route.sh forecast` with sample age, horizon,
-pace span, and confidence. Compare its 6h/24h estimate with a short recent slope
+pace span, and confidence. Compare its elapsed-window estimate with a short recent slope
 and queued work, and let bursts decay. Use that to schedule useful backlog and
 choose conservative unit estimates, not to declare actual exhaustion. Zero
 recent measured rise has quantization uncertainty; no recent sample is unknown.
@@ -378,9 +383,10 @@ integration so existing single-repo behavior stays intact:
    `template/CLAUDE.md` with one opt-in invariant and a pointer. Delete the
    duplicated arithmetic and provider-backstop restatements from the delegation
    skill; keep the command's tested semantics here.
-2. Remove the projected-100% “hard backstop” definition for opted-in work. Label
-   existing bands/forecasts as legacy advisory output so two competing engines
-   cannot both purport to authorize a launch.
+2. Preserve the actual-use hard backstop already used by ordinary allocation.
+   Keep bands and forecasts separate from admission: elapsed-window forecasts
+   are secondary planning information, with first-day scheduled-window forecasts
+   flagged unreliable, so competing engines cannot both authorize a launch.
 3. Replace the Codex review “leave effort off” instruction with explicit
    precedence: owner policy selects opted-in jobs' model/effort; legacy jobs keep
    their existing defaults. Retain dedicated reviewer quality requirements and

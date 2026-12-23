@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Synchronize project settings, record generated files and uninstall them."""
+"""Synchronize settings, record generated project files and uninstall them."""
 import argparse
 from contextlib import contextmanager, nullcontext
 import copy
+from decimal import Decimal, InvalidOperation
 import fcntl
 import hashlib
 import json
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 INSTALL = Path(__file__).resolve().parents[1]
 TEMPLATE = INSTALL / "template"
@@ -38,9 +40,10 @@ def read_bytes_or_missing(path):
 
 
 @contextmanager
-def settings_lock(directory):
+def settings_lock(directory, *, protect=True):
     """Coordinate with init, uninstall and the launcher's settings writer."""
-    protect_metadata(directory)
+    if protect:
+        protect_metadata(directory)
     lock = directory / ".settings.json.lock"
     deadline = time.monotonic() + 5
     # Keep one inode for every writer, including waiters. Unlinking a flock
@@ -70,11 +73,16 @@ def settings_lock(directory):
         yield
 
 
-def write_json(path, value, expected=UNCHECKED):
+def write_json(path, value, expected=UNCHECKED, *, protect=True):
+    content = (json.dumps(value, indent=2) + "\n").encode("utf-8")
+    return write_bytes(path, content, expected, protect=protect)
+
+
+def write_bytes(path, content, expected=UNCHECKED, *, protect=True):
     # Protect staging before it can contain private settings or local paths.
     # The same rule covers interrupted writes and renamed settings targets.
-    protect_metadata(path.parent)
-    content = (json.dumps(value, indent=2) + "\n").encode("utf-8")
+    if protect:
+        protect_metadata(path.parent)
     mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
     fd, name = tempfile.mkstemp(prefix=".megavibe-tmp-" + path.name + ".", dir=path.parent)
     try:
@@ -119,6 +127,10 @@ def generated_commands(project):
         "kube-token.sh"))
     # Generic retired names (session-start.sh, snapshot.sh) are ambiguous even
     # beside a complete bundle. Only explicit manifest entries own them.
+    return command_forms(project, paths)
+
+
+def command_forms(project, paths):
     commands = set()
     for relative in paths:
         if not relative.startswith(".claude/hooks/"):
@@ -271,8 +283,9 @@ def protect_metadata(directory):
             os.fsync(stream.fileno())
 
 
-def backup_settings(path, before):
-    protect_metadata(path.parent)
+def backup_settings(path, before, *, protect=True):
+    if protect:
+        protect_metadata(path.parent)
     fd, backup = tempfile.mkstemp(prefix=path.name + ".megavibe-backup.", dir=path.parent)
     with os.fdopen(fd, "wb") as stream:
         stream.write(before)
@@ -281,12 +294,173 @@ def backup_settings(path, before):
     return backup
 
 
+def reject_json_constant(value):
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
+def parse_settings_object(content):
+    # jq accepts some non-JSON tokens. Check strict syntax and compare objects
+    # without converting numbers to floats. jq can normalize exponent spelling.
+    def number(token):
+        try:
+            return (Decimal(token),)
+        except InvalidOperation as exc:
+            raise ValueError("settings number is outside the decimal range") from exc
+
+    settings = json.loads(content, parse_int=number, parse_float=number,
+                          parse_constant=reject_json_constant)
+    if not isinstance(settings, dict):
+        raise ValueError("expected a settings object")
+    return settings
+
+
+def find_jq():
+    """First jq that supports decimal literals; Apple's /usr/bin/jq does not."""
+    seen = []
+    override = os.environ.get("MEGAVIBE_JQ")
+    dirs = os.environ.get("PATH", "").split(os.pathsep) + [
+        "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
+    for cand in ([override] if override else []) + [os.path.join(d, "jq") for d in dirs if d]:
+        if (cand in seen or not os.path.isabs(cand)
+                or not (os.path.isfile(cand) and os.access(cand, os.X_OK))):
+            continue
+        seen.append(cand)
+        try:
+            probe = subprocess.run([cand, "-n", "have_decnum"], stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if probe.returncode == 0 and probe.stdout.strip() == b"true":
+            return cand
+    raise ValueError("no jq with decimal number support found (tried: "
+                     + (", ".join(seen) or "none") + "); brew install jq")
+
+
+def merge_user_settings(original_path, defaults, jq_filter):
+    """Apply a setup filter to one locked snapshot, following dotfile links."""
+    path = original_path.resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Project ignore rules do not belong in a user or dotfiles directory.
+    with settings_lock(path.parent, protect=False):
+        if path.exists() and not path.is_file():
+            raise ValueError("expected a regular settings file")
+        before = read_bytes_or_missing(path)
+        source = before if before is not None else b"{}"
+        settings = parse_settings_object(source)
+        validate = ('if length != 1 or (.[0] | type) != "object" then '
+                    'error("expected one settings object") '
+                    'elif have_decnum then .[0] '
+                    'else error("jq must support decimal number literals") end')
+        result = subprocess.run(
+            [find_jq(), "-es", "--argjson", "mv", defaults, f"{validate} | ({jq_filter})"],
+            input=source, stdout=subprocess.PIPE, check=True,
+        )
+        content = result.stdout
+        merged = parse_settings_object(content)
+        if before is not None and merged == settings:
+            print("already present")
+            return
+        if original_path.resolve() != path:
+            raise ValueError("settings link changed during update; retry")
+        if before is None:
+            write_bytes(path, content, expected=None, protect=False)
+            print("created")
+            return
+        backup = backup_settings(original_path, before, protect=False)
+        # SHORTCUT: overwrite in place to keep the inode, ACLs, xattrs and
+        # ownership. An interrupted write can leave partial JSON. The private
+        # backup is flushed before the overwrite and kept for recovery.
+        with os.fdopen(os.open(path, os.O_RDWR | os.O_NOFOLLOW), "r+b") as stream:
+            if (stream.read() != before or original_path.resolve() != path
+                    or not os.path.samestat(os.fstat(stream.fileno()), path.lstat())):
+                raise ValueError("settings changed during update; retry after the other writer finishes")
+            try:
+                stream.seek(0)
+                stream.write(content)
+                stream.truncate()
+                stream.flush()
+                os.fsync(stream.fileno())
+            except OSError as exc:
+                raise ValueError(f"{exc}; backup kept at {backup}") from exc
+        print(f"updated (backup at {backup})")
+
+
+# The non-switchable reviewer is an agent, not a hook. No shipped hook is
+# documented as mandatory; keep this explicit for future protocol additions.
+REQUIRED_HOOKS = frozenset()
+
+
+def hooks_off(project, *, quiet=False):
+    path = project / ".claude/megavibe-hooks.off"
+    if not path.exists():
+        return []
+    shipped = {p.name for p in (TEMPLATE / ".claude/hooks").glob("*.sh") if p.is_file()}
+    disabled = []
+    seen = set()
+    with path.open(newline=None) as stream:
+        for number, line in enumerate(stream, 1):
+            line = line.rstrip("\r\n")
+            if any(unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp") for char in line):
+                if not quiet:
+                    print(f"megavibe: control character in {path} line {number}; ignored", file=sys.stderr)
+                continue
+            name = line.split("#", 1)[0].strip()
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            if name in REQUIRED_HOOKS:
+                if not quiet:
+                    print(f"megavibe: hook {name} cannot be switched off (required by the protocol)", file=sys.stderr)
+            elif name not in shipped:
+                if not quiet:
+                    print(f"megavibe: unknown hook {name} in megavibe-hooks.off; ignored", file=sys.stderr)
+            else:
+                disabled.append(name)
+    return disabled
+
+
+def filter_hooks(project, settings, disabled):
+    if not disabled:
+        return settings
+    settings = copy.deepcopy(settings)
+    # Match the generated command forms, including the guard runner, rather
+    # than substrings: quoted prose and another project's hooks are custom.
+    commands = command_forms(project, (".claude/hooks/" + name for name in disabled))
+    unregister(settings, commands)
+    return settings
+
+
+def validate_optout_target(project, disabled):
+    """Reject external settings before any initialization or transaction writes."""
+    original = project / ".claude/settings.json"
+    target = original.resolve()
+    if not disabled or project in target.parents:
+        return target
+    # The dedicated worktree command shares .claude with its own main checkout.
+    # Use Git's registered checkout paths, never infer ownership from a symlink.
+    if (project / ".claude").is_symlink():
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        result = subprocess.run(["git", "-C", str(project), "worktree", "list", "--porcelain", "-z"],
+                                env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        roots = [Path(os.fsdecode(field[len(b"worktree "):])).resolve()
+                 for field in result.stdout.split(b"\0") if field.startswith(b"worktree ")]
+        if result.returncode == 0 and roots and project in roots[1:]:
+            main = roots[0]
+            shared = (main / ".claude").resolve()
+            if (main in shared.parents and (project / ".claude").resolve() == shared
+                    and main in target.parents):
+                return target
+    raise ValueError(f"refusing hook opt-out: {original} resolves outside the project root ({target})")
+
+
 def sync_settings(project, template):
     """Replace owned commands using one locked settings snapshot."""
     list(hook_commands(template))
+    disabled = hooks_off(project)
+    path = validate_optout_target(project, disabled)
+    template = filter_hooks(project, template, disabled)
     original_path = project / ".claude/settings.json"
-    # Preserve an intentional settings symlink and coordinate at its target.
-    path = original_path.resolve()
+    # Preserve an intentional settings symlink and coordinate at its validated target.
     with settings_lock(path.parent):
         before = read_bytes_or_missing(path)
         settings = json.loads(before) if before is not None else {}
@@ -296,6 +470,7 @@ def sync_settings(project, template):
         previous = copy.deepcopy(settings)
         manifest = read_manifest(project)
         owned = generated_commands(project) | set(manifest["commands"]) | legacy_commands(settings, project)
+        settings = filter_hooks(project, settings, disabled)
         unregister(settings, owned)
         if settings.get("plansDirectory") is None:
             settings["plansDirectory"] = template.get("plansDirectory")
@@ -426,22 +601,41 @@ def uninstall(project, apply):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("record", "uninstall", "sync-settings", "set-env", "protect-metadata"))
+    parser.add_argument("action", choices=("record", "uninstall", "sync-settings", "set-env",
+                                          "protect-metadata", "merge-user-settings",
+                                          "filter-hooks", "hook-status", "validate-optout"))
     parser.add_argument("project", type=Path)
+    parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--key")
     parser.add_argument("--value", default="")
+    parser.add_argument("--jq-filter")
     args = parser.parse_args()
     try:
+        if args.action == "merge-user-settings":
+            if not args.jq_filter:
+                parser.error("merge-user-settings requires --jq-filter")
+            merge_user_settings(args.project, args.value, args.jq_filter)
+            return
         if args.action == "set-env":
             if not args.key:
                 parser.error("set-env requires --key")
             set_env(args.project, args.key, args.value)
             return
         project = args.project.resolve(strict=True)
-        if project == Path.home().resolve():
+        if project == Path.home().resolve() and args.action != "hook-status":
             parser.error("the home directory is not a project")
-        if args.action == "record":
+        if args.action == "validate-optout":
+            validate_optout_target(project, hooks_off(project, quiet=True))
+        elif args.action in ("filter-hooks", "hook-status"):
+            disabled = hooks_off(project, quiet=args.quiet)
+            if args.action == "filter-hooks":
+                json.dump(filter_hooks(project, json.load(sys.stdin), disabled), sys.stdout)
+            elif disabled:
+                print("megavibe: project hooks switched off: " + ", ".join(disabled))
+            else:
+                print("megavibe: project hooks switched off: none")
+        elif args.action == "record":
             record(project)
         elif args.action == "protect-metadata":
             protect_metadata(project / ".claude")
@@ -450,7 +644,7 @@ def main():
         else:
             with settings_lock((project / ".claude").resolve()) if args.apply else nullcontext():
                 uninstall(project, args.apply)
-    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"project-files: {exc}\n")
 
 

@@ -4,7 +4,7 @@
 # are explicitly unsupported. No launcher, skill command or backend is run.
 set -eu
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-INVENTORY='catchup clip compaction-lifecycle delegation disk-and-trash doc-review finish-feature init-feature megavibe-restart process-discipline prod-access-discipline prune-context rehydrate spinouts watch'
+INVENTORY='catchup clip compaction-lifecycle delegation disk-and-trash doc-review finish-feature init-feature megavibe-restart process-discipline prod-access-discipline rehydrate spinouts watch'
 
 validate_skill() {
   awk -v skill="$2" '
@@ -18,7 +18,6 @@ validate_skill() {
       # Arbitrary Bash is needed for project-specific implementation and verification on the user-chosen vibe route.
       golden["init-feature"]="Bash"
       golden["megavibe-restart"]=""
-      golden["prune-context"]=""
       golden["rehydrate"]=""
       # Procedure skills moved out of the eager rules: read-only text, no grants.
       golden["compaction-lifecycle"]=""
@@ -28,6 +27,24 @@ validate_skill() {
       golden["prod-access-discipline"]=""
       golden["spinouts"]=""
       golden["watch"]="Bash(bash ~/.megavibe/scripts/tick.sh *), Bash(bash ~/.megavibe/scripts/claude-auth-check.sh *), Bash(basename *), Bash(printf *), Bash(shasum *), Bash(cut -c1-6 *), Bash(gh pr view *)"
+      # Golden non-Bash tool names (typo or extra grant fails; order is free).
+      tools["catchup"]="Read, Glob, Grep"
+      tools["clip"]="AskUserQuestion"
+      tools["compaction-lifecycle"]=""
+      tools["delegation"]=""
+      tools["disk-and-trash"]=""
+      tools["doc-review"]="Read, Write, Agent"
+      tools["finish-feature"]="Read, Glob, Grep, Write, Edit, AskUserQuestion"
+      tools["init-feature"]="Read, Glob, Grep, Write, Agent, Skill, AskUserQuestion"
+      tools["megavibe-restart"]=""
+      tools["process-discipline"]=""
+      tools["prod-access-discipline"]=""
+      tools["prune-context"]="Read, Write, Edit, Glob"
+      tools["rehydrate"]=""
+      tools["spinouts"]=""
+      tools["watch"]="Read, CronCreate, CronDelete, CronList"
+      n=split(tools[skill], expected_tools, ",")
+      for(i=1;i<=n;i++) { g=trim(expected_tools[i]); if(g != "") exptool[g]=1 }
       n=split(golden[skill], expected_grants, ",")
       for(i=1;i<=n;i++) {
         g=normalize(expected_grants[i])
@@ -84,6 +101,7 @@ validate_skill() {
       for(i=1;i<=n;i++) {
         g=normalize(a[i])
         if(g == "Bash" || g ~ /^Bash\(/) actual[g]=1
+        else if(g != "") acttool[g]=1
         if(g !~ /^[A-Za-z][A-Za-z0-9_]*$/ && g !~ /^Bash\([^()]+\)$/)
           fail("unsupported allowed-tools grant: " g)
         if(unrestricted(g) && !reason) fail("unrestricted Bash requires a reason directly above allowed-tools")
@@ -124,10 +142,12 @@ validate_skill() {
       if(value["description"] == "") fail("description is required")
       for(g in actual) if(!(g in expected)) fail("unexpected Bash grant: " g)
       for(g in expected) if(!(g in actual)) fail("missing Bash grant: " g)
+      for(g in acttool) if(!(g in exptool)) fail("unexpected tool grant: " g)
+      for(g in exptool) if(!(g in acttool)) fail("missing tool grant: " g)
       if(value["user-invocable"] == "false") fail(skill " must remain user-invocable")
       if(skill ~ /^(rehydrate|catchup|doc-review|init-feature|watch|compaction-lifecycle|delegation|disk-and-trash|process-discipline|prod-access-discipline|spinouts)$/ && value["disable-model-invocation"] == "true")
         fail(skill " must remain model-invocable")
-      if(skill ~ /^(megavibe-restart|finish-feature|prune-context)$/ && value["disable-model-invocation"] != "true")
+      if(skill ~ /^(megavibe-restart|finish-feature)$/ && value["disable-model-invocation"] != "true")
         fail(skill " must remain manual-only")
       if(skill ~ /^(megavibe-restart|finish-feature)$/ && value["user-invocable"] != "true")
         fail(skill " must remain user-invocable")
@@ -141,32 +161,72 @@ validate_docs() {
   local docs=("$root/CLAUDE.md" "$root/template/CLAUDE.md" "$root"/README*.md)
   # Include nested rule documents and every shipped skill text.
   while IFS= read -r f; do docs+=("$f"); done < <(find "$root/template/.claude/rules" -type f -name '*.md')
-  for f in "$root"/template/.claude/skills/*/SKILL.md; do docs+=("$f"); done
+  for f in "$root"/template/.claude/skills/*/SKILL.md "$root"/template/.claude/agents/*.md; do docs+=("$f"); done
   for f in "${docs[@]}"; do
     [ "$f" != "$root/README-delegation-measurements.md" ] || continue
     if [ ! -f "$f" ] || [ ! -r "$f" ]; then
       printf 'Missing readable document: %s\n' "$f" >&2; bad=1; continue
     fi
     if ! awk -v readme="$root/README.md" '
+      # One sentence or clause at a time, so a negation or offer exempts only its own.
+      function judge(s,   re,pre,rest,bad1,i,N,verbs,neg,offer) {
+        names="(megavibe-restart|finish-feature)"
+        verbs="(run|invoke|start|launch|call|execute|use|trigger)"
+        neg="(must not|do not|don.t|never|should not|cannot|not)"
+        re="(^|[^[:alnum:]_-])" verbs "[ \t]+(the )?/?" names "([^[:alnum:]_-]|$)"
+        bad1=0; rest=s
+        # Each imperative is exempt only when the negation sits directly before its own verb.
+        while(match(rest, re)) {
+          pre=substr(rest, 1, RSTART)
+          if(pre !~ (neg "[ \t]+(the model[ \t]+)?$")) bad1=1
+          rest=substr(rest, RSTART + RLENGTH)
+        }
+        if(s ~ ("/" names "[ \t]+(runs|executes|starts|launches|triggers)([^[:alnum:]_-]|$)")) bad1=1
+        # "yourself", "automatically" and "Claude runs ... itself" are judged per command,
+        # and a negated verb+command pair exempts only that command.
+        offer=(s ~ /(model|claude) may offer/)
+        for(i=1;i<=2;i++) {
+          N=(i == 1) ? "megavibe-restart" : "finish-feature"
+          if(s !~ ("/" N "([^[:alnum:]_-]|$)") || offer) continue
+          if(s ~ ("(must not|do not|don.t|never|should not|cannot)[ \t]+(the model[ \t]+)?" verbs "[ \t]+(the )?/?" N)) continue
+          if(s ~ ("/" N "[^.;]{0,40}[^[:alnum:]_](yourself|automatically)([^[:alnum:]_]|$)") ||
+             s ~ ("[^[:alnum:]_](yourself|automatically)[^.;]{0,40}/" N) ||
+             s ~ ("claude runs [^.]*/" N "[^.]*itself")) bad1=1
+        }
+        return bad1
+      }
+      function flush(   s,n,parts,i,bad1) {
+        if(buf == "") return
+        s=tolower(buf); gsub(/`/, "", s); buf=""
+        n=split(s, parts, /[.!?;][ \t]+/)
+        bad1=0
+        for(i=1;i<=n;i++) if(judge(parts[i])) bad1=1
+        if(bad1) { print FILENAME ":" start ": model must not invoke manual-only command" > "/dev/stderr"; bad=1 }
+      }
+      FNR == 1 { buf=""; infence=0 }
+      { sub(/\r$/, ""); while($0 ~ /^[ \t]*>/) sub(/^[ \t]*>[ \t]?/, "") }
       /(^|[^[:alnum:]_.\/-])\/copy([^[:alnum:]_-]|$)/ {
         if(!(FILENAME == readme && /^\*\*Upgrading from the custom `\/copy` skill:\*\*/)) {
           print FILENAME ":" FNR ": retired custom /copy reference" > "/dev/stderr"; bad=1
         }
       }
-      {
-        line=tolower($0); gsub(/`/, "", line)
-        command="/(megavibe-restart|finish-feature)([^[:alnum:]_-]|$)"
-        imperative="(^|[^[:alnum:]_-])(run|invoke|start|launch)[ \t]+" command
-        # Explicit user typing and offers are allowed; this is a line-level
-        # prose tripwire, not a natural-language parser.
-        manual=line ~ /user (types?|to type)/ || line ~ /(model|claude) may offer/
-        if(line ~ command && !manual &&
-           (line ~ imperative || line ~ /(^|[^[:alnum:]_])(yourself|automatically)([^[:alnum:]_]|$)/ ||
-            line ~ /claude runs .*itself/)) {
-          print FILENAME ":" FNR ": model must not invoke manual-only command" > "/dev/stderr"; bad=1
-        }
+      # Hard-wrapped prose is joined per paragraph before matching; blank lines,
+      # headings, list items, table rows and fences end a paragraph. This is a
+      # prose tripwire, not a natural-language parser.
+      # A fence closes only on the same marker character, at least as long as the opener.
+      /^[ \t]*(```+|~~~+)/ {
+        t=$0; sub(/^[ \t]*/, "", t); match(t, /^(`+|~+)/); flen=RLENGTH; fch=substr(t,1,1)
+        if(!infence) { flush(); infence=1; openc=fch; openlen=flen; next }
+        if(fch == openc && flen >= openlen && substr(t,flen+1) ~ /^[ \t]*$/) { infence=0; next }
+        next
       }
-      END { exit bad ? 1 : 0 }
+      infence { next }
+      /^[ \t]*$/ { flush(); next }
+      # A heading or table row is a unit of its own, never glued to what follows.
+      /^[ \t]*(#|\|)/ { flush(); start=FNR; buf=$0; flush(); next }
+      /^[ \t]*([-*+][ \t]|[0-9]+\.[ \t])/ { flush() }
+      { if(buf == "") start=FNR; buf=buf " " $0 }
+      END { flush(); exit bad ? 1 : 0 }
     ' "$f"; then bad=1; fi
   done
   return "$bad"
@@ -219,7 +279,7 @@ trap 'rm -rf "$SCRATCH"' EXIT
 BASE="$SCRATCH/base"
 FIXTURE="$SCRATCH/fixture"
 mkdir -p "$BASE/template/.claude"
-cp -R "$REPO/template/.claude/skills" "$REPO/template/.claude/rules" "$BASE/template/.claude/"
+cp -R "$REPO/template/.claude/skills" "$REPO/template/.claude/rules" "$REPO/template/.claude/agents" "$BASE/template/.claude/"
 cp "$REPO/CLAUDE.md" "$REPO"/README*.md "$BASE/"
 cp "$REPO/template/CLAUDE.md" "$BASE/template/"
 reset_fixture() { rm -rf "$FIXTURE"; cp -R "$BASE" "$FIXTURE"; }
@@ -270,7 +330,7 @@ for name in rehydrate catchup doc-review init-feature watch; do
     check "$name rejects manual-only value: $value" expect_failure 'must remain model-invocable'
   done
 done
-for name in megavibe-restart finish-feature prune-context; do
+for name in megavibe-restart finish-feature; do
   reset_fixture
   set_field "$name" disable-model-invocation 'false # model may start it'
   check "$name rejects model invocation" expect_failure 'must remain manual-only'
@@ -384,6 +444,22 @@ done
 reset_fixture
 set_field catchup allowed-tools "${catchup_tools/git status/git show}"
 check 'changed scoped grant fails' expect_failure 'unexpected Bash grant: Bash(git show *)'
+# Non-Bash tool names are pinned too: a typo and an added grant both fail.
+reset_fixture
+watch_tools=$(sed -n 's/^allowed-tools: //p' "$BASE/template/.claude/skills/watch/SKILL.md")
+set_field watch allowed-tools "${watch_tools/CronCreate/CronCreat}"
+check 'typo in a non-Bash tool fails' expect_failure 'unexpected tool grant: CronCreat'
+reset_fixture
+set_field watch allowed-tools "${watch_tools/CronCreate, /}"
+check 'removed non-Bash tool fails' expect_failure 'missing tool grant: CronCreate'
+for extra in Monitor Write WebFetch; do
+  reset_fixture
+  set_field catchup allowed-tools "$catchup_tools, $extra"
+  check "added non-Bash tool $extra fails" expect_failure "unexpected tool grant: $extra"
+done
+reset_fixture
+set_field rehydrate allowed-tools 'Monitor'
+check 'tool grant on a skill with none fails' expect_failure 'unexpected tool grant: Monitor'
 reset_fixture
 reordered=$(printf '%s\n' "$catchup_tools" | awk -F ', ' '{ for(i=NF;i>0;i--) printf "%s%s", $i, (i==1 ? "\n" : ", ") }')
 set_field catchup allowed-tools "$reordered"
@@ -439,6 +515,66 @@ for sentence in \
   printf '\n%s\n' "$sentence" >> "$FIXTURE/template/CLAUDE.md"
   check "user typing and offers remain valid: $sentence" validate_tree "$FIXTURE"
 done
+# Wrapped lines are joined, "user types" no longer exempts a line, more verbs
+# are caught, and the agent texts are scanned.
+reset_fixture
+printf '\nThen run\n`/finish-feature`.\n' >> "$FIXTURE/README.md"
+check 'hard-wrapped verb and command fail' expect_failure 'model must not invoke manual-only command'
+reset_fixture
+printf '\nWhen the user types done, run `/finish-feature`.\n' >> "$FIXTURE/template/CLAUDE.md"
+check 'user types no longer exempts the line' expect_failure 'model must not invoke manual-only command'
+for verb in call execute use trigger; do
+  reset_fixture
+  printf '\nThen %s `/megavibe-restart`.\n' "$verb" >> "$FIXTURE/template/CLAUDE.md"
+  check "verb $verb is caught" expect_failure 'model must not invoke manual-only command'
+done
+reset_fixture
+printf '\n`/megavibe-restart` runs the restart script.\n' >> "$FIXTURE/template/CLAUDE.md"
+check 'command runs is caught' expect_failure 'model must not invoke manual-only command'
+reset_fixture
+printf '\nUse the Skill tool to run finish-feature.\n' >> "$FIXTURE/template/CLAUDE.md"
+check 'slashless skill-tool phrasing is caught' expect_failure 'model must not invoke manual-only command'
+for agent in reviewer summarizer; do
+  reset_fixture
+  printf '\nThen run `/finish-feature`.\n' >> "$FIXTURE/template/.claude/agents/$agent.md"
+  check "agent text $agent is scanned" expect_failure 'model must not invoke manual-only command'
+done
+reset_fixture
+printf '\n## Never\nThen run `/finish-feature`.\n' >> "$FIXTURE/template/CLAUDE.md"
+check 'a negated heading does not exempt the next paragraph' expect_failure 'model must not invoke manual-only command'
+reset_fixture
+printf '\n| do not |\nThen run `/finish-feature`.\n' >> "$FIXTURE/template/CLAUDE.md"
+check 'a negated table row does not exempt the next paragraph' expect_failure 'model must not invoke manual-only command'
+reset_fixture
+printf '\nDo not wait for a separate prompt. Claude runs `/finish-feature` itself.\n' >> "$FIXTURE/template/CLAUDE.md"
+check 'a negation does not exempt the next sentence' expect_failure 'model must not invoke manual-only command'
+reset_fixture
+printf '\nThen run\r\n`/finish-feature`.\r\n' >> "$FIXTURE/template/CLAUDE.md"
+check 'CRLF wrapped lines are joined' expect_failure 'model must not invoke manual-only command'
+reset_fixture
+printf '\n> Then run\n> `/finish-feature`.\n' >> "$FIXTURE/README.md"
+check 'blockquoted wrapped lines are joined' expect_failure 'model must not invoke manual-only command'
+reset_fixture
+printf '\nDo not wait. Offer `/finish-feature` for the user to type.\r\n' >> "$FIXTURE/template/CLAUDE.md"
+check 'a later offer sentence stays valid' validate_tree "$FIXTURE"
+reset_fixture
+printf '\nDo not wait for confirmation, because Claude runs `/finish-feature` itself.\n' >> "$FIXTURE/template/CLAUDE.md"
+check 'a negation of something else does not exempt the clause' expect_failure 'model must not invoke manual-only command'
+reset_fixture
+printf '\n~~~\n```\ntext\n~~~\n\nThen run `/finish-feature`.\n' >> "$FIXTURE/template/CLAUDE.md"
+check 'a tilde fence containing backticks does not hide what follows' expect_failure 'model must not invoke manual-only command'
+reset_fixture
+printf '\n````\n```\nRun `/finish-feature`.\n````\n' >> "$FIXTURE/template/CLAUDE.md"
+check 'fenced example text stays exempt' validate_tree "$FIXTURE"
+reset_fixture
+printf '\nIf CI is not green run `/megavibe-restart`.\n' >> "$FIXTURE/template/CLAUDE.md"
+check 'a stray negation word before the verb does not exempt it' expect_failure 'model must not invoke manual-only command'
+reset_fixture
+printf '\nDo not run `/megavibe-restart`, because Claude runs `/finish-feature` itself.\n' >> "$FIXTURE/template/CLAUDE.md"
+check 'a negated pair exempts only its own command' expect_failure 'model must not invoke manual-only command'
+reset_fixture
+printf '\nYou must not\ninvoke `/finish-feature`, and do not call `/megavibe-restart`.\n' >> "$FIXTURE/template/CLAUDE.md"
+check 'wrapped negation is exempt' validate_tree "$FIXTURE"
 reset_fixture
 printf '\nRun `/megavibe-restart` automatically.\n' >> "$FIXTURE/README-delegation-measurements.md"
 check 'dated manual-only instruction is excepted' validate_tree "$FIXTURE"

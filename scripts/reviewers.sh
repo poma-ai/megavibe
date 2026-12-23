@@ -32,7 +32,7 @@
 #
 # It gates the REVIEWER ROLE, not the backend. gemini-review.sh and
 # codex-review.sh are also megavibe's general Codex/Gemini transport — that is
-# how /rehydrate and /prune-context reach them — so they consult this only when
+# how /rehydrate reaches them — so they consult this only when
 # the caller passes --as-reviewer. Switching codex off must not cost you context
 # recovery.
 #

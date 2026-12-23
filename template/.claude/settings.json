@@ -269,6 +269,10 @@
           },
           {
             "type": "command",
+            "command": ".claude/hooks/pr-review-overlap.sh"
+          },
+          {
+            "type": "command",
             "command": ".claude/hooks/augment-search.sh"
           },
           {
@@ -373,6 +377,11 @@
             "type": "command",
             "command": ".claude/hooks/trash-watch.sh",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": ".claude/hooks/session-busy.sh",
+            "timeout": 5
           }
         ]
       }
@@ -385,6 +394,11 @@
             "type": "command",
             "command": ".claude/hooks/status-sync.sh",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": ".claude/hooks/session-busy.sh",
+            "timeout": 5
           }
         ]
       }

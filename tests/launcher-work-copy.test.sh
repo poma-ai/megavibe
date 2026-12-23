@@ -207,8 +207,53 @@ rm "$INSTALL/megavibe" "$INSTALL/init.sh" "$INSTALL/setup.sh"
 ln -s "$SOURCE/megavibe" "$INSTALL/megavibe"
 launch --resume example-session
 check 'installed repo symlink also refuses non-interactive first-time setup' test "$RC" = 1
-check 'installed repo symlink is still a work copy' notice
+symlink_notice() {
+  [ "$(wc -l < "$ROOT/stderr" | tr -d ' ')" = 1 ] &&
+    grep -q 'work copy; installed megavibe left untouched' "$ROOT/stderr" &&
+    grep -Fq "remove the symlink $(printf '%q' "$INSTALL/megavibe"), then run setup.sh" "$ROOT/stderr" &&
+    ! grep -Fq 'bash ' "$ROOT/stderr"
+}
+check 'installed repo symlink is still a work copy' symlink_notice
 check 'installed repo symlink never calls setup' test ! -e "$ROOT/calls/setup"
+
+# A launcher whose directory has no setup.sh must not name one.
+fixture
+rm "$SOURCE/setup.sh"
+launch --resume example-session
+check 'work copy without setup.sh: no command naming a missing file' \
+  test "$RC:$(grep -c 'bash \|setup.sh:' "$ROOT/stderr" || true):$(grep -c 'work copy' "$ROOT/stderr")" = '1:0:1'
+
+# The installed launcher is a supported symlink to a git-less directory and the
+# user runs a separate checkout: removing the working symlink must not be advised.
+fixture
+mkdir "$ROOT/real"
+mv "$INSTALL/megavibe" "$ROOT/real/megavibe"
+ln -s "$ROOT/real/megavibe" "$INSTALL/megavibe"
+launch --resume example-session
+check 'checkout run beside a symlinked git-less installation: refused' test "$RC" = 1
+check 'checkout run beside a symlinked git-less installation: no remove-symlink advice' \
+  test "$(grep -c 'remove the symlink' "$ROOT/stderr" || true):$(grep -c 'work copy' "$ROOT/stderr")" = '0:1'
+
+# An installation nested inside a larger git repository still runs: only a
+# .git directly beside the launcher marks a work copy.
+fixture
+mkdir -p "$ROOT/outer/.git"
+mv "$TEST_HOME" "$ROOT/outer/home"
+TEST_HOME="$ROOT/outer/home"; INSTALL="$TEST_HOME/.megavibe"
+ENTRY="$INSTALL/megavibe"
+launch --resume example-session
+check 'installation nested in a larger git repository launches' test "$RC" = 0
+check 'nested installation reaches Claude' test -f "$ROOT/calls/claude"
+
+# A symlink leaf into a .git-less directory is still the installation.
+fixture
+mkdir "$ROOT/real"
+mv "$INSTALL/megavibe" "$ROOT/real/megavibe"
+ln -s "$ROOT/real/megavibe" "$INSTALL/megavibe"
+ENTRY="$INSTALL/megavibe"
+launch --resume example-session
+check 'symlink leaf into a git-less directory launches' test "$RC" = 0
+check 'symlink leaf reaches Claude' test -f "$ROOT/calls/claude"
 
 # Explicit update dispatch remains available from a work copy.
 fixture
