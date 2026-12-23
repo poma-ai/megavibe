@@ -178,8 +178,8 @@ REC="$T/pfhome/state/auth-method.$(printf "%s" "$T/.claude" | cksum | tr -cd "0-
 # A stub claude: the body (on stdin) handles `auth status`; $n is the number of this status call.
 stub() {
   { printf '#!/bin/sh\nT="%s"\n' "$T"
-    printf '%s\n' 'if [ "$1 $2" = "auth login" ]; then echo login >> "$T/login-called"; [ -e "$T/login-ok" ]; exit; fi' \
-      'if [ "$1 $2" != "auth status" ]; then { echo "tok:${CLAUDE_CODE_OAUTH_TOKEN:+set}"; echo "args:$*"; } > "$T/seen"; exit 0; fi' \
+    printf '%s\n' 'if [ "${1:-} ${2:-}" = "auth login" ]; then echo login >> "$T/login-called"; [ -e "$T/login-ok" ]; exit; fi' \
+      'if [ "${1:-} ${2:-}" != "auth status" ]; then { echo "tok:${CLAUDE_CODE_OAUTH_TOKEN:+set}"; echo "args:$*"; } > "$T/seen"; exit 0; fi' \
       'echo call >> "$T/calls"; n=$(($(wc -l < "$T/calls")))'
     cat; } > "$PB/claude"; chmod +x "$PB/claude"
 }
@@ -338,6 +338,30 @@ check "refused start: the restart pickup is not consumed" '[ "$RC" = 1 ] && [ ! 
 record claude.ai 1
 pf "$NOTOK" MEGAVIBE_CLAUDE_STATUS_TIMEOUT=1 MEGAVIBE_RESTART_PICKUP=g MEGAVIBE_RESTART_MARKER="$T/marker"
 check "allowed start: the pickup is consumed" '[ "$RC" = 0 ] && grep -qx "replace abc" "$T/replaced"'
+
+# A name the user has exported (or `allexport`) must not carry the token into any child.
+LB="$T/leakbin"; mkdir -p "$LB"
+spy='for n in raw tok v _tok; do eval "x=\${$n:-}"; [ "$x" = "$SPY" ] && echo "$n in ${0##*/}" >> "$LEAKS"; done'
+printf '#!/bin/sh\n%s\ncase "$*" in *" -w") echo "$STORED"; exit 0 ;; esac\nexit 44\n' "$spy" > "$LB/security"
+printf '#!/bin/sh\n%s\nexec /usr/bin/base64 "$@"\n' "$spy" > "$LB/base64"
+chmod +x "$LB/security" "$LB/base64"
+B64="b64:$(printf '%s' "$TOKEN" | base64 | tr -d '\n')"
+for how in "raw=x tok=x v=x" "SHELLOPTS=allexport"; do
+  for pair in "$TOKEN $TOKEN" "$B64 $B64"; do
+    : > "$T/leaks"
+    out=$(env -i TMPDIR="$TMPDIR" PATH="$LB:$SAFE:/usr/bin:/bin" HOME="$T" LEAKS="$T/leaks" STORED="${pair% *}" SPY="${pair#* }" $how bash "$REPO/scripts/oauth-token-fallback.sh" --lookup 2>/dev/null)
+    check "helper, $how, ${pair:0:4}: token printed, no child sees it under a variable" '[ "$out" = "$TOKEN" ] && [ ! -s "$T/leaks" ]'
+  done
+done
+stub <<'INNER'
+echo '{"loggedIn":false,"authMethod":"none"}'; exit 1
+INNER
+printf '#!/bin/sh\n[ "${_tok:-}" = "$SPY" ] && echo "_tok in restart" >> "$LEAKS"\n[ "${_tok:-}" = "$SPY" ] || echo ran >> "$LEAKS.ran"\n' > "$PH/restart.sh"
+for how in "_tok=x" "SHELLOPTS=allexport"; do
+  rm -f "$T/leaks" "$T/leaks.ran"
+  pf "$TOKF" LEAKS="$T/leaks" SPY="$TOKEN" MEGAVIBE_RESTART_PICKUP=g MEGAVIBE_RESTART_MARKER="$T/marker" $how
+  check "launcher, $how: the token is not in the restart helper's environment" '[ "$RC" = 0 ] && grep -q "^tok:set" "$T/seen" && [ -s "$T/leaks.ran" ] && [ ! -s "$T/leaks" ]'
+done
 stub <<'INNER'
 echo '{"loggedIn":false}'; exit 1
 INNER

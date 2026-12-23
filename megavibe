@@ -594,9 +594,12 @@ read_auth_status() {
 }
 
 # The login method of the last answered status call, and when: what an unanswered one is judged by.
-# One record per Claude config directory, since each has its own login.
+# One record per Claude config directory, since each has its own login; a relative one is a different
+# directory in every folder Claude is started from.
 auth_record_file() {
-  printf '%s/state/auth-method.%s' "$MEGAVIBE_HOME" "$(printf '%s' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" | cksum | tr -cd '0-9')"
+  local dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  case "$dir" in /*) ;; *) dir="$(pwd -P)/$dir" ;; esac
+  printf '%s/state/auth-method.%s' "$MEGAVIBE_HOME" "$(printf '%s' "$dir" | cksum | tr -cd '0-9')"
 }
 record_auth_method() {
   local m
@@ -3217,19 +3220,23 @@ launch_claude() {
   # from the login step's answer (AUTH_*). `need`: the start depends on the stored token.
   local need=0 helper="$MEGAVIBE_HOME/scripts/oauth-token-fallback.sh" _xt=0 _tok="" _file _a _kept=()
   if [[ ${AUTH_UNKNOWN:-0} == 1 ]]; then
-    # Unknown cannot pass the billing bar by itself. An apiKeyHelper outranks every token and the login.
-    if [[ ${MEGAVIBE_ALLOW_API_BILLING:-0} != 1 ]]; then
-      if settings_have_api_key_helper; then
-        auth_refuse "the login method is unknown and an apiKeyHelper is configured. Retry when 'claude auth status' answers, or set MEGAVIBE_ALLOW_API_BILLING=1."
-      fi
-      [[ -n "${CLAUDE_CODE_OAUTH_TOKEN:+x}" ]] || auth_record_allows || need=1
-    fi
+    # Unknown cannot pass the billing bar by itself.
+    [[ ${MEGAVIBE_ALLOW_API_BILLING:-0} == 1 || -n "${CLAUDE_CODE_OAUTH_TOKEN:+x}" ]] || auth_record_allows || need=1
   elif [[ ${AUTH_LOGGED_IN:-true} != true ]]; then
     need=1
+  fi
+  # An apiKeyHelper outranks every token and the login: not with an unknown login, nor for a start on the stored token.
+  if [[ ${MEGAVIBE_ALLOW_API_BILLING:-0} != 1 ]] &&
+     [[ ${AUTH_UNKNOWN:-0} == 1 || ( $need == 1 && -z "${CLAUDE_CODE_OAUTH_TOKEN:+x}" ) ]] &&
+     settings_have_api_key_helper; then
+    auth_refuse "an apiKeyHelper is configured and no login is confirmed, so this start could bill per token. Run 'claude auth login', or set MEGAVIBE_ALLOW_API_BILLING=1."
   fi
   # A stored long-lived token (`claude setup-token`) goes into Claude's own process only; an explicit
   # value always wins. Tracing (bash -x, SHELLOPTS=xtrace) would print it: off while it is in hand.
   case $- in *x*) _xt=1; { set +x; } 2>/dev/null ;; esac
+  # A name the user has exported keeps that mark, on a `local` too (bash 3.2), and `allexport` marks every one.
+  set +a
+  export -n _tok
   if [[ -z "${CLAUDE_CODE_OAUTH_TOKEN:+x}" && -f "$helper" ]]; then
     if [[ $need == 1 ]]; then
       _tok=$(bash "$helper" --lookup) || _tok=""

@@ -101,6 +101,18 @@ launch claude.ai 0 --parallel-branch=none-yet --no-stash
 check "a parallel launch works here" 'started ""'
 launch hang 0 --parallel-branch=other --no-stash
 check "apiKeyHelper only in the destination branch: refused" 'refused'
+launch out 9 --parallel-branch=other --no-stash
+check "logged out, stored token, apiKeyHelper only in the destination branch: refused" 'refused'
+MEGAVIBE_ALLOW_API_BILLING=1 launch out 9 --parallel-branch=other --no-stash
+check "the same with API billing accepted: starts on the token" 'started set'
+
+# A relative config directory is a different one in every folder.
+project; CLAUDE_CONFIG_DIR=config launch claude.ai 0; CLAUDE_CONFIG_DIR=config launch hang 0
+check "relative config directory: the record serves the same folder" 'started ""'
+git init -q "$T/elsewhere"; cd "$T/elsewhere"; git config user.name Test; git config user.email test@example.invalid
+echo x > tracked; git add tracked; git commit -qm Initial
+CLAUDE_CONFIG_DIR=config launch hang 0
+check "relative config directory: the same name in another folder has no record" 'refused'
 
 project; echo "$TOKEN" > local-token; busy
 MEGAVIBE_OAUTH_TOKEN_FILE=local-token launch out 0 --parallel-branch=side --no-stash

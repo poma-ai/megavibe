@@ -29,6 +29,8 @@
 # The token is never written to a file or logged; the one-line notice on stderr names only the source.
 set -uo pipefail
 set +x   # the value passes through variables here; an inherited xtrace must not echo it
+set +a            # nor an inherited allexport hand them to children,
+unset raw tok v   # nor a name the user has exported, which would keep its export mark
 
 [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && exit 1
 [ "${MEGAVIBE_OAUTH_TOKEN_FALLBACK:-1}" = 0 ] && exit 1
