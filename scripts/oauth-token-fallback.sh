@@ -2,6 +2,7 @@
 # oauth-token-fallback.sh — print a stored long-lived Claude token, but ONLY when the login is about to lapse.
 #
 #   oauth-token-fallback.sh            prints the token on stdout and exits 0, or prints nothing and exits 1
+#   oauth-token-fallback.sh --lookup   the same without the login condition below: the caller has decided
 #
 # The launcher exports the result as CLAUDE_CODE_OAUTH_TOKEN for the session it starts, so a
 # login that lapses overnight no longer ends an unattended window (`/login` cannot be run over
@@ -37,12 +38,15 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # Without perl there is no bound, so the fallback does nothing (a launch must never wait on it).
 bounded() { command -v perl >/dev/null 2>&1 || return 1; perl -e 'alarm shift; exec @ARGV' "$@"; }
 command -v perl >/dev/null 2>&1 || exit 1
-check_rc=0   # an exported errexit (SHELLOPTS) must not end the script on the check's expected exit 1
-check_out=$(bounded 30 bash "$HERE/claude-auth-check.sh" "${MEGAVIBE_OAUTH_TOKEN_FALLBACK_HOURS:-24}" --quiet 2>/dev/null) || check_rc=$?
-[ "$check_rc" = 1 ] || exit 1
-# Only the reading from `claude auth status` triggers it: a failed status call that falls back to a stale
-# stored record must not replace a login that still works.
-case "$check_out" in *"(claude auth status)"*) ;; *) exit 1 ;; esac
+# --lookup: the caller has already decided to use the token (the launcher's login step).
+if [ "${1:-}" != --lookup ]; then
+  check_rc=0   # an exported errexit (SHELLOPTS) must not end the script on the check's expected exit 1
+  check_out=$(bounded 30 bash "$HERE/claude-auth-check.sh" "${MEGAVIBE_OAUTH_TOKEN_FALLBACK_HOURS:-24}" --quiet 2>/dev/null) || check_rc=$?
+  [ "$check_rc" = 1 ] || exit 1
+  # Only the reading from `claude auth status` triggers it: a failed status call that falls back to a stale
+  # stored record must not replace a login that still works.
+  case "$check_out" in *"(claude auth status)"*) ;; *) exit 1 ;; esac
+fi
 
 # normalize RAW: prints the token when RAW (after an optional b64: decode and CR/LF removal) looks like one.
 normalize() {
@@ -84,5 +88,5 @@ elif command -v security >/dev/null 2>&1; then
 fi
 [ -n "$tok" ] || exit 1
 
-echo "megavibe: the Claude login expires inside ${MEGAVIBE_OAUTH_TOKEN_FALLBACK_HOURS:-24} h (or is absent); this session uses the stored long-lived token ($src)" >&2
+echo "megavibe: the Claude login is absent, expires inside ${MEGAVIBE_OAUTH_TOKEN_FALLBACK_HOURS:-24} h, or could not be read; this session uses the stored long-lived token ($src)" >&2
 printf '%s\n' "$tok"

@@ -78,8 +78,11 @@ elif [ -z "${MEGAVIBE_CLAUDE_CREDENTIALS:-}" ] && command -v perl >/dev/null 2>&
         if (!$pid) { setpgrp(0, 0); exec @ARGV; exit 127 }
         local $SIG{ALRM} = sub { kill "KILL", -$pid; exit 142 };
         alarm $t; waitpid($pid, 0); exit($? >> 8)' "${MEGAVIBE_CLAUDE_STATUS_TIMEOUT:-10}" \
-        "$CLAUDE_BIN" auth status >"$st_file" 2>/dev/null </dev/null || true
-      status=$(cat "$st_file" 2>/dev/null); rm -f "$st_file"
+        "$CLAUDE_BIN" auth status >"$st_file" 2>/dev/null </dev/null
+      st_rc=$?
+      # 142 is the deadline: what a killed call had printed so far is not an answer.
+      [ "$st_rc" = 142 ] || status=$(cat "$st_file" 2>/dev/null)
+      rm -f "$st_file"
     fi
   fi
 fi
