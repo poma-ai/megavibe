@@ -563,6 +563,7 @@ case $TOOLS in
   none) TL=""; SANDBOX_NOTE="no tools" ;;
 esac
 if [ -z "$EFFORT" ] && [ "$AS_REVIEWER" = 1 ]; then EFFORT=high; fi
+if [ -n "${MEGAVIBE_EFFORT_CAP:-}" ]; then _cap=$(bash "$SELF_DIR/effort-cap.sh" claude "$EFFORT") || _cap=""; [ "$_cap" != "$MEGAVIBE_EFFORT_CAP" ] || EFFORT=$_cap; fi
 ARGS=(-p --model "$MODEL" --output-format stream-json --verbose --no-session-persistence --disable-slash-commands --strict-mcp-config --setting-sources "" --tools "$TL")
 [ -z "$TL" ] || ARGS+=(--allowedTools "$TL")
 [ -z "$EFFORT" ] || ARGS+=(--effort "$EFFORT")

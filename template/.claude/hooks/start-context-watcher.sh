@@ -85,8 +85,11 @@ SID_Q=$(printf '%q' "$SID")
 HEALTH_SID_Q=$(printf '%q' "$SID_FULL")
 PWD_Q=$(printf '%q' "$(pwd)")
 WTRANS_Q=$(printf '%q' "$WTRANS")
+# A running tmux server does not take this session's environment: hand the opt-in effort cap over.
+CAP_Q=""
+[ -z "${MEGAVIBE_EFFORT_CAP:-}" ] || CAP_Q="MEGAVIBE_EFFORT_CAP=$(printf '%q' "$MEGAVIBE_EFFORT_CAP") "
 if tmux new -d -s "$TMUX_SESSION" \
-     "python3 $WATCHER_BIN_Q --session-id $SID_Q --health-session-id $HEALTH_SID_Q --project-dir $PWD_Q --transcript $WTRANS_Q" \
+     "${CAP_Q}python3 $WATCHER_BIN_Q --session-id $SID_Q --health-session-id $HEALTH_SID_Q --project-dir $PWD_Q --transcript $WTRANS_Q" \
      2>>"$SPAWN_LOG"; then
   echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) spawn ok" >> "$SPAWN_LOG" 2>/dev/null
 else

@@ -423,6 +423,20 @@ def _call_gemini(prompt: str, timeout: int) -> str:
     return out
 
 
+def _cap_effort(effort: str) -> str:
+    """Opt-in MEGAVIBE_EFFORT_CAP (effort-cap.sh); any failure keeps the effort."""
+    if not os.environ.get("MEGAVIBE_EFFORT_CAP"):
+        return effort
+    try:
+        r = subprocess.run(["bash", str(Path(__file__).resolve().parent / "effort-cap.sh"), "codex", effort],
+                           capture_output=True, text=True, timeout=20)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return effort
+    sys.stderr.write(r.stderr)
+    capped = r.returncode == 0 and r.stdout.strip() == os.environ["MEGAVIBE_EFFORT_CAP"]
+    return r.stdout.strip() if capped else effort
+
+
 def _call_codex(prompt: str, timeout: int) -> str:
     # codex CLI: `codex exec` with the prompt on stdin.
     # NOT --quiet: codex-cli 0.154.0 rejects it ("unexpected argument '--quiet'"),
@@ -433,7 +447,7 @@ def _call_codex(prompt: str, timeout: int) -> str:
     # sets the time and the plan tokens. Both overridable for a plan that lacks
     # this model; an unknown model fails the call and the chain falls to gemini.
     model = os.environ.get("MEGAVIBE_CODEX_MODEL", "gpt-5.6-terra")
-    effort = os.environ.get("MEGAVIBE_CODEX_EFFORT", "low")
+    effort = _cap_effort(os.environ.get("MEGAVIBE_CODEX_EFFORT", "low"))
     # The transcript slice is untrusted text and codex can run commands, so codex gets the allow-list
     # environment every megavibe worker gets (worker-env.sh), never the watcher's, and the same
     # sandbox policy (no login shell, KEY/SECRET/TOKEN names and the codex key out of commands).
@@ -460,6 +474,9 @@ def _call_codex(prompt: str, timeout: int) -> str:
         # model name. Before this pin existed, _call_codex passed no -m and so
         # always worked.
         cmd = list(base)
+        capped = _cap_effort("")   # a saved default above the cap
+        if capped:
+            cmd += ["-c", f"model_reasoning_effort={capped}"]
         r = subprocess.run(cmd + ["-"],
                            input=prompt, capture_output=True, text=True, timeout=timeout)
     if r.returncode != 0:
