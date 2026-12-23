@@ -79,4 +79,45 @@ else
   fi
   [[ -f "$report" ]] || false
 fi
+
+# An uncommitted ledger inside the worktree exists only there: refuse. Real git from here on.
+PATH=${PATH#"$T/bin:"}
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE TEST_CHECKOUT
+git init -q "$T/led/repo"
+cd "$T/led/repo"
+git config user.name Test; git config user.email test@example.invalid
+printf 'skipped/\n' > .gitignore; git add .gitignore; git commit -qm Initial
+wt="$T/led/repo-lg"
+remove_wt() { rc=0; out=$(bash "$MEGAVIBE_HOME/megavibe" worktree remove lg 2>&1) || rc=$?; }
+refused_for() {
+  remove_wt
+  if [[ "$rc" != 1 || "$out" != *"the ledger $1 has uncommitted"* || ! -f "$1/ledger.json" ]]; then
+    printf 'expected a refusal naming %s, got exit %s and output: %s\n' "$1" "$rc" "$out" >&2
+    exit 1
+  fi
+}
+git worktree add -q -b wt/lg "$wt"
+for dir in "$wt/ledger" "$wt/sub/dir/ledger" "$wt/skipped/ledger" "$wt/capital/Ledger"; do
+  mkdir -p "$dir"; echo '{}' > "$dir/ledger.json"
+  refused_for "$dir"
+  mv "$dir" "$T/led/moved-$((n = ${n:-0} + 1))"
+done
+# A repository inside the worktree holds its own commits, which go with it; so does a linked ledger folder.
+git init -q "$wt/embedded"; mkdir -p "$wt/embedded/ledger"; echo '{}' > "$wt/embedded/ledger/ledger.json"
+refused_for "$wt/embedded/ledger"
+mv "$wt/embedded" "$T/led/moved-embedded"
+mkdir -p "$wt/store/items" "$wt/link"; echo '{}' > "$wt/store/items/ledger.json"; ln -s ../store/items "$wt/link/ledger"
+refused_for "$wt/store/items"
+mv "$wt/store" "$T/led/moved-store"; mv "$wt/link" "$T/led/moved-link"
+# Committed, then changed: still refused. Committed and clean (its lock file aside), and a folder of that
+# name that is no ledger: removed.
+mkdir -p "$wt/ledger" "$wt/other/ledger"; echo '{}' > "$wt/ledger/ledger.json"; echo x > "$wt/other/ledger/note"
+git -C "$wt" add ledger; git -C "$wt" commit -qm Ledger
+echo '{"a":1}' > "$wt/ledger/ledger.json"
+refused_for "$wt/ledger"
+git -C "$wt" checkout -q ledger/ledger.json
+: > "$wt/ledger/.lock"; : > "$wt/ledger/.DS_Store"
+remove_wt
+if [[ "$rc" != 0 || -e "$wt" ]]; then printf 'expected the removal, got exit %s and output: %s\n' "$rc" "$out" >&2; exit 1; fi
 echo 'ok'
