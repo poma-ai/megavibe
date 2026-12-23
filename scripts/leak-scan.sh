@@ -50,7 +50,7 @@ report() {
 filter() { grep -a "$@"; [ $? -le 1 ]; }
 broken() {
   FOUND=1
-  printf '  FAIL  a filter failed: the check after this line is incomplete\n'
+  printf '  FAIL  a filter failed: the check after this line is incomplete (a file or a filter could not be read or run)\n'
 }
 
 # Placeholders that legitimately look like the thing they stand in for.
@@ -60,12 +60,32 @@ PLACEHOLDER='your-|YOUR_|example|EXAMPLE|placeholder|<[a-z]|\$\{|\$[A-Z]|\.\.\.|
 # spelled out in its source, so including it guarantees a permanent self-match
 # in four of the six checks — and a scanner that always reports something is a
 # scanner nobody reads.
+#
+# content_paths: the tracked paths that have content, NUL-separated. A submodule entry (by its mode
+# in the index), a dangling link and a link to a folder have none.
+content_paths() {
+  git ls-files -s -z | while IFS= read -r -d '' e; do
+    case "$e" in 160000\ *) continue ;; esac
+    p=${e#*$'\t'}
+    if [ -L "$p" ] && { [ ! -e "$p" ] || [ -d "$p" ]; }; then continue; fi
+    printf '%s\0' "$p"
+  done
+}
+# Reports only "a file could not be searched": xargs folds grep's status 1 (no match) and 2 (error) into one.
+grep_files='set +e; [ $# -eq 0 ] || grep -HnIE -e "$0" -- "$@" 2>/dev/null; [ $? -le 1 ]'
 scan_tracked() {
-  git ls-files -z | { xargs -0 grep -nIE "$1" 2>/dev/null || true; } \
+  content_paths | xargs -0 bash -c "$grep_files" "$1" \
     | filter -vE "$PLACEHOLDER" | filter -v '^scripts/leak-scan\.sh:'
 }
 
 echo "leak-scan: $(git rev-parse --abbrev-ref HEAD) @ $(git rev-parse --short HEAD)"
+
+# A tracked file that is missing, unreadable or no longer a file is not searched: say which.
+while IFS= read -r -d '' p; do
+  [ -f "$p" ] && [ -r "$p" ] && continue
+  FOUND=1
+  printf '  FAIL  incomplete: cannot read %s\n' "$p"
+done < <(content_paths)
 
 # --- 1. Credential shapes ---------------------------------------------------
 # Provider-specific prefixes. High precision: these have no innocent spelling.
@@ -105,7 +125,8 @@ report "personal identifiers in file content" "$H"
 # An icon has leaked here before. Images and archives are also where metadata
 # and whole documents hide from every grep above.
 BIN=$(git ls-files | filter -iE '\.(png|jpg|jpeg|gif|icns|ico|pdf|zip|tar|gz|sqlite|db|xlsx|docx)$') || broken
-report "binary/asset files tracked" "$(printf '%s' "$BIN" | sed 's/$/:0:/')"
+BIN=$(printf '%s' "$BIN" | sed 's/$/:0:/') || broken
+report "binary/asset files tracked" "$BIN"
 
 # --- 6. History -------------------------------------------------------------
 # The expensive one, and the one that matters: a secret removed in a later
