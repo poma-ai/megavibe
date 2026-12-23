@@ -3250,13 +3250,18 @@ launch_claude() {
   # A name the user has exported keeps that mark, on a `local` too (bash 3.2), and `allexport` marks every one.
   set +a
   export -n _tok
-  if [[ -z "${CLAUDE_CODE_OAUTH_TOKEN:+x}" && -f "$helper" ]]; then
+  # This runs with `&`, so bash started it with Ctrl-C ignored, which it cannot undo. The token read can
+  # hang on the Keychain: it gets the signal back, and an interrupted read must not go on to start Claude.
+  local _int=(perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV')
+  # (Without perl the helper offers nothing.)
+  if [[ -z "${CLAUDE_CODE_OAUTH_TOKEN:+x}" && -f "$helper" ]] && command -v perl >/dev/null 2>&1; then
     if [[ $need == 1 ]]; then
-      _tok=$(bash "$helper" --lookup) || _tok=""
+      _tok=$("${_int[@]}" bash "$helper" --lookup) || { [[ $? != 130 ]] || exit 130; _tok=""; }
     elif [[ ${AUTH_UNKNOWN:-0} != 1 && -n "${AUTH_JSON:-}" ]] && _file=$(auth_tmpfile); then
       # A working login: the helper offers the token only if this answer says it is about to lapse.
       printf '%s' "$AUTH_JSON" > "$_file"
-      _tok=$(MEGAVIBE_CLAUDE_AUTH_STATUS="$_file" bash "$helper") || _tok=""
+      _tok=$(MEGAVIBE_CLAUDE_AUTH_STATUS="$_file" "${_int[@]}" bash "$helper") ||
+        { [[ $? != 130 ]] || { rm -f "$_file"; exit 130; }; _tok=""; }
       rm -f "$_file"
     fi
   fi

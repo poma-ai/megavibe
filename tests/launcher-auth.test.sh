@@ -32,6 +32,7 @@ cat > "$T/bin/claude" <<'STUB'
 case "$1 $2" in
   "auth status")
     case "$STATUS" in
+      lapsing) echo '{"loggedIn":true,"authMethod":"claude.ai","loginExpiresAt":1000000001}' ;;
       out) echo '{"loggedIn":false,"authMethod":"none"}'; exit 1 ;;
       hang) echo call >> "$T_DIR/status-calls"; exec sleep 8 ;;
       *) echo "{\"loggedIn\":true,\"authMethod\":\"$STATUS\"}" ;;
@@ -45,6 +46,7 @@ cat > "$T/bin/security" <<'STUB'
 #!/bin/bash
 case " $* " in *" -w "*) ;; *) exit 44 ;; esac
 echo x >> "$T_DIR/lookups"
+if [ $(($(wc -l < "$T_DIR/lookups"))) = "${SLOW_AT:-0}" ]; then : > "$T_DIR/slow"; sleep 4; fi
 [ $(($(wc -l < "$T_DIR/lookups"))) -le "${LOOKUPS:-0}" ] || exit 44
 echo "$T_TOKEN"
 STUB
@@ -148,6 +150,35 @@ sys.exit(rc if rc >= 0 else 128 - rc)
 PY
 RC=$?
 check "Ctrl-C during the status call: exit 130, no login, no session (rc $RC)" '[ "$RC" = 130 ] && [ ! -e "$T/login" ] && [ ! -e "$T/session" ]'
+
+# Ctrl-C while the token is read from a slow Keychain: at the login step and in the last step before Claude.
+for case in "out 1:" "out 2:" "out 2:--resume abc" "lapsing 1:"; do
+  project
+  : > "$T/lookups"; mv "$T/lookups" "$T/lookups.old"
+  [ ! -e "$T/slow" ] || mv "$T/slow" "$T/slow.old"
+  [ ! -e "$T/session" ] || mv "$T/session" "$T/session.old"
+  # shellcheck disable=SC2086
+  at=${case%%:*}
+  STATUS="${at% *}" LOOKUPS=9 SLOW_AT="${at#* }" python3 - "$MEGAVIBE_HOME/megavibe" "$T" ${case#*:} > "$T/out" 2>&1 <<'PY'
+import os, signal, subprocess, sys, time
+launcher, tmp, args = sys.argv[1], sys.argv[2], sys.argv[3:]
+p = subprocess.Popen(['bash', launcher] + args, stdin=subprocess.DEVNULL, start_new_session=True,
+                     preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+for _ in range(400):
+    if os.path.exists(os.path.join(tmp, 'slow')):
+        break
+    time.sleep(0.05)
+else:
+    sys.exit(99)
+time.sleep(0.3)
+os.killpg(p.pid, signal.SIGINT)
+rc = p.wait(timeout=60)
+time.sleep(5)  # longer than the stub: a survivor would have started Claude by now
+sys.exit(rc if rc >= 0 else 128 - rc)
+PY
+  RC=$?
+  check "Ctrl-C during Keychain read ${case}: Claude does not start (rc $RC)" '[ "$RC" != 99 ] && [ ! -e "$T/session" ]'
+done
 
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]
