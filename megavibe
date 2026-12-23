@@ -18,6 +18,8 @@ set -euo pipefail
 
 MEGAVIBE_HOME="${MEGAVIBE_HOME:-$HOME/.megavibe}"
 LAUNCH_PROJECT="$PWD"
+# A relative token file means the folder the launcher was started in, wherever Claude ends up.
+case "${MEGAVIBE_OAUTH_TOKEN_FILE:-}" in ''|/*) ;; *) MEGAVIBE_OAUTH_TOKEN_FILE="$PWD/$MEGAVIBE_OAUTH_TOKEN_FILE" ;; esac
 
 # Informational commands must exit before setup, syncs or update checks.
 # Only the first argument belongs to this dispatch; later flags go to Claude.
@@ -547,6 +549,82 @@ run_bounded() {
     exit($st == 0 ? 0 : 1);
   ' "$secs" "$in" "$out" "$@"
 }
+
+# auth_tmpfile: a private file in TMPDIR, else in $MEGAVIBE_HOME (status output names the account).
+auth_tmpfile() {
+  mktemp "${TMPDIR:-/tmp}/megavibe-auth.XXXXXX" 2>/dev/null || mktemp "$MEGAVIBE_HOME/megavibe-auth.XXXXXX" 2>/dev/null
+}
+
+# read_auth_status: sets AUTH_JSON to what `claude auth status` printed ({} when nothing
+# came) and AUTH_UNKNOWN to 1 when it could not be had in time. A hanging CLI or network
+# would otherwise park an unattended start for good. Unknown is never "logged out".
+# MEGAVIBE_CLAUDE_STATUS_TIMEOUT sets the bound in seconds (default 15, clamped to 1-120);
+# a call that times out is tried once more with twice the bound. Without perl it is unbounded.
+read_auth_status() {
+  local secs="${MEGAVIBE_CLAUDE_STATUS_TIMEOUT:-15}" out rc bound
+  case "$secs" in
+    [0-9]|[0-9][0-9]|[0-9][0-9][0-9]) secs=$((10#$secs)) ;;
+    *) secs=15 ;;
+  esac
+  if [ "$secs" -lt 1 ]; then secs=1; elif [ "$secs" -gt 120 ]; then secs=120; fi
+  AUTH_JSON=""; AUTH_UNKNOWN=0
+  if ! command -v perl >/dev/null 2>&1; then
+    AUTH_JSON=$(claude auth status 2>/dev/null) || true
+  # A file, not a pipe: a process that escapes the group cannot hold the read open.
+  elif out=$(auth_tmpfile); then
+    for bound in "$secs" $((secs * 2)); do
+      [ "$bound" = "$secs" ] || echo "megavibe: the login check did not answer within $secs s, trying once more (up to $bound s)" >&2
+      rc=0; run_bounded "$bound" /dev/null "$out" claude auth status || rc=$?
+      [ "$rc" = 124 ] || break
+    done
+    case "$rc" in
+      # Ctrl-C reaches run_bounded, not the call's own group; bash would carry on as if it had answered.
+      130) rm -f "$out"; exit 130 ;;
+      124) AUTH_UNKNOWN=1
+           echo "megavibe: the login check timed out after $secs s, and again after $((secs * 2)) s" >&2 ;;
+      2) AUTH_UNKNOWN=1 ;;
+      *) AUTH_JSON=$(cat "$out" 2>/dev/null) || AUTH_JSON="" ;;
+    esac
+    rm -f "$out"
+  else
+    AUTH_UNKNOWN=1
+    echo "megavibe: no temporary file for the login check, so it was not run" >&2
+  fi
+  [ -n "$AUTH_JSON" ] || AUTH_JSON='{}'
+  record_auth_method
+}
+
+# The login method of the last answered status call, and when: what an unanswered one is judged by.
+# One record per Claude config directory, since each has its own login; a relative one is a different
+# directory in every folder Claude is started from.
+auth_record_file() {
+  local dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  case "$dir" in /*) ;; *) dir="$(pwd -P)/$dir" ;; esac
+  printf '%s/state/auth-method.%s' "$MEGAVIBE_HOME" "$(printf '%s' "$dir" | cksum | tr -cd '0-9')"
+}
+record_auth_method() {
+  local m
+  m=$(printf '%s' "$AUTH_JSON" | jq -r '.authMethod // empty' 2>/dev/null) || return 0
+  case "$m" in ''|*[!A-Za-z_.]*) return 0 ;; esac
+  { mkdir -p "$MEGAVIBE_HOME/state" && printf '%s %s\n' "$m" "$(date +%s)" > "$(auth_record_file)"; } 2>/dev/null || true
+}
+
+# True when that record is at most 30 days old and names a login the billing bar lets through:
+# claude.ai, or a third-party provider (with the same kind of notice).
+auth_record_allows() {
+  local m="" t=""
+  read -r m t 2>/dev/null < "$(auth_record_file)" || return 1
+  case "$t" in ''|*[!0-9]*) return 1 ;; esac
+  [ $(( $(date +%s) - t )) -le $((30 * 86400)) ] || return 1
+  case "$m" in
+    claude.ai) ;;
+    third_party) echo -e "  ${DIM}(last seen: a third-party provider, billed by that provider, not by your subscription)${RESET}" ;;
+    *) return 1 ;;
+  esac
+}
+
+# launch_claude's way out when it must not start Claude. 78 tells the launch loop to stop.
+auth_refuse() { echo -e "  ${RED}Refusing to launch: $1${RESET}" >&2; exit 78; }
 
 # condense_commits: stdin is a stream of commit messages, each preceded by a
 # \001 byte. Prints "* subject" plus the first ~400 characters of the body, with
@@ -1172,7 +1250,7 @@ fi
 # launch and not handled here; third-party and cloud providers only get a notice.
 bar_api_billing() {
   local aj="${1:-}" reason=""
-  [ -n "$aj" ] || aj=$(claude auth status 2>/dev/null || echo '{}')
+  [ -n "$aj" ] || { read_auth_status; aj="$AUTH_JSON"; }
   case "$(echo "$aj" | jq -r '.authMethod // "claude.ai"' 2>/dev/null)" in
     api_key|api_key_helper) reason="Claude Code is using an API key (authMethod api_key)" ;;
     third_party) echo -e "  ${DIM}(Claude Code is using a third-party provider: billed by that provider, not by your subscription)${RESET}" ;;
@@ -1192,6 +1270,16 @@ bar_api_billing() {
 # The Claude user settings file, as Claude Code finds it (CLAUDE_CONFIG_DIR, else ~/.claude);
 # MEGAVIBE_USER_SETTINGS overrides it, as in scripts/usage-route.sh and scripts/user-default.py.
 user_settings_file() { printf '%s\n' "${MEGAVIBE_USER_SETTINGS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json}"; }
+
+# True when a settings file Claude reads from the current directory (user, project, project local)
+# sets a non-empty apiKeyHelper. MEGAVIBE_USER_SETTINGS is megavibe's own override, not Claude's.
+settings_have_api_key_helper() {
+  local f
+  for f in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" .claude/settings.json .claude/settings.local.json; do
+    [ -f "$f" ] && jq -e '(.apiKeyHelper // "") != ""' "$f" >/dev/null 2>&1 && return 0
+  done
+  return 1
+}
 
 # A user-level model/effort default that changed since the last launch (a /model or /effort side
 # effect, or a deliberate choice): one line, once per change; MEGAVIBE_DEFAULT_AUTOCLEAR=1 removes it.
@@ -1274,7 +1362,10 @@ compute_router_args() {
         local plan=""
         # (set -e + pipefail: `claude auth status` exits 1 when logged out, so every assignment here must tolerate failure)
         plan=$(printf '%s' "${AUTH_JSON:-}" | jq -r '.subscriptionType // empty' 2>/dev/null) || plan=""
-        [ -n "$plan" ] || [ -n "${AUTH_JSON:-}" ] || plan=$(claude auth status 2>/dev/null | jq -r '.subscriptionType // empty' 2>/dev/null) || plan=""
+        if [ -z "$plan" ] && [ -z "${AUTH_JSON:-}" ]; then
+          read_auth_status
+          plan=$(printf '%s' "$AUTH_JSON" | jq -r '.subscriptionType // empty' 2>/dev/null) || plan=""
+        fi
         case "$plan" in
           max|max_*) ;;
           *) plan_note=" (the upgrade to $model is for Max plans; this plan is ${plan:-unknown})"; model="" ;;
@@ -2107,7 +2198,7 @@ if [ -n "$REPO_DIR" ]; then
               "$REPO_DIR/scripts/codex-review.sh" "$REPO_DIR/scripts/codex-job.sh" "$REPO_DIR/scripts/effort-cap.sh" "$REPO_DIR/scripts/worker-env.sh" "$REPO_DIR/scripts/reviewers.sh" \
               "$REPO_DIR/scripts/disk-watch.sh" "$REPO_DIR/scripts/usage-route.sh" \
               "$REPO_DIR/scripts/second-opinion.sh" "$REPO_DIR/scripts/deliverables-index.sh" \
-              "$REPO_DIR/scripts/tick.sh" "$REPO_DIR/scripts/claude-auth-check.sh" \
+              "$REPO_DIR/scripts/tick.sh" "$REPO_DIR/scripts/claude-auth-check.sh" "$REPO_DIR/scripts/oauth-token-fallback.sh" \
               "$REPO_DIR/scripts/trash.sh" "$REPO_DIR/scripts/trash-empty.sh" \
               "$REPO_DIR/scripts/amass.sh" "$REPO_DIR/scripts/claude-review.sh" "$REPO_DIR/scripts/worktrees-audit.sh" \
               "$REPO_DIR/scripts/amass-gate.sh" "$REPO_DIR/scripts/codex-progress.sh" "$REPO_DIR/scripts/megavibe-node.sh" "$REPO_DIR/scripts/usage-probe.sh" "$REPO_DIR/scripts/quota-resets.sh" "$REPO_DIR/scripts/scratch-root.sh" "$REPO_DIR/scripts/scratch-own.sh" "$REPO_DIR/scripts/review-copy.sh" "$REPO_DIR/scripts/sessions.sh" "$REPO_DIR/scripts/restart.sh" "$REPO_DIR/scripts/restart-all.sh" "$REPO_DIR/scripts/repo-id.sh" "$REPO_DIR/scripts/memory-config.sh" "$REPO_DIR/scripts/guard-run.sh"; do
@@ -2844,19 +2935,29 @@ if [ -n "${ANTHROPIC_API_KEY:-}" ]; then
 fi
 
 # Check subscription login (catches expired sessions too, e.g. after travel)
-AUTH_JSON=$(claude auth status 2>/dev/null || echo '{}')
+# Started from inside a session that runs on the fallback token: the inherited value is not the
+# user's explicit one. Drop it, so this launch decides again (and launch_claude sees Remote Control).
+if [ "${MEGAVIBE_OAUTH_TOKEN_SOURCE:-}" = fallback ]; then
+  unset CLAUDE_CODE_OAUTH_TOKEN MEGAVIBE_OAUTH_TOKEN_SOURCE
+fi
+read_auth_status
 AUTH_LOGGED_IN=$(echo "$AUTH_JSON" | jq -r '.loggedIn // false' 2>/dev/null || echo "false")
 
-if [ "$AUTH_LOGGED_IN" != "true" ]; then
+
+if [ "$AUTH_UNKNOWN" != 1 ] && [ "$AUTH_LOGGED_IN" != "true" ] && [ -z "${CLAUDE_CODE_OAUTH_TOKEN:+x}" ] &&
+   bash "$MEGAVIBE_HOME/scripts/oauth-token-fallback.sh" --lookup >/dev/null 2>&1; then
+  # No interactive login that nobody is there to complete. launch_claude decides, and reads the token.
+  echo -e "  ${YELLOW}The Claude login has lapsed: this session starts on the stored long-lived token (no Remote Control).${RESET}"
+elif [ "$AUTH_UNKNOWN" != 1 ] && [ "$AUTH_LOGGED_IN" != "true" ]; then
   echo ""
   echo -e "  ${YELLOW}Claude Code subscription login required.${RESET}"
   echo "  Opening login now..."
   echo ""
   claude auth login 2>&1 || true
   # Re-check after login attempt
-  AUTH_JSON=$(claude auth status 2>/dev/null || echo '{}')
+  read_auth_status
   AUTH_LOGGED_IN=$(echo "$AUTH_JSON" | jq -r '.loggedIn // false' 2>/dev/null || echo "false")
-  if [ "$AUTH_LOGGED_IN" != "true" ]; then
+  if [ "$AUTH_UNKNOWN" != 1 ] && [ "$AUTH_LOGGED_IN" != "true" ]; then
     echo ""
     echo -e "  ${RED}Login failed or cancelled.${RESET} Megavibe requires a Claude subscription."
     exit 1
@@ -3125,11 +3226,57 @@ launch_claude() {
       export CLAUDE_CODE_TMPDIR="$base"
     fi
   fi
+  # The one login decision of this start, made here because this is the directory Claude starts in,
+  # from the login step's answer (AUTH_*). `need`: the start depends on the stored token.
+  local need=0 helper="$MEGAVIBE_HOME/scripts/oauth-token-fallback.sh" _xt=0 _tok="" _file _a _kept=()
+  if [[ ${AUTH_UNKNOWN:-0} == 1 ]]; then
+    # Unknown cannot pass the billing bar by itself.
+    [[ ${MEGAVIBE_ALLOW_API_BILLING:-0} == 1 || -n "${CLAUDE_CODE_OAUTH_TOKEN:+x}" ]] || auth_record_allows || need=1
+  elif [[ ${AUTH_LOGGED_IN:-true} != true ]]; then
+    need=1
+  fi
+  # An apiKeyHelper outranks every token and the login: not with an unknown login, nor for a start on the stored token.
+  if [[ ${MEGAVIBE_ALLOW_API_BILLING:-0} != 1 ]] &&
+     [[ ${AUTH_UNKNOWN:-0} == 1 || ( $need == 1 && -z "${CLAUDE_CODE_OAUTH_TOKEN:+x}" ) ]] &&
+     settings_have_api_key_helper; then
+    auth_refuse "an apiKeyHelper is configured and no login is confirmed, so this start could bill per token. Run 'claude auth login', or set MEGAVIBE_ALLOW_API_BILLING=1."
+  fi
+  # A stored long-lived token (`claude setup-token`) goes into Claude's own process only; an explicit
+  # value always wins. Tracing (bash -x, SHELLOPTS=xtrace) would print it: off while it is in hand.
+  case $- in *x*) _xt=1; { set +x; } 2>/dev/null ;; esac
+  # A name the user has exported keeps that mark, on a `local` too (bash 3.2), and `allexport` marks every one.
+  set +a
+  export -n _tok
+  if [[ -z "${CLAUDE_CODE_OAUTH_TOKEN:+x}" && -f "$helper" ]]; then
+    if [[ $need == 1 ]]; then
+      _tok=$(bash "$helper" --lookup) || _tok=""
+    elif [[ ${AUTH_UNKNOWN:-0} != 1 && -n "${AUTH_JSON:-}" ]] && _file=$(auth_tmpfile); then
+      # A working login: the helper offers the token only if this answer says it is about to lapse.
+      printf '%s' "$AUTH_JSON" > "$_file"
+      _tok=$(MEGAVIBE_CLAUDE_AUTH_STATUS="$_file" bash "$helper") || _tok=""
+      rm -f "$_file"
+    fi
+  fi
+  if [[ $need == 1 && -z "$_tok" && -z "${CLAUDE_CODE_OAUTH_TOKEN:+x}" ]]; then
+    auth_refuse "no usable login is known and there is no stored token. Run 'claude auth login', or set MEGAVIBE_ALLOW_API_BILLING=1 if the login check does not answer."
+  fi
   if [ -n "${MEGAVIBE_RESTART_PICKUP:-}" ]; then
     local pickup_sid
     pickup_sid=$(jq -er .sessionId "$MEGAVIBE_RESTART_MARKER") || return 1
     bash "$MEGAVIBE_HOME/scripts/restart.sh" replace "$pickup_sid" || return 1
   fi
+  if [[ -n "$_tok" ]]; then
+    export CLAUDE_CODE_OAUTH_TOKEN="$_tok" MEGAVIBE_OAUTH_TOKEN_SOURCE=fallback
+    # Claude Code: a setup-token "can't establish Remote Control sessions" (and cannot fetch claude.ai
+    # connectors). Drop the bare flag so the session starts, and say so.
+    for _a in "$@"; do [[ "$_a" == --remote-control ]] || _kept+=("$_a"); done
+    if [[ ${#_kept[@]} -ne $# ]]; then
+      set -- ${_kept[@]+"${_kept[@]}"}
+      echo "megavibe: Remote Control is off for this session (the stored long-lived token cannot establish it)" >&2
+    fi
+  fi
+  unset _tok _a _kept
+  [[ $_xt == 1 ]] && set -x
   exec claude "$@"
 }
 
@@ -3413,7 +3560,8 @@ if $IS_RESUME; then
     CLAUDE_PID=$!
     update_lock_pid "$CLAUDE_PID"
     record_launch "$CLAUDE_PID"
-    wait $CLAUDE_PID 2>/dev/null || true
+    _rc=0; wait $CLAUDE_PID 2>/dev/null || _rc=$?
+    [ "$_rc" != 78 ] || exit 1   # launch_claude refused, and said why
     restart_after_exit || break
   done
   exit 0
@@ -3648,7 +3796,8 @@ while true; do
   # Patch the lock with claude's actual PID (not the bash wrapper's $$)
   update_lock_pid "$CLAUDE_PID"
   record_launch "$CLAUDE_PID"
-  wait $CLAUDE_PID 2>/dev/null || true
+  _rc=0; wait $CLAUDE_PID 2>/dev/null || _rc=$?
+  [ "$_rc" != 78 ] || exit 1   # launch_claude refused, and said why
 
   restart_after_exit && continue
 

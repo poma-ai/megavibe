@@ -15,7 +15,8 @@
 # Exit 0: the login outlasts HOURS (default 12). Exit 1: it expires inside HOURS, has
 # expired, or nobody is logged in. Exit 2: no credentials found, or the lifetime is
 # unknown (logged in, but no usable expiry anywhere). --quiet prints
-# nothing on exit 0 (for hooks and ticks that only want the warning).
+# nothing on exit 0 (for hooks and ticks that only want the warning), except the one line a session
+# started on the launcher's long-lived-token fallback always prints.
 #
 # Source: `claude auth status` first (its loginExpiresAt is the login's own lifetime, and
 # it is what Claude Code itself uses); only when that is unavailable, the macOS keychain
@@ -45,7 +46,12 @@ json=""; src=""
 ADVICE="run /login at the laptop (not possible over Remote Control), or \`claude setup-token\` for a long-lived headless token, BEFORE an unattended window"
 # A long-lived token from `claude setup-token` lives in the environment and Claude Code uses
 # it when set, whatever an older keychain entry or file says: not an alarm, not "unknown".
-if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:+x}" ]; then
+  # Started on the launcher's fallback: the login itself is lapsing, and the stored token (about a
+  # year) is what keeps this session alive. Say so every time, even --quiet: it needs a renewal later.
+  if [ "${MEGAVIBE_OAUTH_TOKEN_SOURCE:-}" = fallback ]; then
+    echo "claude-auth: this session runs on the stored long-lived token (the launcher's fallback; the login was about to lapse); renew the login at the laptop and re-store the token before it ages out"; exit 0
+  fi
   [ "$QUIET" = 1 ] || echo "claude-auth: long-lived token from the environment (CLAUDE_CODE_OAUTH_TOKEN); its expiry is not recorded here"; exit 0
 fi
 # `claude auth status`: the login's own expiry. Only hours are printed from it (it also
@@ -67,13 +73,16 @@ elif [ -z "${MEGAVIBE_CLAUDE_CREDENTIALS:-}" ] && command -v perl >/dev/null 2>&
     trap 'rm -f "$st_file"' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
     st_file=$(mktemp "${TMPDIR:-/tmp}/claude-auth-status.XXXXXX" 2>/dev/null) || st_file=""
     if [ -n "$st_file" ]; then
+      st_rc=0   # an exported errexit must not end the script on the call's expected exit 1
       perl -e '
         my $t = shift; my $pid = fork; die unless defined $pid;
         if (!$pid) { setpgrp(0, 0); exec @ARGV; exit 127 }
         local $SIG{ALRM} = sub { kill "KILL", -$pid; exit 142 };
         alarm $t; waitpid($pid, 0); exit($? >> 8)' "${MEGAVIBE_CLAUDE_STATUS_TIMEOUT:-10}" \
-        "$CLAUDE_BIN" auth status >"$st_file" 2>/dev/null </dev/null || true
-      status=$(cat "$st_file" 2>/dev/null); rm -f "$st_file"
+        "$CLAUDE_BIN" auth status >"$st_file" 2>/dev/null </dev/null || st_rc=$?
+      # 142 is the deadline: what a killed call had printed so far is not an answer.
+      [ "$st_rc" = 142 ] || status=$(cat "$st_file" 2>/dev/null)
+      rm -f "$st_file"
     fi
   fi
 fi
@@ -116,7 +125,7 @@ else
     # Bounded: a hung keychain must not stall the SessionStart hook that calls this. perl's
     # alarm kills the child (exit 142); without perl the call runs unbounded.
     if command -v perl >/dev/null 2>&1; then
-      json=$(perl -e 'alarm 5; exec @ARGV' security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null); rc=$?
+      rc=0; json=$(perl -e 'alarm 5; exec @ARGV' security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null) || rc=$?
       if [ "$rc" = 142 ]; then echo "claude-auth: the keychain did not answer within 5 s; login lifetime unknown"; exit 2; fi
       [ "$rc" = 0 ] && [ -n "$json" ] && src="keychain" || json=""
     else
