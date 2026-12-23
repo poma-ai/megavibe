@@ -1844,7 +1844,9 @@ _rd_remote_ask() {    # $1: host<TAB>finding<TAB>paths; $2: optional parser fail
      else hint("(?:ssh|autossh|mosh|sftp)\\s+([a-zA-Z0-9_@.][a-zA-Z0-9_@.:-]*)(?:\\s|$)"; 0) end | short) as $host |
     (if $host == "" then "an unresolved host" else $host end) as $host |
     (($rows | map(select(.[1] == "tmux target" or .[1] == "screen target")) | .[0][2]) //
-     hint("(?:-t\\s*|-S\\s+)([^\\s;]+)"; 0) | short) as $pane |
+     # an option word of a tmux or screen command, never a "-t" inside another word, a path or quoted text;
+     # a continuation line and an escaped character belong to the command
+     hint("(?:^|[^a-zA-Z0-9_.-])(?:tmux(?=(?:[ \\t]|\\\\\\n))(?:[^;&|\\n\u0027\"\\\\]|\\\\(?:.|\\n)|\u0027[^\u0027]*\u0027|\"(?:[^\"\\\\]|\\\\(?:.|\\n))*\")*?[ \\t](?:\\\\\\n)*-t(?:[ \\t]|\\\\\\n)*|screen(?=(?:[ \\t]|\\\\\\n))(?:[^;&|\\n\u0027\"\\\\]|\\\\(?:.|\\n)|\u0027[^\u0027]*\u0027|\"(?:[^\"\\\\]|\\\\(?:.|\\n))*\")*?[ \\t](?:\\\\\\n)*-S(?:[ \\t]|\\\\\\n)+)([^\\s;]+)"; 0) | short) as $pane |
     ($rows | map(.[1]) | join(" ")) as $findings |
     ($first[2] // "" | short) as $paths |
     (if $failure != "" then
@@ -4499,7 +4501,10 @@ if REMOTE or os.environ.get("RD_PROBE") == "1":
         # The transport gate already fired. Any parser failure must ask.
         sys.exit(3)
 seen, rows = set(), []
-for host, what, paths in sorted(remote, key=lambda x: not x[1].startswith("the whole")):      # the text as written first
+remote.sort(key=lambda x: not x[1].startswith("the whole"))      # the text as written first
+if len(remote) > 40:      # the list is cut below: what names a delete must not be what is lost
+    remote.sort(key=lambda x: x[1].startswith("the whole") or not (deletion(x) or re.search(r"\b(?:rm|rmdir|unlink|shred|srm)\b|delet|remov", x[1])))
+for host, what, paths in remote:
     row = "R\t" + clean(host, 120) + "\t" + clean(what, 300) + "\t" + clean(" ".join(paths), 3000)
     if row not in seen:
         seen.add(row); rows.append(row)
