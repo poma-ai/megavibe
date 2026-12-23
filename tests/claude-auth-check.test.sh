@@ -174,5 +174,28 @@ printf '{"claudeAiOauth":{"accessToken":"%s","refreshToken":"%s","expiresAt":0,"
 run "$T/acc0.json"
 check "record with access 0 and a valid refresh: access n/a, ok" '[ "$RC" = 0 ] && [[ "$o" == *"access token n/a, refresh token 600.0 h"* ]]'
 
+# A name the user has exported (or `allexport`) must not carry the login record to any child.
+LB="$T/leakbin"; mkdir -p "$LB" "$T/leaktmp"
+spy='for n in json status; do eval "x=\${$n:-}"; case "$x" in *EXAMPLE-token*|*someone@example*) echo "$n in ${0##*/}" >> "$LEAKS" ;; esac; done'
+for tool in jq awk rm cat; do
+  printf '#!/bin/sh\n%s\nexec %s "$@"\n' "$spy" "$(command -v "$tool")" > "$LB/$tool"
+done
+printf '#!/bin/sh\n%s\ncat "%s"\n' "$spy" "$T/st-ok.json" > "$LB/claude"
+printf '#!/bin/sh\n%s\ncat "%s"\n' "$spy" "$T/fake-ok.json" > "$LB/security"
+printf '#!/bin/sh\necho Darwin\n' > "$LB/uname"
+chmod +x "$LB"/*
+for how in "json=x status=x" "SHELLOPTS=allexport"; do
+  for st in "$T/st-ok.json" "$T/st-garbage.json"; do   # an answer from the status call, and the stored record
+    : > "$T/leaks"
+    printf '#!/bin/sh\n%s\ncat "%s"\n' "$spy" "$st" > "$LB/claude"
+    o=$(env -i PATH="$LB:$PATH" HOME="$T/home" TMPDIR="$T/leaktmp" LEAKS="$T/leaks" MEGAVIBE_NOW=$NOW $how bash "$REPO/scripts/claude-auth-check.sh" 2>&1); RC=$?
+    check "$how, ${st##*/}: no child sees the login record under a variable ($(sort -u "$T/leaks" | tr '\n' ' '))" '[ "$RC" = 0 ] && [ ! -s "$T/leaks" ]'
+  done
+done
+
+# An exported xtrace must not print the stored record.
+o=$(env -i PATH="$LB:$PATH" HOME="$T/home" TMPDIR="$T/leaktmp" LEAKS="$T/leaks" MEGAVIBE_NOW=$NOW SHELLOPTS=xtrace bash "$REPO/scripts/claude-auth-check.sh" 2>&1); RC=$?
+check "an exported xtrace prints no token" '[ "$RC" = 0 ] && [[ "$o" != *"$SECRET"* ]] && [[ "$o" != *"$EMAIL"* ]]'
+
 printf 'passed=%s failed=%s\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]
