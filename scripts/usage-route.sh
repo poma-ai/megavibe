@@ -673,7 +673,11 @@ if [ "$PROVIDER" = codex ]; then
 elif [ -f "$FILE" ] && [ -r "$FILE" ]; then
   # Bound the input before parsing it once. The decision engine reduces each
   # selected window to its accepted peak; forecast and pace use this same snapshot.
-  HISTORY=$(tail -n 5000 "$FILE" 2>/dev/null | jq -cR 'fromjson? | select(type == "object")' 2>/dev/null | jq -sc '.' 2>/dev/null) || none
+  # At a week change a session can write an old weekly percent under the new reset time. A weekly reading of 5 percent or
+  # more from the first 10 minutes of its window (reset minus 7 days; 180 s of slack before it, reset times jitter) does not
+  # count: real use climbs far slower, and it is cumulative, so the next reading contains it.
+  HISTORY=$(tail -n 5000 "$FILE" 2>/dev/null | jq -cR 'fromjson? | select(type == "object")
+    | if (try (.sd.p >= 5 and (.t - (.sd.r | if . > 100000000000 then . / 1000 else . end) + 604800 | . >= -180 and . <= 600)) catch false) then .sd = null else . end' 2>/dev/null | jq -sc '.' 2>/dev/null) || none
   [ -n "$HISTORY" ] || none
   ROW=$(jq -c 'select(length > 0)' <<<"$HISTORY" 2>/dev/null) || none
 fi

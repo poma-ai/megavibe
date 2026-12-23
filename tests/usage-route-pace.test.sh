@@ -27,9 +27,9 @@ row "$NOW" 19 "$RESET" > "$MEGAVIBE_USAGE_FILE"
 o=$(pace)
 check '14 percent elapsed: linear estimate before the old 25 percent gate' 'near "$(field 3)" 14 && near "$(field 4)" 135.714 && near "$(field 7)" 6.02'
 check 'one sample: recent fields empty, seven fields retained' '[[ "$o" == claude\|19\|* ]] && [ "$(field 5)$(field 6)" = "" ] && [ "$(printf "%s" "$o" | tr -cd "|")" = "||||||" ]'
-row "$NOW" 19 "$((NOW + WEEK - 1))" > "$MEGAVIBE_USAGE_FILE"
+row "$NOW" 4 "$((NOW + WEEK - 1))" > "$MEGAVIBE_USAGE_FILE"
 o=$(pace)
-check 'tiny elapsed fraction: no linear estimate' '[ "$(field 4)" = "" ] && [ "$(field 2)" = 19 ]'
+check 'tiny elapsed fraction: no linear estimate' '[ "$(field 4)" = "" ] && [ "$(field 2)" = 4 ]'
 row "$NOW" 19 "$((NOW + WEEK - 30240))" > "$MEGAVIBE_USAGE_FILE"
 o=$(pace)
 check 'exactly five percent allows an estimate' 'near "$(field 4)" 380'
@@ -172,7 +172,7 @@ for arg in "$@"; do
     '.band') stage=band ;;
     '.reason') stage=reason ;;
     *'def pick($k):'*) stage=decision ;;
-    'fromjson? | select(type == "object")') stage=stream ;;
+    'fromjson? | select(type == "object")'*'.sd = null'*) stage=stream ;;
     '.') stage=history ;;
     'select(length > 0)') stage=row ;;
   esac
