@@ -43,6 +43,8 @@ An oversized input to Gemini without a timeout can stall the session.
    wc -c "$IN"   # about 200 KB at most; a cut at the start of a section can split one line, which is harmless
    ```
 
+   When a hook message named a ledger folder (`megavibe ledger where` prints it again), its open items are the task and decision state and TASKS.md is secondary: append the output of `megavibe ledger list`, and the `<id>.json` files behind it as far as they fit in 60 KB, to `$IN` as well.
+
 4. **Call the allocated backend, time-bounded** (Codex example below; subagent and Gemini calls follow), into a staging file that is promoted to WORKING_CONTEXT only once it is a real answer. A failed or cut-off backend must never touch the canonical file: a hook treats a fresh non-empty WORKING_CONTEXT as "rehydration done" and stops reminding you.
 
    ```bash

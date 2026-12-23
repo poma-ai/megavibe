@@ -10,6 +10,23 @@ command -v python3 >/dev/null 2>&1 || {
 }
 # Preserve hook JSON stdin while the Python program comes from a here document.
 exec 3<&0
+# The ledger of the project (opt-in; see ledger-path.sh), found before Python starts: no process without one.
+LEDGER_DIR=""; LEDGER_BROKEN=""; _p="." _prev=""
+for _x in "$@"; do
+  [ "$_prev" != --project ] || _p="$_x"
+  case "$_x" in --project=*) _p="${_x#*=}" ;; esac
+  _prev="$_x"
+done
+_LH="${0%/*}/ledger-path.sh"; [ -f "$_LH" ] || _LH="${HOME:-/nonexistent}/.megavibe/template/.claude/hooks/ledger-path.sh"
+if [ -f "$_LH" ] && . "$_LH"; then
+  _here="$PWD"
+  if CDPATH="" cd -P -- "$_p" 2>/dev/null; then
+    ledger_find
+    if [ -n "$LEDGER_DIR" ]; then ledger_counts >/dev/null || LEDGER_BROKEN=1; fi
+    cd "$_here" || exit 2
+  fi
+fi
+export LEDGER_DIR LEDGER_BROKEN
 exec python3 - "$@" <<'PY'
 import argparse
 import contextlib
@@ -256,14 +273,21 @@ def main():
         count = marked(newer)
         blocks, info, advisory = [], [], []
         info.append("%d uncovered events; %d marked-decision events" % (len(newer), count))
-        if not Path(".agent/DECISIONS.md").is_file():
+        ledger_dir = os.environ.get("LEDGER_DIR", "")
+        # A ledger is the register for both; uncovered events count all the same.
+        def register(name):
+            return "ledger" if ledger_dir else name if Path(".agent", name).is_file() else None
+        decisions, tasks = register("DECISIONS.md"), register("TASKS.md")
+        if not decisions:
             blocks.append("DECISIONS.md is missing")
         elif count:
-            blocks.append("DECISIONS.md: reconcile marked decisions, including their reasons")
-        if not Path(".agent/TASKS.md").is_file():
+            blocks.append(decisions + ": reconcile marked decisions, including their reasons")
+        if not tasks:
             blocks.append("TASKS.md is missing")
         elif count or len(newer) >= minimum:
-            blocks.append("TASKS.md: reconcile item status and blockers")
+            blocks.append(tasks + ": reconcile item status and blockers")
+        if os.environ.get("LEDGER_BROKEN"):
+            blocks.append("ledger: its items are unreadable (a broken item, or the count took too long)")
         pending = pending_counts(sid)
         for path, count_pending in pending:
             if count_pending:
@@ -343,6 +367,10 @@ def main():
                 except OSError:
                     return False
             newer_reg = sum(1 for r in regs if newer_reg_file(r))
+            # One more register: any item file of the ledger (same names as ledger_is_item).
+            if ledger_dir and any(re.fullmatch(r"[A-Za-z]?[0-9]{1,6}(\.[0-9]{1,6}){0,8}\.json", n)
+                                  and newer_reg_file(Path(ledger_dir, n)) for n in os.listdir(ledger_dir)):
+                newer_reg += 1
             state = ("fresh; /rehydrate optional" if newer_ev + newer_reg == 0 else
                      "stale (%d event(s), %d register(s) newer); /rehydrate required" % (newer_ev, newer_reg))
             info.append("WORKING_CONTEXT %s: %dm old, %s" % (wc, age // 60, state))
@@ -363,6 +391,8 @@ def main():
                         advisory.append("advisory %s: %s" % (name, line))
         print("compact-readiness: %s (session %s [%s]; advisory only)" %
               ("NOT READY" if blocks else "READY", sid or "unknown", how))
+        if ledger_dir:
+            print("- [i] ledger: " + ledger_dir)  # whole and unchanged: it is a path
         for label, lines, cap in (("!", blocks, 20), ("i", info, 20),
                                   ("ADVISORY", advisory, limit)):
             for line in lines[:cap]:

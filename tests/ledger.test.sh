@@ -6,7 +6,7 @@ REPO=$(cd "$(dirname "$0")/.." && pwd -P)
 T=$(mktemp -d "${TMPDIR:-/tmp}/megavibe-ledger.XXXXXX")
 trap 'chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
 REPO="$REPO" T="$T" "${PYTHON:-python3}" - <<'PY'
-import json, os, shutil, subprocess, sys, unittest
+import fcntl, json, os, shutil, subprocess, sys, threading, time, unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -352,6 +352,63 @@ class Ledger(unittest.TestCase):
         self.assertEqual(self.run_tool("counts", code=1), "")
         self.assertIn("99.json", self.err)
         self.assertEqual((self.run_tool("where"), self.err), (f"{self.d}\n", ""))    # does not look at items
+
+    def test_counts_take_the_writers_lock(self):
+        """An open item that moves is counted once, never twice or not at all."""
+        self.init()
+        for n in range(1, 301):
+            self.put(str(n), state="done")
+        self.put("1", state="open")
+        with open(self.d / ".lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            start = time.monotonic()
+            self.assertEqual(self.run_tool("counts", code=1), "")   # a writer that does not finish
+            self.assertLess(time.monotonic() - start, 20)
+        os.chmod(self.d / ".lock", 0o444)
+        self.assertEqual(self.run_tool("counts"), "1 0 0 0\n")
+        os.chmod(self.d / ".lock", 0o644)
+        (self.d / ".lock").rename(self.d / "../no-lock")           # a fresh clone: counting leaves no file behind
+        self.assertEqual(self.run_tool("counts"), "1 0 0 0\n")
+        self.assertFalse((self.d / ".lock").exists())
+        # The first writer of a fresh clone appears while it counts: it counts again, under the lock.
+        code = """if 1:
+            import importlib.util, os, sys
+            spec = importlib.util.spec_from_file_location("ledger", sys.argv[1])
+            tool = importlib.util.module_from_spec(spec); spec.loader.exec_module(tool)
+            real, calls = tool.load_all, []
+            def load_all(d):
+                calls.append(os.path.exists(d + "/.lock"))
+                if len(calls) > 1: return real(d)
+                open(d + "/.lock", "a").close()
+                return [], []
+            tool.load_all = load_all
+            sys.argv = ["ledger", "counts"]
+            try: tool.main()
+            finally: print(calls)"""
+        done = subprocess.run([sys.executable, "-c", code, str(TOOL)], cwd=str(self.project), env=self.env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        self.assertEqual(done.stdout, "1 0 0 0\n[False, True]\n", done.stderr)
+        stop = threading.Event()
+
+        def move():
+            now, then = "1", "300"
+            while not stop.is_set():
+                with open(self.d / ".lock", "a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    for iid, state in ((now, "done"), (then, "open")):
+                        text = json.dumps({**self.read(iid), "state": state})
+                        (self.d / ".tmp-move").write_text(text, encoding="utf-8")
+                        os.replace(self.d / ".tmp-move", self.d / f"{iid}.json")
+                now, then = then, now
+                time.sleep(0.05)     # an ordinary writer pauses; the counter tries every 0.02 s
+        writer = threading.Thread(target=move)
+        writer.start()
+        try:
+            seen = {self.run_tool("counts") for _ in range(25)}
+        finally:
+            stop.set()
+            writer.join()
+        self.assertEqual(seen, {"1 0 0 0\n"})
 
     def test_paths_are_resolved_like_the_file_system_does(self):
         self.init()

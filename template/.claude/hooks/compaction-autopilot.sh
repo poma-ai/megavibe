@@ -182,10 +182,17 @@ case "$WIN_BASIS" in
      PCT_OF="of ~${POINT_K}K, where this session auto-compacts (${WIN_WHERE})" ;;
 esac
 
-CLOSEOUT_TASK='Save a close-out now, then continue working:
-1. Append the decisions of this session to .agent/DECISIONS.md — each with the
+# --- Ledger (opt-in; see ledger-path.sh): LEDGER_DIR stays empty without one ---
+LEDGER_DIR=""; _LH="${0%/*}/ledger-path.sh"; [ -f "$_LH" ] || _LH="${HOME:-/nonexistent}/.megavibe/template/.claude/hooks/ledger-path.sh"
+[ -f "$_LH" ] && . "$_LH" && ledger_find
+CLOSEOUT_REGS='1. Append the decisions of this session to .agent/DECISIONS.md — each with the
    reasoning, so nobody re-derives it. Not a list of what changed.
-2. Update .agent/TASKS.md with open tasks, owners and blockers.
+2. Update .agent/TASKS.md with open tasks, owners and blockers.'
+[ -z "$LEDGER_DIR" ] || CLOSEOUT_REGS="1. Record the decisions of this session in the ledger at ${LEDGER_DIR} — each
+   with the reasoning, so nobody re-derives it. Not a list of what changed.
+2. Update the open tasks there, with owners and blockers."
+CLOSEOUT_TASK='Save a close-out now, then continue working:
+'"${CLOSEOUT_REGS}"'
 3. Write one close-out summary via .claude/hooks/agent-log.sh append: what
    shipped, what was corrected, what must not be re-derived.
 4. Then run: touch .agent/LOGS/.closeout-done.'"${SID}"'
