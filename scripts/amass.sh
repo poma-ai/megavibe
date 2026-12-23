@@ -133,6 +133,11 @@ CLAUDE_MODEL=haiku; CODEX_MODEL=gpt-5.6-luna
 # Lens enumeration does not need deliberation: at the user config's high effort luna took
 # minutes per call and often hit the timeout; low answers in seconds. --codex-effort overrides.
 CODEX_EFFORT=low
+cap_codex_effort() {   # opt-in, once per run (effort-cap.sh)
+  local _cap
+  case $PROVS in *codex*) ;; *) return 0 ;; esac
+  if [ -n "${MEGAVIBE_EFFORT_CAP:-}" ]; then _cap=$(bash "$(dirname "$0")/effort-cap.sh" codex "$CODEX_EFFORT") || _cap=""; [ "$_cap" != "$MEGAVIBE_EFFORT_CAP" ] || CODEX_EFFORT=$_cap; fi
+}
 CX_WORK=''; SUP_PID=''; WORKERS=(); CX_DRY=''; DD_LOCK=''; SCR=''; CX_IGNORE=0; CX_IUC=0
 # ZDOTDIR=/var/empty and allow_login_shell=false (in call_model): a shell that codex starts for a model-issued
 # command would otherwise re-read the user's shell startup files and bring back what env -i removed (worker-env.sh).
@@ -724,6 +729,7 @@ cmd_run() {
   for i in "${!PN[@]}"; do total=$((total + PK[i])); done
   printf '%d prompts, %d calls, up to %d at once\n' "${#PN[@]}" "$total" "$PARALLEL"
   resolve_providers
+  cap_codex_effort
   finalize_models
   local NCL
   case $PROVS in
@@ -889,6 +895,7 @@ cmd_dedupe() {
   need jq; need perl
   OUT=$(cd "$OUT" && pwd -P); WORK="$OUT/work"; mkdir -p "$WORK"
   resolve_providers
+  cap_codex_effort
   case $PROVS in
     *' '*) [ "$MODEL_SET" = 0 ] || die "--model cannot name both models of a mixed run: use --claude-model and --codex-model" ;;
   esac
