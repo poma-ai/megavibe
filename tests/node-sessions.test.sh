@@ -47,7 +47,10 @@ end_panes() {
 SP=""; OWN=0
 cleanup() {
   end_panes
-  case "$SP" in */"$SOCK") tmux has-session 2>/dev/null || rm -f "$SP" ;; esac
+  case "$SP" in */"$SOCK")
+    tmux has-session 2>/dev/null ||
+      { rm -f "$SP"; } ;;
+  esac
   rm -rf "$T"
 }
 trap cleanup EXIT

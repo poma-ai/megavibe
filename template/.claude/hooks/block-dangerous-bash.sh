@@ -4046,12 +4046,41 @@ def script_transport_hit(text):
     return False
 
 
+# A listing form sends nothing, and a name reserved for documentation and tests (RFC 2606, RFC 6761) resolves nowhere.
+# localhost and *.localhost do not count: a delete there is on this machine and skips the Trash. No line of a script is
+# excused when anything in it could send such a name elsewhere: a word that starts like an ssh option for a file, a setting or
+# a jump host (-F, -o, -J), wherever it stands (only the shell's own set and shopt lines are left out), a proxy setting,
+# RSYNC_RSH, GIT_SSH, or a function or alias that has a client's name. The same holds for the call that runs it.
+RESERVED = r"(?:[\w.-]+@)?(?:[\w-]+\.)*(?:example\.(?:com|net|org)|[\w-]+\.(?:example|test|invalid))"
+HARMLESS = re.compile(
+    r"(?<![\w.-])(?:tmux\s+(?:ls|has-session|list-[a-z]+)(?![\w-])|(?:(?:ssh|tmux)\s+-V|(?:rsync|tmux|screen|mosh)\s+--version|screen\s+-ls)(?![\w-])"
+    r"|(?:ssh|sftp|mosh)(?:\s+-(?:[46AaCqTtvx]+|[lp]\s*[\w.-]+))*\s+[\x27\"]?" + RESERVED + r"(?=[\x27\"\\]*(?:[\s;|&):]|$))(?![\x27\"\\]*\s+[\x27\"\\]*[-$`])"
+    r"|(?:ssh|sftp|rsync)://" + RESERVED + r"(?=[\x27\"\\]*(?:[\s;|&):/]|$)))")
+REDIRECTING = re.compile(r"RSYNC_RSH|GIT_SSH|/etc/hosts|ssh_config|\.ssh/config|(?i:proxy(?:command|jump)|hostname[ \t=])"
+                         r"|(?<![\w-])(?:auto)?(?:ssh|sftp|mosh|rsync|tmux)\s*\(\s*\)|\b(?:function|alias)\s+(?:auto)?(?:ssh|sftp|mosh|rsync|tmux)(?![\w-])")
+
+
+def redirecting(text):
+    lines = "\n".join(re.sub(r"^\s*(?:set|shopt)(?:\s+[-+]?[a-z]+)+\s*(?=$|[;&|])", "", line) for line in script_logical_lines(text))
+    return bool(REDIRECTING.search(text) or re.search(r"(?<![\w<-])-[46AaCGgKkMNnqsTtVvXxYy]*[FoJ]", lines))
+
+
+def reserved_rsync(m):
+    """A whole rsync command, up to the end of its line: nothing where every far side is a reserved name."""
+    words = [w.strip("\x27\"\\()") for w in m.group().split()[1:]]
+    far = [w for w in words if ":" in w]
+    plain = not re.search(r"[$`;|&]", m.group()) and not any(re.match(r"--(?:rsh|rsync-path|remote-option)|-\w*[eM]", w) for w in words)
+    return " " if plain and far and all(re.match(r"(?:rsync://)?" + RESERVED + r"[:/]", w) for w in far) else m.group()
+
+
 def local_script_findings(text):
     """Only a literal transport and delete on the same logical line count.
     No shell parser, variable resolution, recursion or uncertainty findings here.
     """
+    excused = not redirecting(text) and not redirecting(ORIG)
     for line in script_logical_lines(text):
-        transports = list(FLOOR_TRANSPORT_WORD.finditer(line))
+        seen = re.sub(r"(?<![\w.-])rsync\s.*", reserved_rsync, HARMLESS.sub(" ", line)) if excused and not re.search(r"\\;|;[\x27\"]|#\(", line) else line
+        transports = list(FLOOR_TRANSPORT_WORD.finditer(seen))
         if not transports: continue
         words = re.findall(r"[\w./:-]+", line)
         vocab = set(words)
