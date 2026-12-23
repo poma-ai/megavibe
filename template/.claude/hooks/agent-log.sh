@@ -86,10 +86,31 @@ render() {
   {
     if [ -s "$SNAPSHOT" ]; then cat "$SNAPSHOT" || rc=1; fi
     # Filenames lead with a UTC timestamp, so lexical order is chronological.
-    for f in "$LOG_DIR"/*.md; do
-      [ -e "$f" ] || continue
-      cat "$f" || rc=1
-    done
+    # One process for all of them: one per event takes minutes on a long log. An event that a
+    # fold moves into the snapshot meanwhile is skipped; any other unreadable one is a failure.
+    if command -v perl >/dev/null 2>&1; then
+      perl -e '
+        my ($dir, $bad) = (shift, 0);
+        opendir(my $d, $dir) or exit($!{ENOENT} ? 0 : 1);
+        binmode STDOUT;
+        for my $n (sort grep { /\.md\z/ && !/^\./ } readdir $d) {
+          my $f;
+          unless (open $f, "<:raw", "$dir/$n") { $bad = 1 unless $!{ENOENT}; next }
+          while (1) {
+            my $got = read $f, my $buf, 65536;
+            $bad = 1 unless defined $got;
+            last unless $got;
+            print $buf or exit 1;
+          }
+        }
+        close STDOUT or exit 1;
+        exit $bad;' "$LOG_DIR" || rc=1
+    else
+      for f in "$LOG_DIR"/*.md; do
+        [ -e "$f" ] || continue
+        cat "$f" || rc=1
+      done
+    fi
   } > "$tmp"
   # Never publish a view we could not build completely — a truncated
   # FULL_CONTEXT.md reads as history that was deleted.
