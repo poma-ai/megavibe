@@ -1549,5 +1549,63 @@ if problems:
 sys.exit(0)
 PYEOF
 
+# ---- approval settings: the same text in both guards that ask, a test compares them ----
+# MEGAVIBE_APPROVAL_AWAY=deny and MEGAVIBE_APPROVAL_VERDICT=1 are opt-in (README, "Refuse instead of asking"). The finished question
+# is given to _approval_print. What that adds runs in a subshell; if it fails in any way, the question is
+# printed as it is.
+# _approval_bounded SECONDS SCRIPT: runs it with python3 in its own process group, which is ended when the script
+# ends or at the deadline. Input and output go through unnamed files: a process left behind would keep a pipe open.
+# Not run: a script inside the project (by device and inode; the account's home directory is no project).
+_approval_bounded() {
+  PERL5OPT='' PERL5LIB='' /usr/bin/perl -MCwd=realpath,getcwd -e 'my ($t, $s) = @ARGV; my $p;
+    $SIG{ALRM} = sub { kill "KILL", -$p, $p if $p; exit 124 }; alarm $t;
+    sub up { my ($d, @r) = (realpath($_[0]) || exit 125); while (1) { my @i = stat $d; push @r, "$i[0]:$i[1]"; last if $d eq "/"; $d =~ s{/[^/]*$}{} ; $d = "/" if $d eq "" } @r }
+    my %home = map { $_ => 1 } up((getpwuid $<)[7]); my %project;
+    for my $d (getcwd(), $ENV{CLAUDE_PROJECT_DIR} || ()) { my $i = (up($d))[0]; $project{$i} = 1 unless $home{$i} }
+    exit 125 if grep { $project{$_} } up($s);
+    open(my $in, "+>", undef) && open(my $out, "+>", undef) or exit 124;
+    { local $/; my $all = <STDIN>; print $in $all if defined $all } seek($in, 0, 0) or exit 124;
+    defined($p = fork) or exit 124;
+    if (!$p) { setpgrp(0, 0); open(STDIN, "<&", $in) && open(STDOUT, ">&", $out) or exit 124; exec "python3", "-I", $s; exit 127 }
+    waitpid($p, 0); my $rc = $?; alarm 0; kill "KILL", -$p; exit 124 if $rc & 127;
+    seek($out, 0, 0); read($out, my $text, 65536); print $text; exit($rc >> 8)' "$@"
+}
+_approval_answer() {    # $1: the question, as the JSON this hook prints
+  local out scripts=$HOME/.megavibe/scripts ask='"permissionDecision": "ask"' reason='"permissionDecisionReason": "' head rest
+  case "$scripts" in /*) ;; *) return ;; esac
+  case "$1" in *"$ask"*"$reason"*) ;; *) return ;; esac
+  head=${1%%"$reason"*} rest=${1#*"$reason"}      # the key comes before any text that could hold its name
+  if [ "${MEGAVIBE_APPROVAL_AWAY:-}" = deny ]; then
+    out=$(printf '%s' "$INPUT" | _approval_bounded 6 "$scripts/attendance.py")
+    if [ $? = 1 ] && [[ "$out" == *[![:space:]]* ]]; then      # 1 with a reason; an interpreter that fails says nothing
+      printf '%s"permissionDecision": "deny"%s%s%s%s' "${head%%"$ask"*}" "${head#*"$ask"}" "$reason" "$_APPROVAL_AWAY" "$rest"
+      return
+    fi
+  fi
+  [ "${MEGAVIBE_APPROVAL_VERDICT:-}" = 1 ] || return
+  local LC_ALL=C one='^(yes|no|unsure) ([] !#-[^-~]|\\u[0-9a-f]{4})+$'      # nothing that could end the JSON string
+  out=$(printf '%s\0%s' "$INPUT" "$1" | _approval_bounded 12 "$scripts/approval-verdict.py") || return
+  [ "${#out}" -le 2000 ] && [[ "$out" =~ $one ]] || return
+  case "$out" in      # a "no" is only a description: the guard asks because it could not see everything
+    no\ *) out=": ${out#no }" ;;
+    *) out=". Destructive: ${out%% *}. ${out#* }" ;;
+  esac
+  printf '%s%sA model%ss reading, not a check%s\\n%s' "$head" "$reason" "'" "$out" "$rest"
+}
+_APPROVAL_AWAY='Refused, because nobody is there to approve it: do not retry it or try another spelling, record it as an open decision for the user and continue with other work (files on a remote host can be moved to a quarantine directory there instead of deleted).\n'
+_approval_print() {
+  local answer
+  answer=$(_approval_answer "$1" 2>/dev/null)
+  case "$answer" in
+    '{'*'"permissionDecision": "ask"'*'}'|'{'*'"permissionDecision": "deny"'*'}') printf '%s\n' "$answer" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+# ---- end of approval settings ----
+if [ "${MEGAVIBE_APPROVAL_AWAY:-}" = deny ] || [ "${MEGAVIBE_APPROVAL_VERDICT:-}" = 1 ]; then
+  _OUT=$(printf '%s' "$INPUT" | python3 -I -c "$_PROG" 2>/dev/null)
+  [ -z "$_OUT" ] || _approval_print "$_OUT"
+  exit 0
+fi
 printf '%s' "$INPUT" | python3 -I -c "$_PROG" 2>/dev/null
 exit 0

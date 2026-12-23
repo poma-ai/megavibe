@@ -1378,6 +1378,37 @@ passes 'lead: ll() { ls -l; }; ssh host.example uptime' 'll() { ls -l; }; ssh ho
 passes 'lead: helper() { echo hi; }; ssh host.example ls /srv' 'helper() { echo hi; }; ssh host.example ls /srv'
 explains 'lead: ssh jump.example '\''rsync -a --delete /srv/a/ other.example:/srv/b/'\''' 'ssh jump.example '\''rsync -a --delete /srv/a/ other.example:/srv/b/'\''' 'Transfers files over rsync and deletes files at other.example:/srv/b/ on other.example, which has no Trash'
 
+# A long list of findings is cut at 40: a recognised delete is named before the cut, wherever it stood.
+# Its verb is put together here: this file, run as a script, must not look like a delete itself.
+many='' verb='cle''an'; for i in $(seq 1 42); do many="${many}ssh h$i.example \"\$C\"; "; done
+explains 'row limit: a delete after 42 unresolved commands' "${many}ssh last.example 'git -C /srv/app $verb -fd'" 'Deletes files on last.example over ssh'
+case "$WHY" in *'- on last.example: git clean'*) ok ;; *) bad 'row limit: the delete is not in the list' ;; esac
+case "$WHY" in *'more findings not shown'*) ok ;; *) bad 'row limit: the cut is not named' ;; esac
+
+# The window in the headline comes from an option of the tmux or screen command itself: never from a "-t"
+# inside a path, another command or quoted text; continuation lines and escaped characters are part of it.
+# "$CMD" stands for a local command word nobody can resolve, with a delete spelled beside it.
+word='"$CMD; r''m x"' none='window with an unresolved target;'
+window() { explains "window: $1" "${2/\"\$CMD\"/$word}" "$3"; }
+window 'a path that contains -t' 'tmux new-window "$CMD" my-tests/.venv' "$none"
+window 'a directory that contains -t' 'cd /srv/my-tests/.venv && tmux new-window "$CMD"' "$none"
+window '-t of a later command' 'tmux new-window "$CMD"; sort -t , list' "$none"
+window '-t of a later command after an escaped character' 'tmux new-window "$CMD" a\ b; sort -t , list' "$none"
+window '-t of an earlier command' 'sort -t , list; tmux new-window "$CMD"' "$none"
+window '-t in quoted text' 'tmux new-window "$CMD" '\''sort -t , list'\''' "$none"
+window '-t in quoted text with an escaped quote' 'tmux new-window "$CMD" "a \" -t b"' "$none"
+window 'screen, -S inside words' 'screen -dm "$CMD" my-S x-S y' "$none"
+window '-t' 'tmux new-window -t main "$CMD"' 'window main;'
+window '-t with its value attached' 'tmux new-window -tmain "$CMD"' 'window main;'
+window '-t after a quoted separator' '/usr/bin/tmux new-window "$CMD" -t main:2' 'window main:2;'
+window '-t after an escaped separator' 'tmux new-window "$CMD" a\;b -t main' 'window main;'
+window '-t after an escaped quote' 'tmux new-window "$CMD" it\'\''s -t main' 'window main;'
+window '-t on a continuation line' $'tmux new-window \\\n  -t main \\\n  "$CMD"' 'window main;'
+window '-t at the start of a continuation line' $'tmux new-window \\\n-t main "$CMD"' 'window main;'
+window 'the value of -t on a continuation line' $'tmux \\\n new-window -t \\\n  main "$CMD"' 'window main;'
+window 'screen -S' 'screen -S job -dm "$CMD"' 'window job;'
+window 'screen -S on a continuation line' $'screen \\\n  -S job \\\n  -dm "$CMD"' 'window job;'
+
 # the headline of a nested rsync names the host that loses the files, not the jump host
 run 'ssh jump.example '\''rsync -a --delete /srv/a/ other.example:/srv/b/'\'''
 case ${WHY%%$'\n'*} in *other.example*/srv/b/*) case ${WHY%%$'\n'*} in *jump.example*) bad 'nested rsync headline names the jump host' ;; *) ok ;; esac ;; *) bad "nested rsync headline: ${WHY%%$'\n'*}" ;; esac
