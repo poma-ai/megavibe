@@ -97,7 +97,8 @@ check("100 KB quote pairs without Perl", "./heavy.sh", env=no_perl_env)
 # Time the Python prefilter itself, separately from loading the full typed parser.
 source = hook.read_text().split("exec 3<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
 names = {"script_logical_lines", "script_transport_hit", "files_hit", "runnable",
-         "TRANSPORT_NAMES", "PSSH_LIKE", "RUN_SUFFIX", "RUN_BEFORE"}
+         "TRANSPORT_NAMES", "PSSH_LIKE", "RUN_SUFFIX", "RUN_BEFORE",
+         "new_positions", "NEW_ONLY", "CLIENT", "BETWEEN", "PREFIX", "RUNS"}
 nodes = [node for node in ast.parse(source).body
          if (isinstance(node, ast.FunctionDef) and node.name in names)
          or (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in names for t in node.targets))]

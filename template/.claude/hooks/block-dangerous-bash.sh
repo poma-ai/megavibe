@@ -1745,6 +1745,7 @@ _rd_local_script_has_transport() {
       return undef if !defined $b || index(substr($b, 0, 256), "\0") >= 0;
       return $b;
     }
+    my ($CLEAN, $new) = ("", undef);
     sub hits {
       my ($b) = @_;
       $b =~ s/\\\r?\n//g;
@@ -1760,6 +1761,7 @@ _rd_local_script_has_transport() {
         elsif ($c eq "#" && ($i == 0 || substr($b, $i - 1, 1) =~ /\s/)) { $comment = 1; next; }
         $clean .= $c;
       }
+      $CLEAN = $clean;
       my ($position, $quoted, $launcher) = (1, 0, 0);
       while ($clean =~ /([;&|({`"\x27\n])|([^\s;&|({`"\x27\n]+)/g) {
         if (defined $1) { $position = 1; $launcher = 0; $quoted = !$quoted if $1 eq chr(39) || $1 eq q{"}; next; }
@@ -1772,6 +1774,28 @@ _rd_local_script_has_transport() {
       return 0;
     }
     my %runb = map { $_ => 1 } qw(bash sh zsh ksh dash source . exec xargs parallel nohup sudo env time timeout);
+    # Positions that filter does not know: a case arm, elif, !, a prefix command, a function of the script that runs its
+    # arguments ("$@" or $* as a command, not in what it prints or looks up). Here the
+    # delete must stand on the same line already, and the client must have an argument of its own.
+    my $client = qr{(?:[^\s;&|()]*/)?(?:ssh|autossh|mosh|sftp|lftp|rsync|tmux|screen|parallel-ssh|pssh|pscp|prsync|pdsh|clush)(?=\s+[^\s;&|)])};
+    my $between = qr{(?:(?:!|sudo|doas|env|exec|command|nohup|time|timeout|nice|[A-Za-z_]\w*=\S*|-\S+|\d+\w?)\s+){0,8}};
+    my $runs = qr~(?:^|[;&|({!]|\b(?:then|do|else|if|elif|while|until)\s)\s*(?:(?:exec|eval|command(?:\s+-p)?|(?:sudo|env|time|nohup|nice|timeout|gtimeout|caffeinate)(?:\s+(?:-[ugnk]\s+[\w.-]+|-\S+|\d+\w?|\w+=\S*)){0,6}|(?:ba|z|da|k)?sh\s+-\w*c)\s+){0,4}[\x27"]?\$\{?[\@*]~m;
+    my $prefix = "caffeinate|gtimeout|doas|ionice|stdbuf|setsid|chronic|unbuffer|chrt|taskset|torsocks|torify|proxychains4?|systemd-run|coproc|parallel|flock|op";
+    sub hits_new {
+      my @runs;
+      while ($CLEAN =~ /(?:^|[;&|{}])[ \t]*(?:function\s+)?([A-Za-z_][\w.-]*)\s*\(\s*\)\s*(?=([{(].{0,3000}))/gms) {
+        my ($name, $body) = ($1, $2);
+        $body = $1 if $body =~ /\A([^\n]*[})])[ \t]*(?:[;&|\n]|\z)/ || $body =~ /\A(.*?\n[ \t]*[})])/s;
+        push @runs, quotemeta $name if $body =~ /$runs/;
+      }
+      my $names = join("|", $prefix, @runs);
+      for my $l (split /\n/, $CLEAN) {
+        next unless $l =~ /(?<![\w.-])(?:rm|rmdir|srm|shred|rimraf)(?![\w.-])|unlink|delet|remov|rmtree|--del|clean|zip/;
+        return 1 if $l =~ /(?:\)|(?<![\w-])elif\s|(?<![\w=!])!\s)\s*$between$client/;
+        for my $c (split /[;&|()]/, $l) { return 1 if $c =~ /(?<![\w.\/-])(?:$names)(?=\s)/ && substr($c, $+[0]) =~ /\s$client/; }
+      }
+      return 0;
+    }
     sub runnable { my ($p, $prev, $w) = @_; $prev = "" unless defined $prev; $prev =~ s{.*/}{}; return 1 if $runb{$prev} || $p =~ /\.(?:sh|bash|zsh|ksh|dash|command)$/; return ($w =~ m{[/\$]} && -x $p) ? 1 : 0; }
     sub cands {
       my ($x) = @_; my @out;
@@ -1797,6 +1821,7 @@ _rd_local_script_has_transport() {
         next unless $run || $lists;
         if (++$seen > 400) { print ""; exit 0; }
         if ($run && hits($b)) { print substr($b, 0, 3000); exit 0; }
+        $new = $b if $run && !defined $new && hits_new();
         my @ws = split(" ", $b); splice(@ws, 200) if @ws > 200;
         for my $m (0 .. $#ws) {
           for my $q (cands($ws[$m])) {
@@ -1804,20 +1829,23 @@ _rd_local_script_has_transport() {
             my $c = body($q); next unless defined $c && runnable($q, $m ? $ws[$m - 1] : "", $ws[$m]);
             if (++$seen > 400) { print ""; exit 0; }
             if (hits($c)) { print substr($c, 0, 3000); exit 0; }
+            $new = $c if !defined $new && hits_new();
           }
         }
       }
     }
+    if (defined $new) { print substr($new, 0, 3000); exit 3; }
     exit 1;
   ' 2>/dev/null)
 }
-_RD_PROBE=0; _RD_FILEHIT=0
+_RD_PROBE=0; _RD_FILEHIT=0; _RD_NEW=0
 case $_TE in
   *ssh*|*ftp*|*rsync*|*tmux*|*mosh*|*screen*|*scp:*|*pdsh*|*pdcp*|*clush*|*rsh*|*remsh*|*dsh*) _RD_REMOTE=1 ;;
   *sh*|*/*|*source*|*'. '*)
     if [ "$_RD_LITERAL" = 1 ]; then :
     elif command -v perl &>/dev/null; then
-      _rd_local_script_has_transport && { _RD_REMOTE=1; _RD_FILEHIT=1; }
+      _rd_local_script_has_transport && _RD_FOUND=0 || _RD_FOUND=$?
+      case $_RD_FOUND in 0|3) _RD_REMOTE=1; _RD_FILEHIT=1; [ "$_RD_FOUND" = 0 ] || _RD_NEW=1 ;; esac
     else
       _RD_PROBE=1
     fi ;;
@@ -4026,8 +4054,31 @@ FLOOR_TRANSPORT_WORD = re.compile(r"(?<![\w.-])(?:" +
 FLOOR_DELETE_WORD = re.compile(r"(?<![\w.-])(?:" + "|".join(sorted(DEL_VERBS)) + r")(?![\w.-])")
 
 
+# Twins of the Perl hits_new: only when nothing else in the script is in a position the first filter knows.
+NEW_ONLY = [os.environ.get("RD_NEW") == "1"]
+CLIENT = r"(?:[^\s;&|()]*/)?(?:ssh|autossh|mosh|sftp|lftp|rsync|tmux|screen|parallel-ssh|pssh|pscp|prsync|pdsh|clush)(?=\s+[^\s;&|)])"
+BETWEEN = r"(?:(?:!|sudo|doas|env|exec|command|nohup|time|timeout|nice|[A-Za-z_]\w*=\S*|-\S+|\d+\w?)\s+){0,8}"
+PREFIX = "caffeinate|gtimeout|doas|ionice|stdbuf|setsid|chronic|unbuffer|chrt|taskset|torsocks|torify|proxychains4?|systemd-run|coproc|parallel|flock|op"
+
+
+RUNS = re.compile(r"(?:^|[;&|({!]|\b(?:then|do|else|if|elif|while|until)\s)\s*(?:(?:exec|eval|command(?:\s+-p)?|(?:sudo|env|time|nohup|nice|timeout|gtimeout|caffeinate)(?:\s+(?:-[ugnk]\s+[\w.-]+|-\S+|\d+\w?|\w+=\S*)){0,6}|(?:ba|z|da|k)?sh\s+-\w*c)\s+){0,4}[\x27\x22]?\$\{?[@*]", re.M)
+
+
+def new_positions(text):
+    """A test for one line of this script."""
+    names = [PREFIX]
+    for m in re.finditer(r"(?ms)(?:^|[;&|{}])[ \t]*(?:function\s+)?([A-Za-z_][\w.-]*)\s*\(\s*\)\s*(?=([{(].{0,3000}))", text):
+        body = re.match(r"[^\n]*[})][ \t]*(?=[;&|\n]|\Z)", m[2]) or re.match(r"(?s).*?\n[ \t]*[})]", m[2])
+        if RUNS.search(body.group() if body else m[2]): names.append(re.escape(m[1]))
+    names = "|".join(names)
+    direct, prefix = re.compile(r"(?:\)|(?<![\w-])elif\s|(?<![\w=!])!\s)\s*" + BETWEEN + CLIENT), re.compile(r"(?<![\w./-])(?:" + names + r")(?=\s)")
+    client = re.compile(r"\s" + CLIENT)
+    return lambda line: bool(direct.search(line) or any(m and client.search(c, m.end()) for c in re.split(r"[;&|()]", line) for m in [prefix.search(c)]))
+
+
 def script_transport_hit(text):
     """Linear twin of the Perl candidate filter, never a permission decision."""
+    if NEW_ONLY[0]: return any(map(new_positions(text), script_logical_lines(text)))
     position, quoted, launcher = True, False, False
     for line in script_logical_lines(text):
         position, launcher = True, False
@@ -4078,7 +4129,9 @@ def local_script_findings(text):
     No shell parser, variable resolution, recursion or uncertainty findings here.
     """
     excused = not redirecting(text) and not redirecting(ORIG)
+    position = new_positions(text) if NEW_ONLY[0] else None
     for line in script_logical_lines(text):
+        if position and not position(line): continue
         seen = re.sub(r"(?<![\w.-])rsync\s.*", reserved_rsync, HARMLESS.sub(" ", line)) if excused and not re.search(r"\\;|;[\x27\"]|#\(", line) else line
         transports = list(FLOOR_TRANSPORT_WORD.finditer(seen))
         if not transports: continue
@@ -4240,12 +4293,15 @@ def remote_findings(text, cwd, depth=0):
     if uncertainty:
         # HOTFIX 2026-12-11: only when this text names a transport, as at the two sites beside it.
         if TRANSPORT_WORD.search(code): REACH[0] = True
-        return [("?", uncertainty, [])]
+        if not SECOND[0]:
+            AGAIN[0] = True
+            return [("?", uncertainty, [])]
     ss = segs(code, bodies, track_expansions=True)
     if ss is None:
         if TRANSPORT_WORD.search(code): REACH[0] = True
         return [("?", "the command could not be parsed", [])]
-    for sub in live_subs(code):
+    start_cwd, values = cwd, {}
+    for sub in [] if SECOND[0] else live_subs(code):
         out += remote_findings(sub, cwd, depth + 1)
     # tmux consumes escaped/quoted semicolons itself. Classify every command,
     # including a send-keys after an unrelated first verb.
@@ -4280,7 +4336,7 @@ def remote_findings(text, cwd, depth=0):
             if assignment:
                 name, value = assignment.groups()
                 transport = FN_TRANSPORT.search(value)
-                if transport: transport_vars[name] = transport.group(0)
+                if transport: transport_vars[name] = transport.group(0); values[name] = value
         if i is not None and w[i] == "read":
             value = " ".join(v for _, v in red)
             transport = FN_TRANSPORT.search(value)
@@ -4562,6 +4618,11 @@ def remote_findings(text, cwd, depth=0):
         for row in out[before:]:
             FINDING_TOOLS.setdefault(finding_key(row), b if b in TOOL_NAMES else "")
     HOME_OK[0] = outer_home
+    if values and re.search(r"\$\(|`", code): AGAIN[0] = True
+    for sub in live_subs(code) if SECOND[0] else []:      # last, so that OUT=$($SSH ...) is read with what SSH holds
+        for name, value in values.items():
+            sub = re.sub(r"\$(?:\{" + name + r"\}|" + name + r"\b)", lambda m: value, sub)
+        out += remote_findings(sub, start_cwd, depth + 1)
     return out
 
 
@@ -4570,17 +4631,23 @@ def clean(s, cap):
     return s if len(s) <= cap else s[:cap] + " [CUT: " + str(len(s) - cap) + " more characters not shown, so this list is INCOMPLETE; read the command itself]"
 
 
+# The first reading stops at a function or alias and reads a substitution before the variables around it are known. Where
+# it finds nothing, a second one goes on past the first and reads the substitutions last.
+SECOND, AGAIN = [False], [False]
 remote = []
 if REMOTE or os.environ.get("RD_PROBE") == "1":
     try:
         cwd = os.environ.get("RD_CWD", "")
         # A file hit only schedules analysis. It must not turn uncertainty in a
         # transport-free typed command into an ask about a local script.
-        if REMOTE or files_hit(ORIG, cwd):
-            remote = remote_findings(ORIG, cwd)
-        # Typed uncertainty requires a typed transport. Local script findings
-        # are independent and contain only lexical floor matches.
-        if not (TRANSPORTS or REACH[0]): remote = []
+        if not REMOTE and not files_hit(ORIG, cwd): NEW_ONLY[0] = True
+        for SECOND[0] in (False, True):
+            if REMOTE or files_hit(ORIG, cwd):
+                remote = remote_findings(ORIG, cwd)
+            # Typed uncertainty requires a typed transport. Local script findings
+            # are independent and contain only lexical floor matches.
+            if not (TRANSPORTS or REACH[0]): remote = []
+            if remote or LOCAL_SCRIPT_FINDINGS or not AGAIN[0]: break
         remote += LOCAL_SCRIPT_FINDINGS
         REMOTE = bool(remote)
     except Exception:
@@ -4614,7 +4681,7 @@ PY
   exec 3<&-
   fi
   _RD_RC=0
-  _RD_OUT=$(printf '%s' "$COMMAND" | RD_LOCAL=$_RD_LOCAL RD_REMOTE=$_RD_REMOTE RD_PROBE=$_RD_PROBE RD_FILEHIT=$_RD_FILEHIT RD_CWD="$_TRASH_CWD" python3 -c "$_RD_PY" 2>/dev/null) || _RD_RC=$?
+  _RD_OUT=$(printf '%s' "$COMMAND" | RD_LOCAL=$_RD_LOCAL RD_REMOTE=$_RD_REMOTE RD_PROBE=$_RD_PROBE RD_FILEHIT=$_RD_FILEHIT RD_NEW=$_RD_NEW RD_CWD="$_TRASH_CWD" python3 -c "$_RD_PY" 2>/dev/null) || _RD_RC=$?
   # A failed parser still gets the local lexical floor before the typed fallback.
   if [ "$_RD_RC" != 0 ] || [[ $_RD_OUT != *CHECKED ]]; then _rd_script_floor; fi
   if { [ "$_RD_RC" != 0 ] || [[ $_RD_OUT != *CHECKED ]]; } && [ "$_RD_REMOTE" = 1 ] && [ "$_RD_FILEHIT" = 0 ]; then
