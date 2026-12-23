@@ -13,6 +13,7 @@ Fast, read-only orientation. No backend calls — this should finish in seconds.
 1. **Read TASKS.md first** to determine mode:
    - If ALL tasks are `done` (or TASKS.md has ≤5 lines): **quick mode**
    - If any task is `pending` or `in progress`: **open-tasks mode**
+   - When a hook message named a ledger folder, its open items are the task and decision state: read the `<id>.json` files there whose `state` is not `done` or `dropped`; TASKS.md is secondary.
 
 2. **Read project knowledge** (both modes):
    - `.agent/DECISIONS.md` — key decisions with rationale

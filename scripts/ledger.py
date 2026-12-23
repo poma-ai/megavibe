@@ -31,7 +31,7 @@ every change is logged in it with time and author (--by, else the login name; fo
 it is and the log says who recorded it). Fields and files this tool does not know are left as they are.
 Exit 1 also means that an item file could not be used; it is named on stderr and never overwritten.
 """
-import argparse, contextlib, datetime, fcntl, json, os, re, stat, sys, unicodedata
+import argparse, contextlib, datetime, fcntl, json, os, re, stat, sys, time, unicodedata
 
 KINDS = ("decision", "task", "question", "read", "incident")
 CLOSED = ("done", "dropped")
@@ -170,11 +170,21 @@ def need_ledger(a, write=True):
     return find_ledger(a.ledger, write) or die("no ledger here or above; `megavibe ledger init LEVEL` creates one, -L DIR names one", 1)
 
 @contextlib.contextmanager
-def locked(d, new=False):
-    """One writer at a time per ledger, across every tool that takes the flock on its .lock file."""
-    fd = os.open(os.path.join(d, ".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o666)
+def locked(d, new=False, wait=None):
+    """One writer at a time per ledger, across every tool that takes the flock on its .lock file.
+    With WAIT (a reader): BlockingIOError after that many seconds, and the file is not created."""
+    flags = os.O_RDWR | os.O_CREAT if wait is None else os.O_RDONLY
+    fd = os.open(os.path.join(d, ".lock"), flags | os.O_NOFOLLOW, 0o666)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        end = time.monotonic() + (wait or 0)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait is None else fcntl.LOCK_NB))
+                break
+            except BlockingIOError:
+                if time.monotonic() > end:
+                    raise
+                time.sleep(0.02)
         try:
             meta = None if new else read_meta(d)  # it may have changed during the wait
         except (ValueError, OSError) as e:
@@ -487,7 +497,21 @@ def cmd_where(a):
 
 def cmd_counts(a):
     d = find_ledger(a.ledger)
-    items, broken = load_all(d) if d else ([], True)
+    if not d:
+        return 1
+    try:
+        # Under the lock, else an item that moves meanwhile counts twice or not at all. No lock file: no writer yet;
+        # if the first one came meanwhile, count again.
+        has_lock = lambda: os.path.lexists(os.path.join(d, ".lock"))
+        locking = has_lock()
+        with locked(d, wait=2) if locking else contextlib.nullcontext():
+            items, broken = load_all(d)
+        if not locking and has_lock():
+            with locked(d, wait=2):
+                items, broken = load_all(d)
+    except OSError as e:
+        print(f"ledger: no count, {d}: {e}", file=sys.stderr)
+        return 1
     if broken:
         return 1
     states = ["waiting" if i["state"].startswith("waiting-") else i["state"] for i in items]

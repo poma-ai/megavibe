@@ -3765,7 +3765,22 @@ case "$POMA_STATE" in
     ;;
 esac
 echo ""
-if [ -d ".agent" ] && [ -f ".agent/TASKS.md" ]; then
+# Open work: the items of a ledger where there is one (as on-session-start.sh does), else the TASKS.md rows.
+( # a subshell: the names in ledger-path.sh are not the launcher's
+LEDGER_DIR=""; LEDGER_UNCHECKED=""
+_LH="$MEGAVIBE_HOME/template/.claude/hooks/ledger-path.sh"
+[ -d ".agent" ] && [ -f "$_LH" ] && . "$_LH" && ledger_find
+if [ -n "$LEDGER_DIR" ]; then
+  if LEDGER_N=$(ledger_counts); then
+    read -r _lo _li _lw _ld <<< "$LEDGER_N"
+    LEDGER_N="${_lo} open, ${_li} in-work, ${_lw} waiting, ${_ld} deferred item(s)."
+  else
+    LEDGER_N="items unreadable, no count."
+  fi
+  printf '  %s\n' "Ledger at ${LEDGER_DIR}: ${LEDGER_N}"
+  echo -e "  ${BOLD}/catchup${RESET}    — review what's pending (quick, no AI calls)"
+  echo ""
+elif [ -d ".agent" ] && [ -f ".agent/TASKS.md" ]; then
   OPEN_TASKS=$(grep -cE "\| pending|\| in.progress" ".agent/TASKS.md" 2>/dev/null || true)
   OPEN_TASKS="${OPEN_TASKS:-0}"
 
@@ -3773,6 +3788,8 @@ if [ -d ".agent" ] && [ -f ".agent/TASKS.md" ]; then
     echo -e "  ${YELLOW}${OPEN_TASKS} open task(s) from previous work.${RESET}"
     echo -e "  ${BOLD}/catchup${RESET}    — review what's pending (quick, no AI calls)"
     echo -e "  ${BOLD}/rehydrate${RESET}  — full AI-powered context recovery"
+  elif [ -n "$LEDGER_UNCHECKED" ]; then
+    echo -e "  A ledger may hold this project's open tasks, but it could not be checked."
   else
     echo -e "  All tasks complete. Ready for a new task."
   fi
@@ -3780,6 +3797,7 @@ if [ -d ".agent" ] && [ -f ".agent/TASKS.md" ]; then
 elif [ -d ".agent" ]; then
   echo ""
 fi
+)
 # Launch claude (foreground via wait, not exec — enables trap cleanup)
 # --remote-control: every session is accessible from phone via Claude app
 #

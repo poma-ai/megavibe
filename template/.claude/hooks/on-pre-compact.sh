@@ -89,6 +89,10 @@ IS_SUBAGENT=0; [ -n "$_PC_AGENT" ] && IS_SUBAGENT=1
 # reset either: on-compact.sh re-arms those with the flag, so a failed attempt
 # cannot re-arm a block already spent on an earlier compaction. The freshness
 # judgment below only feeds the report.
+# --- Ledger (opt-in; see ledger-path.sh): LEDGER_DIR stays empty without one ---
+LEDGER_DIR=""; _LH="${0%/*}/ledger-path.sh"; [ -f "$_LH" ] || _LH="${HOME:-/nonexistent}/.megavibe/template/.claude/hooks/ledger-path.sh"
+[ -f "$_LH" ] && . "$_LH" && ledger_find
+
 # Fresh = a non-empty WORKING_CONTEXT (full-id or legacy 12-char directory)
 # newer than every durable input of /rehydrate (events, snapshot.md, DECISIONS.md,
 # TASKS.md; FULL_CONTEXT.md without an event log): a rehydration would rebuild
@@ -105,6 +109,7 @@ wc_state() { # wc_state FILE: sets WC_STATE fresh|stale|missing, WC_NEWER, WC_RE
   for _wf in $_wl; do
     if [ "$_wf" -nt "$1" ]; then WC_REG=$((WC_REG + 1)); fi
   done
+  if [ -n "$LEDGER_DIR" ] && ledger_newer "$1"; then WC_REG=$((WC_REG + 1)); fi
   if [ $((WC_NEWER + WC_REG)) -eq 0 ]; then WC_STATE=fresh; else WC_STATE=stale; fi
 }
 _PC_FRESH=0; _PC_WCSTATE=missing
@@ -481,12 +486,13 @@ echo "" >&2
 _PC_WCP=".agent/sessions/<this session id>/WORKING_CONTEXT.md"
 [ "$_PC_SIDF" != "none" ] && _PC_WCP=".agent/sessions/${_PC_SIDF}/WORKING_CONTEXT.md"
 case "$LAST_WRITE_MIN" in ''|*[!0-9]*) LAST_WRITE_MIN="?" ;; esac
+_PC_LEDGER=""; [ -z "$LEDGER_DIR" ] || _PC_LEDGER="; the ledger (tasks and decisions) ${LEDGER_DIR}"
 _PC_PRINTED=1
 cat <<PRESERVE
 Megavibe preservation instructions for this summary (fixed text; no project file is quoted here). Keep, verbatim where short:
 1. Every decision or question still open with the user, with its id (such as D7) and the default being followed meanwhile.
 2. Every background task, subagent, Monitor or Codex job still running: its task or agent id, its output or log path, and what it is for.
 3. The current goal, the files changed but not committed, the branch and any pull request number, and the exact next step.
-4. These paths: working context ${_PC_WCP}; event log .agent/events/ (rendered in .agent/FULL_CONTEXT.md); .agent/DECISIONS.md; .agent/TASKS.md.
+4. These paths: working context ${_PC_WCP}; event log .agent/events/ (rendered in .agent/FULL_CONTEXT.md); .agent/DECISIONS.md; .agent/TASKS.md${_PC_LEDGER}.
 State at compaction: ${COUNT} tool calls since the last .agent/ write; newest event ${LAST_WRITE_MIN} min old; working context ${_PC_WCSTATE}.
 PRESERVE

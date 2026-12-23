@@ -67,8 +67,12 @@ DECISIONS_LINES=$(echo "$DECISIONS_LINES" | tr -d ' ')
 LESSONS_LINES=$(wc -l < ".agent/LESSONS.md" 2>/dev/null || echo "0")
 LESSONS_LINES=$(echo "$LESSONS_LINES" | tr -d ' ')
 
+# --- Ledger (opt-in; see ledger-path.sh): LEDGER_DIR stays empty without one ---
+LEDGER_DIR=""; _LH="${0%/*}/ledger-path.sh"; [ -f "$_LH" ] || _LH="${HOME:-/nonexistent}/.megavibe/template/.claude/hooks/ledger-path.sh"
+[ -f "$_LH" ] && . "$_LH" && ledger_find
+
 # If nothing to orient with, skip silently
-[ "$DECISIONS_LINES" -gt 5 ] || [ "$LESSONS_LINES" -gt 5 ] || exit 0
+[ "$DECISIONS_LINES" -gt 5 ] || [ "$LESSONS_LINES" -gt 5 ] || [ -n "$LEDGER_DIR" ] || exit 0
 
 # Extract session ID
 SID=$(echo "$INPUT" | jq -r '.session_id // "default"' | cut -c1-12)
@@ -102,6 +106,18 @@ if [ "$OPEN_TASKS" -gt 0 ] 2>/dev/null; then
   TASK_HINT="There are ${OPEN_TASKS} open task(s) from previous work. Use \`/catchup\` to review them, or start your new task — project knowledge is loaded below."
 else
   TASK_HINT="All previous tasks are complete. Project knowledge is loaded below — ready for a new task."
+fi
+
+# With a ledger its items are the task state, and TASKS.md is nobody's to maintain.
+if [ -n "$LEDGER_DIR" ]; then
+  OPEN_TASKS=0
+  LEDGER_N=$(ledger_counts) || LEDGER_N=""
+  case "$LEDGER_N" in
+    "") TASK_HINT="The ledger at ${LEDGER_DIR} holds this project's tasks and decisions, but its items were unreadable (a broken item, or the count took too long): no open-item count. Read it directly. Project knowledge is loaded below." ;;
+    "0 0 0 0") TASK_HINT="The ledger at ${LEDGER_DIR} has no open items. Project knowledge is loaded below — ready for a new task." ;;
+    *) read -r _lo _li _lw _ld <<< "$LEDGER_N"
+       TASK_HINT="Ledger at ${LEDGER_DIR}: ${_lo} open, ${_li} in-work, ${_lw} waiting, ${_ld} deferred item(s). Use \`/catchup\` to review them, or start your new task — project knowledge is loaded below." ;;
+  esac
 fi
 
 # --- poma-memory: search for context related to open tasks ---

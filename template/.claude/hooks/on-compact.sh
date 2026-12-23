@@ -130,6 +130,10 @@ WC_READ="$WC_PATH"
   || WC_READ=".agent/sessions/${SID}/WORKING_CONTEXT.md"
 INSTRUCTIONS_FILE=".agent/LOGS/rehydration-instructions.${SID}.md"
 
+# --- Ledger (opt-in; see ledger-path.sh): LEDGER_DIR stays empty without one ---
+LEDGER_DIR=""; _LH="${0%/*}/ledger-path.sh"; [ -f "$_LH" ] || _LH="${HOME:-/nonexistent}/.megavibe/template/.claude/hooks/ledger-path.sh"
+[ -f "$_LH" ] && . "$_LH" && ledger_find
+
 # WC freshness gate: /rehydrate rebuilds WORKING_CONTEXT from the events,
 # snapshot.md, DECISIONS.md and TASKS.md. When the existing one is newer than
 # all of them, a rehydration would rebuild it from the same state, so reading
@@ -148,6 +152,7 @@ wc_state() { # wc_state FILE: sets WC_STATE fresh|stale|missing, WC_NEWER, WC_RE
   for _wf in $_wl; do
     if [ "$_wf" -nt "$1" ]; then WC_REG=$((WC_REG + 1)); fi
   done
+  if [ -n "$LEDGER_DIR" ] && ledger_newer "$1"; then WC_REG=$((WC_REG + 1)); fi
   if [ $((WC_NEWER + WC_REG)) -eq 0 ]; then WC_STATE=fresh; else WC_STATE=stale; fi
 }
 wc_state "$WC_READ"
@@ -227,6 +232,22 @@ ${GIT_LOG}
 Uncommitted changes:
 ${GIT_DIFF_STAT}"
 
+# With a ledger, name it as the task and decision record next to the git state,
+# and in the recording steps of an empty .agent/.
+REG_STEPS="2. Update .agent/DECISIONS.md with any decisions from the summary.
+3. Update .agent/TASKS.md with pending tasks from the summary."
+REG_SHORT="2. Update .agent/DECISIONS.md and .agent/TASKS.md from it."
+if [ -n "$LEDGER_DIR" ]; then
+  GIT_STATE="${GIT_STATE}
+
+--- Ledger ---
+${LEDGER_DIR} is this project's record of tasks and decisions: run \`megavibe ledger list\`, or
+read the <id>.json files whose state is not done or dropped. TASKS.md below is secondary."
+  REG_STEPS="2. Record any decisions from the summary in the ledger at ${LEDGER_DIR}.
+3. Record pending tasks from the summary there too."
+  REG_SHORT="2. Record its decisions and open tasks in the ledger at ${LEDGER_DIR}."
+fi
+
 # Pre-compact WORKING_CONTEXT may still exist from before /compact fired.
 # It's stale (compaction summary is now the source of truth) but useful as
 # a what-was-I-doing hint. Truncate to 40 lines — even at 40 lines this is
@@ -276,8 +297,7 @@ compaction summary above is your ONLY source of context. Before continuing:
    \`.claude/hooks/agent-log.sh append\` (entry text on stdin; never edit
    FULL_CONTEXT.md, it is rendered). Include: goal, key decisions, files
    changed, current state, what was being worked on.
-2. Update .agent/DECISIONS.md with any decisions from the summary.
-3. Update .agent/TASKS.md with pending tasks from the summary.
+${REG_STEPS}
 4. Then run /rehydrate — this is your only required slash command. It will
    regenerate ${WC_PATH} via Codex (full AI-powered recovery).
 
@@ -381,7 +401,7 @@ echo "Wrote rehydration instructions to ${INSTRUCTIONS_FILE}" >&2
 if [ "$FULL_CONTEXT_LINES" -le 10 ]; then
   SHORT="CONTEXT WAS JUST COMPACTED, and .agent/ is nearly empty: the compaction summary is your only record of this session. Before anything else:
 1. Record the summary's essentials (goal, decisions, files changed, current state) with \`.claude/hooks/agent-log.sh append\` (text on stdin).
-2. Update .agent/DECISIONS.md and .agent/TASKS.md from it.
+${REG_SHORT}
 3. Run /rehydrate (it writes ${WC_PATH})."
 elif [ "$WC_FRESH" -eq 1 ]; then
   # WC_READ, not WC_PATH: a session from before the full-id fix keeps its WC in
@@ -398,6 +418,8 @@ Recover without asking the user, then continue working. Mention compaction only 
 Session: ${SID_FULL}
 
 Full orientation (git state, DECISIONS, TASKS, LESSONS, the pre-compact WORKING_CONTEXT): Read ${INSTRUCTIONS_FILE}. Use it if /rehydrate cannot run; /catchup is not needed."
+[ -z "$LEDGER_DIR" ] || SHORT="${SHORT}
+Ledger (this project's tasks and decisions): ${LEDGER_DIR}"
 # The register-currency warning on-pre-compact.sh found, if any: the one part of
 # its report that can contradict the records the model is about to trust.
 REG_WARN_FILE=".agent/LOGS/.reg-warn.${SID}"

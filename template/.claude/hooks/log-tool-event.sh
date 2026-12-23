@@ -152,15 +152,21 @@ for _wc in ".agent/sessions/${SID_FULL}/WORKING_CONTEXT.md" ".agent/sessions/${S
   fi
 done
 
+# --- Ledger (opt-in; see ledger-path.sh): LEDGER_DIR stays empty without one ---
+LEDGER_DIR=""; _LH="${0%/*}/ledger-path.sh"; [ -f "$_LH" ] || _LH="${HOME:-/nonexistent}/.megavibe/template/.claude/hooks/ledger-path.sh"
+[ -f "$_LH" ] && . "$_LH" && ledger_find
+
 # --- Generic mtime-based reset ---
 # Catches writes to .agent/*.md by any tool, not just Edit/Write. Bash
 # heredocs (`cat >> .agent/FULL_CONTEXT.md <<EOF`), `tee -a`, multi-line
 # scripts, and any other write path leave the file's mtime newer than the
 # counter file. Treat that as "context just got flushed". Excludes
 # .agent/LOGS/ so the hook's own JSONL writes don't reset the counter.
+# An item file of the ledger counts the same way.
 MTIME_RESET=0
 if [ -f "$COUNTER_FILE" ]; then
   NEWEST_AGENT_MD=$(find .agent -name '*.md' -not -path '.agent/LOGS/*' -newer "$COUNTER_FILE" -print -quit 2>/dev/null) || true   # the counter can vanish between the test and find (another session's reset): exit 1 is no error here
+  if [ -z "$NEWEST_AGENT_MD" ] && [ -n "$LEDGER_DIR" ] && ledger_newer "$COUNTER_FILE"; then NEWEST_AGENT_MD=ledger; fi
   if [ -n "$NEWEST_AGENT_MD" ]; then
     MTIME_RESET=1
     (
@@ -267,6 +273,16 @@ if [[ "$TOOL_NAME" =~ ^(Edit|Write)$ ]] && [[ "$FILE_PATH" == *".agent/"*".md" ]
     fi
   fi
   exit 0
+fi
+
+# An edited ledger item is a record too, also before the first count exists.
+if [[ "$TOOL_NAME" =~ ^(Edit|Write|MultiEdit)$ ]] && [ -n "$LEDGER_DIR" ] \
+   && [ "${FILE_PATH%/*}" -ef "$LEDGER_DIR" ] && ledger_is_item "${FILE_PATH##*/}"; then
+  MTIME_RESET=1
+  (
+    flock -x 200 2>/dev/null
+    echo "0" > "$COUNTER_FILE"
+  ) 200>"${COUNTER_FILE}.lock" 2>/dev/null || echo "0" > "$COUNTER_FILE" 2>/dev/null || true
 fi
 
 # Also index .agent/ files on Read (keeps search index warm for augment-search hook).
@@ -437,14 +453,20 @@ if [ "$IN_COOLDOWN" -eq 0 ] && [ "$WATCHER_ACTIVE" -eq 0 ] && [ -z "$_TE_AGENT" 
     LAST_TIER="${LAST_TIER:-0}"
 
     if [ "$CURRENT_TIER" -gt "$LAST_TIER" ] 2>/dev/null; then
+      KEEP_CURRENT="Keep decisions, tasks and lessons current."
+      CLOSEOUT_REGS="decisions with reasons in .agent/DECISIONS.md, tasks with owners and blockers in .agent/TASKS.md"
+      if [ -n "$LEDGER_DIR" ]; then
+        KEEP_CURRENT="Keep the ledger at ${LEDGER_DIR} and the lessons current."
+        CLOSEOUT_REGS="decisions with reasons and tasks with owners and blockers in the ledger at ${LEDGER_DIR}"
+      fi
       case "$CURRENT_TIER" in
-        1) COMPACT_NUDGE="🟡 Context ~${TOK_K}K (advisory). ${RUNWAY_DESC}. Save a close-out per the Compaction lifecycle protocol, then continue working. Keep decisions, tasks and lessons current." ;;
+        1) COMPACT_NUDGE="🟡 Context ~${TOK_K}K (advisory). ${RUNWAY_DESC}. Save a close-out per the Compaction lifecycle protocol, then continue working. ${KEEP_CURRENT}" ;;
         2|3)
           TIER_ICON="🟠"; [ "$CURRENT_TIER" -eq 3 ] && TIER_ICON="🔴"
           if [ -f "${LOGDIR}/.closeout-done.${SID}" ]; then
             COMPACT_NUDGE="${TIER_ICON} Context ~${TOK_K}K — ${RUNWAY_DESC}. Refresh the close-out now."
           else
-            COMPACT_NUDGE="${TIER_ICON} Context ~${TOK_K}K — ${RUNWAY_DESC}. Save a close-out now: decisions with reasons in .agent/DECISIONS.md, tasks with owners and blockers in .agent/TASKS.md, a summary via .claude/hooks/agent-log.sh append, then touch .agent/LOGS/.closeout-done.${SID}."
+            COMPACT_NUDGE="${TIER_ICON} Context ~${TOK_K}K — ${RUNWAY_DESC}. Save a close-out now: ${CLOSEOUT_REGS}, a summary via .claude/hooks/agent-log.sh append, then touch .agent/LOGS/.closeout-done.${SID}."
           fi
           COMPACT_NUDGE="${COMPACT_NUDGE} Continue working; refresh the close-out after each completed step while context is high. Auto-compaction can happen at any moment."
           ;;
@@ -590,6 +612,9 @@ if [ "$POST_COMPACT_GRACE" -eq 0 ] && [ "$WATCHER_ACTIVE" -eq 0 ] && [ -z "$_TE_
   # Repeat nudge
   elif [ "$COUNT" -gt "$NUDGE_THRESHOLD" ] 2>/dev/null && [ $((COUNT % NUDGE_REPEAT)) -eq 0 ] 2>/dev/null; then
     NUDGE_MSG="⚠️ $COUNT tool calls without .agent/ update. Context files are going stale — record state now (agent-log.sh append, DECISIONS.md, TASKS.md) or rehydration will have nothing to work with."
+  fi
+  if [ -n "$NUDGE_MSG" ] && [ -n "$LEDGER_DIR" ]; then
+    NUDGE_MSG="⚠️ $COUNT tool calls since the last ledger or .agent/ update. Record current state now: in the ledger at ${LEDGER_DIR} (note, set or answer an item) or with .claude/hooks/agent-log.sh append."
   fi
 fi
 

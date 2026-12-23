@@ -14,6 +14,7 @@ Claude Code is the executor and orchestrator. **Codex is the primary subcontract
    - Record a 2–3 line summary: `printf '...' | .claude/hooks/agent-log.sh append`
    - Update `.agent/DECISIONS.md` if a decision was made
    - Update `.agent/TASKS.md` if task status changed
+   - When a hook message names a ledger folder, record decisions and tasks there instead of in those two files.
    A hook counts tool calls since your last `.agent/` write and nudges you after 8 calls. Don't ignore it — stale context files mean broken re-hydration. But don't rely on the hook: follow this rule independently.
 
 3. **The context log is an event log — never edit it in place.** Write entries with `.claude/hooks/agent-log.sh append` (entry text on stdin). Each call creates one immutable file in `.agent/events/`; nothing ever rewrites an existing one. `.agent/FULL_CONTEXT.md` is the **rendered view** of `.agent/snapshot.md` plus every event in order — read it freely, never append to it, and expect it to be regenerated under you.
