@@ -19,7 +19,7 @@ class UninstallProject(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="uninstall-project-")
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()      # the default macOS TMPDIR is reached through a link
         self.home = self.root / "home"
         self.home.mkdir()
         self.source = self.root / "installation"

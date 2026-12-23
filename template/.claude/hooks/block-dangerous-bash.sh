@@ -1745,6 +1745,7 @@ _rd_local_script_has_transport() {
       return undef if !defined $b || index(substr($b, 0, 256), "\0") >= 0;
       return $b;
     }
+    my ($CLEAN, $new) = ("", undef);
     sub hits {
       my ($b) = @_;
       $b =~ s/\\\r?\n//g;
@@ -1760,6 +1761,7 @@ _rd_local_script_has_transport() {
         elsif ($c eq "#" && ($i == 0 || substr($b, $i - 1, 1) =~ /\s/)) { $comment = 1; next; }
         $clean .= $c;
       }
+      $CLEAN = $clean;
       my ($position, $quoted, $launcher) = (1, 0, 0);
       while ($clean =~ /([;&|({`"\x27\n])|([^\s;&|({`"\x27\n]+)/g) {
         if (defined $1) { $position = 1; $launcher = 0; $quoted = !$quoted if $1 eq chr(39) || $1 eq q{"}; next; }
@@ -1772,6 +1774,28 @@ _rd_local_script_has_transport() {
       return 0;
     }
     my %runb = map { $_ => 1 } qw(bash sh zsh ksh dash source . exec xargs parallel nohup sudo env time timeout);
+    # Positions that filter does not know: a case arm, elif, !, a prefix command, a function of the script that runs its
+    # arguments ("$@" or $* as a command, not in what it prints or looks up). Here the
+    # delete must stand on the same line already, and the client must have an argument of its own.
+    my $client = qr{(?:[^\s;&|()]*/)?(?:ssh|autossh|mosh|sftp|lftp|rsync|tmux|screen|parallel-ssh|pssh|pscp|prsync|pdsh|clush)(?=\s+[^\s;&|)])};
+    my $between = qr{(?:(?:!|sudo|doas|env|exec|command|nohup|time|timeout|nice|[A-Za-z_]\w*=\S*|-\S+|\d+\w?)\s+){0,8}};
+    my $runs = qr~(?:^|[;&|({!]|\b(?:then|do|else|if|elif|while|until)\s)\s*(?:(?:exec|eval|command(?:\s+-p)?|(?:sudo|env|time|nohup|nice|timeout|gtimeout|caffeinate)(?:\s+(?:-[ugnk]\s+[\w.-]+|-\S+|\d+\w?|\w+=\S*)){0,6}|(?:ba|z|da|k)?sh\s+-\w*c)\s+){0,4}[\x27"]?\$\{?[\@*]~m;
+    my $prefix = "caffeinate|gtimeout|doas|ionice|stdbuf|setsid|chronic|unbuffer|chrt|taskset|torsocks|torify|proxychains4?|systemd-run|coproc|parallel|flock|op";
+    sub hits_new {
+      my @runs;
+      while ($CLEAN =~ /(?:^|[;&|{}])[ \t]*(?:function\s+)?([A-Za-z_][\w.-]*)\s*\(\s*\)\s*(?=([{(].{0,3000}))/gms) {
+        my ($name, $body) = ($1, $2);
+        $body = $1 if $body =~ /\A([^\n]*[})])[ \t]*(?:[;&|\n]|\z)/ || $body =~ /\A(.*?\n[ \t]*[})])/s;
+        push @runs, quotemeta $name if $body =~ /$runs/;
+      }
+      my $names = join("|", $prefix, @runs);
+      for my $l (split /\n/, $CLEAN) {
+        next unless $l =~ /(?<![\w.-])(?:rm|rmdir|srm|shred|rimraf)(?![\w.-])|unlink|delet|remov|rmtree|--del|clean|zip/;
+        return 1 if $l =~ /(?:\)|(?<![\w-])elif\s|(?<![\w=!])!\s)\s*$between$client/;
+        for my $c (split /[;&|()]/, $l) { return 1 if $c =~ /(?<![\w.\/-])(?:$names)(?=\s)/ && substr($c, $+[0]) =~ /\s$client/; }
+      }
+      return 0;
+    }
     sub runnable { my ($p, $prev, $w) = @_; $prev = "" unless defined $prev; $prev =~ s{.*/}{}; return 1 if $runb{$prev} || $p =~ /\.(?:sh|bash|zsh|ksh|dash|command)$/; return ($w =~ m{[/\$]} && -x $p) ? 1 : 0; }
     sub cands {
       my ($x) = @_; my @out;
@@ -1797,6 +1821,7 @@ _rd_local_script_has_transport() {
         next unless $run || $lists;
         if (++$seen > 400) { print ""; exit 0; }
         if ($run && hits($b)) { print substr($b, 0, 3000); exit 0; }
+        $new = $b if $run && !defined $new && hits_new();
         my @ws = split(" ", $b); splice(@ws, 200) if @ws > 200;
         for my $m (0 .. $#ws) {
           for my $q (cands($ws[$m])) {
@@ -1804,20 +1829,23 @@ _rd_local_script_has_transport() {
             my $c = body($q); next unless defined $c && runnable($q, $m ? $ws[$m - 1] : "", $ws[$m]);
             if (++$seen > 400) { print ""; exit 0; }
             if (hits($c)) { print substr($c, 0, 3000); exit 0; }
+            $new = $c if !defined $new && hits_new();
           }
         }
       }
     }
+    if (defined $new) { print substr($new, 0, 3000); exit 3; }
     exit 1;
   ' 2>/dev/null)
 }
-_RD_PROBE=0; _RD_FILEHIT=0
+_RD_PROBE=0; _RD_FILEHIT=0; _RD_NEW=0
 case $_TE in
   *ssh*|*ftp*|*rsync*|*tmux*|*mosh*|*screen*|*scp:*|*pdsh*|*pdcp*|*clush*|*rsh*|*remsh*|*dsh*) _RD_REMOTE=1 ;;
   *sh*|*/*|*source*|*'. '*)
     if [ "$_RD_LITERAL" = 1 ]; then :
     elif command -v perl &>/dev/null; then
-      _rd_local_script_has_transport && { _RD_REMOTE=1; _RD_FILEHIT=1; }
+      _rd_local_script_has_transport && _RD_FOUND=0 || _RD_FOUND=$?
+      case $_RD_FOUND in 0|3) _RD_REMOTE=1; _RD_FILEHIT=1; [ "$_RD_FOUND" = 0 ] || _RD_NEW=1 ;; esac
     else
       _RD_PROBE=1
     fi ;;
@@ -4026,8 +4054,31 @@ FLOOR_TRANSPORT_WORD = re.compile(r"(?<![\w.-])(?:" +
 FLOOR_DELETE_WORD = re.compile(r"(?<![\w.-])(?:" + "|".join(sorted(DEL_VERBS)) + r")(?![\w.-])")
 
 
+# Twins of the Perl hits_new: only when nothing else in the script is in a position the first filter knows.
+NEW_ONLY = [os.environ.get("RD_NEW") == "1"]
+CLIENT = r"(?:[^\s;&|()]*/)?(?:ssh|autossh|mosh|sftp|lftp|rsync|tmux|screen|parallel-ssh|pssh|pscp|prsync|pdsh|clush)(?=\s+[^\s;&|)])"
+BETWEEN = r"(?:(?:!|sudo|doas|env|exec|command|nohup|time|timeout|nice|[A-Za-z_]\w*=\S*|-\S+|\d+\w?)\s+){0,8}"
+PREFIX = "caffeinate|gtimeout|doas|ionice|stdbuf|setsid|chronic|unbuffer|chrt|taskset|torsocks|torify|proxychains4?|systemd-run|coproc|parallel|flock|op"
+
+
+RUNS = re.compile(r"(?:^|[;&|({!]|\b(?:then|do|else|if|elif|while|until)\s)\s*(?:(?:exec|eval|command(?:\s+-p)?|(?:sudo|env|time|nohup|nice|timeout|gtimeout|caffeinate)(?:\s+(?:-[ugnk]\s+[\w.-]+|-\S+|\d+\w?|\w+=\S*)){0,6}|(?:ba|z|da|k)?sh\s+-\w*c)\s+){0,4}[\x27\x22]?\$\{?[@*]", re.M)
+
+
+def new_positions(text):
+    """A test for one line of this script."""
+    names = [PREFIX]
+    for m in re.finditer(r"(?ms)(?:^|[;&|{}])[ \t]*(?:function\s+)?([A-Za-z_][\w.-]*)\s*\(\s*\)\s*(?=([{(].{0,3000}))", text):
+        body = re.match(r"[^\n]*[})][ \t]*(?=[;&|\n]|\Z)", m[2]) or re.match(r"(?s).*?\n[ \t]*[})]", m[2])
+        if RUNS.search(body.group() if body else m[2]): names.append(re.escape(m[1]))
+    names = "|".join(names)
+    direct, prefix = re.compile(r"(?:\)|(?<![\w-])elif\s|(?<![\w=!])!\s)\s*" + BETWEEN + CLIENT), re.compile(r"(?<![\w./-])(?:" + names + r")(?=\s)")
+    client = re.compile(r"\s" + CLIENT)
+    return lambda line: bool(direct.search(line) or any(m and client.search(c, m.end()) for c in re.split(r"[;&|()]", line) for m in [prefix.search(c)]))
+
+
 def script_transport_hit(text):
     """Linear twin of the Perl candidate filter, never a permission decision."""
+    if NEW_ONLY[0]: return any(map(new_positions(text), script_logical_lines(text)))
     position, quoted, launcher = True, False, False
     for line in script_logical_lines(text):
         position, launcher = True, False
@@ -4046,12 +4097,43 @@ def script_transport_hit(text):
     return False
 
 
+# A listing form sends nothing, and a name reserved for documentation and tests (RFC 2606, RFC 6761) resolves nowhere.
+# localhost and *.localhost do not count: a delete there is on this machine and skips the Trash. No line of a script is
+# excused when anything in it could send such a name elsewhere: a word that starts like an ssh option for a file, a setting or
+# a jump host (-F, -o, -J), wherever it stands (only the shell's own set and shopt lines are left out), a proxy setting,
+# RSYNC_RSH, GIT_SSH, or a function or alias that has a client's name. The same holds for the call that runs it.
+RESERVED = r"(?:[\w.-]+@)?(?:[\w-]+\.)*(?:example\.(?:com|net|org)|[\w-]+\.(?:example|test|invalid))"
+HARMLESS = re.compile(
+    r"(?<![\w.-])(?:tmux\s+(?:ls|has-session|list-[a-z]+)(?![\w-])|(?:(?:ssh|tmux)\s+-V|(?:rsync|tmux|screen|mosh)\s+--version|screen\s+-ls)(?![\w-])"
+    r"|(?:ssh|sftp|mosh)(?:\s+-(?:[46AaCqTtvx]+|[lp]\s*[\w.-]+))*\s+[\x27\"]?" + RESERVED + r"(?=[\x27\"\\]*(?:[\s;|&):]|$))(?![\x27\"\\]*\s+[\x27\"\\]*[-$`])"
+    r"|(?:ssh|sftp|rsync)://" + RESERVED + r"(?=[\x27\"\\]*(?:[\s;|&):/]|$)))")
+REDIRECTING = re.compile(r"RSYNC_RSH|GIT_SSH|/etc/hosts|ssh_config|\.ssh/config|(?i:proxy(?:command|jump)|hostname[ \t=])"
+                         r"|(?<![\w-])(?:auto)?(?:ssh|sftp|mosh|rsync|tmux)\s*\(\s*\)|\b(?:function|alias)\s+(?:auto)?(?:ssh|sftp|mosh|rsync|tmux)(?![\w-])")
+
+
+def redirecting(text):
+    lines = "\n".join(re.sub(r"^\s*(?:set|shopt)(?:\s+[-+]?[a-z]+)+\s*(?=$|[;&|])", "", line) for line in script_logical_lines(text))
+    return bool(REDIRECTING.search(text) or re.search(r"(?<![\w<-])-[46AaCGgKkMNnqsTtVvXxYy]*[FoJ]", lines))
+
+
+def reserved_rsync(m):
+    """A whole rsync command, up to the end of its line: nothing where every far side is a reserved name."""
+    words = [w.strip("\x27\"\\()") for w in m.group().split()[1:]]
+    far = [w for w in words if ":" in w]
+    plain = not re.search(r"[$`;|&]", m.group()) and not any(re.match(r"--(?:rsh|rsync-path|remote-option)|-\w*[eM]", w) for w in words)
+    return " " if plain and far and all(re.match(r"(?:rsync://)?" + RESERVED + r"[:/]", w) for w in far) else m.group()
+
+
 def local_script_findings(text):
     """Only a literal transport and delete on the same logical line count.
     No shell parser, variable resolution, recursion or uncertainty findings here.
     """
+    excused = not redirecting(text) and not redirecting(ORIG)
+    position = new_positions(text) if NEW_ONLY[0] else None
     for line in script_logical_lines(text):
-        transports = list(FLOOR_TRANSPORT_WORD.finditer(line))
+        if position and not position(line): continue
+        seen = re.sub(r"(?<![\w.-])rsync\s.*", reserved_rsync, HARMLESS.sub(" ", line)) if excused and not re.search(r"\\;|;[\x27\"]|#\(", line) else line
+        transports = list(FLOOR_TRANSPORT_WORD.finditer(seen))
         if not transports: continue
         words = re.findall(r"[\w./:-]+", line)
         vocab = set(words)
@@ -4211,12 +4293,15 @@ def remote_findings(text, cwd, depth=0):
     if uncertainty:
         # HOTFIX 2026-12-11: only when this text names a transport, as at the two sites beside it.
         if TRANSPORT_WORD.search(code): REACH[0] = True
-        return [("?", uncertainty, [])]
+        if not SECOND[0]:
+            AGAIN[0] = True
+            return [("?", uncertainty, [])]
     ss = segs(code, bodies, track_expansions=True)
     if ss is None:
         if TRANSPORT_WORD.search(code): REACH[0] = True
         return [("?", "the command could not be parsed", [])]
-    for sub in live_subs(code):
+    start_cwd, values = cwd, {}
+    for sub in [] if SECOND[0] else live_subs(code):
         out += remote_findings(sub, cwd, depth + 1)
     # tmux consumes escaped/quoted semicolons itself. Classify every command,
     # including a send-keys after an unrelated first verb.
@@ -4251,7 +4336,7 @@ def remote_findings(text, cwd, depth=0):
             if assignment:
                 name, value = assignment.groups()
                 transport = FN_TRANSPORT.search(value)
-                if transport: transport_vars[name] = transport.group(0)
+                if transport: transport_vars[name] = transport.group(0); values[name] = value
         if i is not None and w[i] == "read":
             value = " ".join(v for _, v in red)
             transport = FN_TRANSPORT.search(value)
@@ -4533,6 +4618,11 @@ def remote_findings(text, cwd, depth=0):
         for row in out[before:]:
             FINDING_TOOLS.setdefault(finding_key(row), b if b in TOOL_NAMES else "")
     HOME_OK[0] = outer_home
+    if values and re.search(r"\$\(|`", code): AGAIN[0] = True
+    for sub in live_subs(code) if SECOND[0] else []:      # last, so that OUT=$($SSH ...) is read with what SSH holds
+        for name, value in values.items():
+            sub = re.sub(r"\$(?:\{" + name + r"\}|" + name + r"\b)", lambda m: value, sub)
+        out += remote_findings(sub, start_cwd, depth + 1)
     return out
 
 
@@ -4541,17 +4631,179 @@ def clean(s, cap):
     return s if len(s) <= cap else s[:cap] + " [CUT: " + str(len(s) - cap) + " more characters not shown, so this list is INCOMPLETE; read the command itself]"
 
 
+# What the guard could not read is worth a question unless it is certain that no delete is spelled: in the call, or in a
+# file the call names. The search is lexical, quotes and escapes aside, and knows more words than the parser: a word too
+# many keeps a question, and so does a file the call feeds or runs that is not found, not readable or too large. What
+# runs on the host (a script stored there, a shell there on input the guard cannot read) needs, besides, a call without
+# a word that can write or download a file and without a redirection.
+UNREAD = re.compile(r"the filter script could|the command to execute could|a shell (?:function|alias) is defined|command held in shell variable"
+                    r"|a shell runs input|a shell is given names|a shell reads input|the guard cannot decode tmux|tmux input could not")
+STORED = "the guard cannot read a script stored on the remote host"
+# rm, rmdir and their kin; sftp, ftp and lftp (mirror deletes with an option); docker; git; RouterOS; other tools
+SPELLS = re.compile(r"(?i)(?<![a-z0-9])(?:g?rm|rmtrash|g?rmdir|rmi|rmd|xrmd|rd|mrm|mrmdir|srm|del|dele|mdel|mdele|rem|mirror|uninstall|teardown|flush|reset|prune|autoprune|autoremove|flushall|flushdb|vacuum|drop|dropdb|dropuser|userdel|mkfs|wipefs|trash|discard|erase|purge|wipe|truncate|destroy|expunge)(?![a-z0-9])"
+                    r"|(?<![a-z0-9-])format(?![a-z0-9])|(?<![0-9a-f])(?:0x)?72\s+(?:0x)?6d|(?<![a-z0-9])(?:dist|auto)?clean|unlink|shred|rimraf|rmtree|rmsync|rmdirsync|emptydir|delet|remov|reset-configuration|--del|--move")
+SPELL_PAIRS = [(r"(?i)docker|compose|podman", r"(?i)(?<![a-z0-9])down(?![a-z0-9])"), (r"(?i)(?<![a-z0-9])zip(?![a-z0-9])", r"(?<![\w-])-\w*m")]
+WRITES = re.compile(r"(?i)>|(?<![a-z0-9])(?:tee|cp|mv|ln|dd|ed|ex|vim?|nano|sed|awk|install|touch|split|patch|make|tar|unzip|zip|7z|jar|cpio|git|svn|hg"
+                    r"|curl|wget|aria2c|fetch|ftp|sftp|scp|pscp|pdcp|prsync|rsync|rclone|gcloud|lftp|nc|npm|npx|yarn|pnpm|pip3?|pipx|uv|poetry|gem|bundle|cargo|go|composer|just|rake|cap|fly|flyctl|glab|zstd|unzstd|bunzip2?|apt|apt-get|dpkg|rpm|yum|dnf|apk"
+                    r"|brew|snap|docker|podman|kubectl|helm|ansible|puppet|salt|chef|terraform|base64|openssl|aws|gsutil|az|gh)(?![a-z0-9])|<<|(?:python[\d.]*|perl|ruby|node|php)\s+-|\bopen\(|write|download|upload|(?:g|bz|x|z)(?:un)?zip|unxz")
+FILTERS = {"sed", "gsed", "awk", "gawk", "grep", "egrep", "fgrep", "rg", "jq", "yq", "perl", "tr", "cut"}      # the first operand is a program
+READS = {"cat", "tac", "head", "tail", "nl", "envsubst", "gunzip", "zcat", "base64", "m4", "sort", "uniq"} | FILTERS
+SHOWS = READS | {"wc", "less", "more", "column", "fold", "tee", "diff", "read", "echo", "printf", "while", "done", "do"}
+FILE_LIMIT = 1 << 18
+
+
+def fed_names(text, depth=0):
+    """The local files that are fed to something or run, as written: < FILE, cat FILE | ..., bash FILE, source FILE, ./FILE."""
+    code, bodies = heredocs(text)
+    names = [n for n in re.findall(r"(?<![<&])<(?![<(&=])[ \t]*([^\s;&|()<>]+)(?!>)(?=[\s;&|()<>]|$)", code) if not n.isdigit() and n != "/dev/null"] if depth == 0 else []
+    cmds = segs(code, bodies)
+    if cmds is None or depth > 3: return names + ["$"]
+    for sub in live_subs(code): names += fed_names(sub, depth + 1)
+    for k, (w, pre, red) in enumerate(cmds):
+        while w and (w[0] in {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time", "sudo", "nohup", "exec", "command"} or re.match(r"[A-Za-z_]\w*=", w[0])): w = w[1:]
+        if not w: continue
+        name, args = os.path.basename(w[0]), [a for a in w[1:] if not re.match(r"-|\d+$", a)]
+        rest = []
+        for x, p, _ in cmds[k + 1:]:
+            if p not in ("|", "|&"): break
+            rest.append(os.path.basename(x[0]) if x else "")
+        if name in READS and (depth or pre.endswith("(") or rest and not SHOWS.issuperset(rest)): names += args[1:] if name in FILTERS else args
+        elif name in SHELL_NAMES and any(re.match(r"-\w*c$", a) for a in w[1:]): names += fed_names(" ".join(args), depth + 1)
+        elif name == "eval": names += fed_names(" ".join(args), depth + 1)
+        elif name in SHELL_NAMES | {"source", "."}: names += args[:1]
+        elif name in {"xargs", "parallel"} and "-a" in w[:-1]: names.append(w[w.index("-a") + 1])
+        elif "/" in w[0] and "$" not in w[0] and "`" not in w[0]: names.append(w[0])
+    return names
+
+
+def raw_texts():
+    """The call, as typed and with its $'...' words decoded, and the files it names, or None where a file that is fed or
+    run cannot be read for certain. No path is worked out beyond a plain word in the directory of the call or in one a
+    plain cd names: anything else about such a file counts as not found."""
+    import glob
+    text = ORIG
+    for name, value in re.findall(r"(?<![\w$])([A-Za-z_]\w*)=[\"\x27]?([^\s;&|()\"\x27$`]+)", ORIG)[:50]:
+        text = re.sub(r"\$(?:\{" + name + r"\}|" + name + r"(?!\w))", lambda m: value, text)
+    texts, bases, size, lost = [ORIG, ansi_c(ORIG), text], [os.environ.get("RD_CWD") or "."], 0, False
+    for where in re.findall(r"(?<![\w-])(?:cd|pushd|popd)(?![\w-])[ \t]*([^;&|()\n]*)", ORIG):
+        to = [os.path.join(b, os.path.expanduser(where.strip())) for b in bases]
+        if not where.strip() or len(bases) > 20 or not any(map(os.path.isdir, to)): lost = True      # where the call goes is not known
+        else: bases += [d for d in to if os.path.isdir(d)]
+    paths = lambda word: {os.path.join(b, os.path.expanduser(word)) for b in bases}
+    words = re.split(r"[\s;&|<>()\"\x27`=,]+", ORIG + " " + text)
+    words += [a or b or c for a, b, c in re.findall(r"\x27([^\x27]+)\x27|\x22([^\x22]+)\x22|((?:\\.|[^\s;&|<>()\x22\x27`])+)", text)]
+    words += [w[2:] if w[0] == "-" else w[1:] for w in words if w[:1] in ("-", "@")]
+    words = [re.sub(r"^(?:\$HOME|\$\{HOME\})(?=/)", "~", re.sub(r"^(?:\$PWD|\$\{PWD\})/", "", w.replace("\\", ""))) for w in words]
+    fed = [re.sub(r"^([\x27\"])([^\x27\"]*)\1$", r"\2", n) for n in fed_names(ORIG)]
+    for n in fed:
+        if re.search(r"[$`*?\[\\\x27\"]", n) or lost and not re.match(r"[/~]", n) or not any(map(os.path.isfile, paths(n))): return None
+    for word in dict.fromkeys(fed + words):
+        if not word or word[0] in "-$": continue
+        for path in paths(word):
+            found = glob.glob(path) if re.search(r"[*?\[]", path) else [path]
+            if len(found) > 50: return None
+            for p in found:
+                try:
+                    if not os.path.isfile(p): continue
+                    with open(p, "rb") as f: body = f.read(FILE_LIMIT + 1)
+                except OSError: return None
+                if b"\0" in body[:1024]: continue      # a program
+                size += len(body)
+                if len(body) > FILE_LIMIT or size > 4 * FILE_LIMIT: return None
+                texts.append(body.decode(errors="replace"))
+    return texts
+
+
+CLIENTS = r"(?:(?<![\w.-])|(?<=:-))(?:auto)?(?:ssh|mosh|sftp|lftp|ftp|scp|rsync|tmux|screen|parallel-ssh|pssh|pscp|prsync|pdsh|pdcp|clush)(?![\w./-])"
+QUIET = re.compile(r"\d?>&\d|(?:\d|&)?>\s*/dev/null(?![\w/.])")
+
+
+def helpers(text):
+    """The text of every function or alias defined here and of every call of one, or None where that cannot be told."""
+    names, spans, defs = [], [], list(re.finditer(r"([A-Za-z_][\w.-]*)\s*\(\s*\)\s*(?=[{(])", text))
+    if len(defs) != len(re.findall(r"\(\s*\)", text)) or re.search(r"(?<![\w-])function\s", text): return None
+    for m in defs:
+        depth = 0
+        for t in re.finditer(r"\$\{[^{}]*\}|\\.|\x27[^\x27]*\x27|\x22(?:\\.|[^\x22\\])*\x22|[{}()]", text[m.end():]):
+            depth += {"{": 1, "(": 1, "}": -1, ")": -1}.get(t.group(), 0)
+            if depth == 0 and t.group() in ("}", ")"): break
+        else: return None
+        names.append(m[1]); spans.append(text[m.start():m.end() + t.end()])
+    for m in re.finditer(r"(?<![\w-])alias\s+([\w.-]+)=[^;&|\n]*", text): names.append(m[1]); spans.append(m.group())
+    if set(names) & (SHOWS | SHELL_NAMES | {"cd", "test", "git", "docker"}): return None      # the reading below takes these for the tools
+    called = re.compile(r"(?<![\w./-])(?:" + "|".join(map(re.escape, names)) + r")(?![\w-])[^;&|\n]*") if names else None
+    return spans + called.findall(text) if names else None
+
+
+def carries(text, client):
+    """Whether this call could send something nobody has read: any input, pipe, here-document, word that writes or
+    downloads, glob or expansion, but for the variables that hold the client itself."""
+    for name in {m[1] for m in re.finditer(r"([A-Za-z_]\w*)=(\x22[^\x22$`]*\x22|\x27[^\x27]*\x27|[^\s;&|()$`\x22\x27]*)", text) if client.search(m[2])}:
+        if len(re.findall(r"(?<!\w)" + name + r"(?!\w)(?!\})", re.sub(r"\$" + name + r"(?!\w)", "", text))) == 1:      # set once, and by nothing else
+            text = re.sub(r"\$(?:\{" + name + r"\}|" + name + r"(?!\w))", "", text)
+    text = QUIET.sub("", text)
+    return bool(re.search(r"[$`<]|(?<!\|)\|(?!\|)|[*?]|\[[^\s\]]|\{[^\s{}]*[,.]", text) or WRITES.search(text))
+
+
+def worth_asking(rows, again=False, first=True):
+    """The findings that stay. AGAIN: this is the second reading. FIRST: the first one had findings of its own."""
+    on_host = lambda r: r[0] != "?" or r[1].endswith("through this host)")
+    stored = lambda r: r[1].startswith(STORED) or on_host(r) and r[1].startswith("a shell r")
+    if not any(UNREAD.match(r[1]) or stored(r) for r in rows): return rows
+    texts = raw_texts()
+    if texts is None: return rows
+    # r""m, r\m and 'r\x6d' spell rm, and so do 'ls\nrm x' and -c"rm x": read once without quotes and escapes, once with spaces there.
+    text = re.sub(r"\\(?:x([0-9a-fA-F]{1,2})|[uU]([0-9a-fA-F]{4})|([0-7]{1,3}))", lambda m: chr(int(m[1] or m[2], 16) if m[1] or m[2] else int(m[3], 8)), "\n".join(texts))
+    raw = re.sub(r"\\\n|[\x27\"\\]", "", text) + "\n" + re.sub(r"\\.|[\x27\"]", " ", text)
+    if SPELLS.search(raw) or any(re.search(a, raw) and re.search(b, raw) for a, b in SPELL_PAIRS): return rows
+    writes = WRITES.search(QUIET.sub("", raw))
+    # A function, an alias or a client in a variable ends the reading of what it sends, so nothing else says that this
+    # was not read. Dropped only where there is nothing to read. A helper that no client is near is no such case: the
+    # second reading goes past it.
+    client = re.compile(CLIENTS + (r"|docker|podman" if re.search(r"ssh://|DOCKER_(?:HOST|CONTEXT)", ORIG) else ""))
+    held = [m.group() for m in re.finditer(r"(?<![\w-])(?:[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=(?:\$?\([^)]*|\x22[^\x22]*|\x27[^\x27]*|`[^`]*|[^\s;&|]*)|for\s+\w+\s+in\s[^;\n]*|(?:read|mapfile|readarray)\s.*<<(?s:.*))", ORIG)]
+    unsure = carries(ORIG, client)
+    # $(tmux ls) and $(ssh host ...) hold what a client prints; $(command -v ssh) and $(echo ssh host) hold the client
+    printed = re.compile(r"(\$\(|`|[;&|])\s*(?:" + client.pattern + r")")
+    near = any(client.search(printed.sub(r"\1", h) if re.search(r"\$\(|`", h) else h) for h in held)
+    parts = helpers(ORIG)
+    apart = not again and parts is not None and not any(map(client.search, parts)) and not (near and any("$" in p for p in parts))
+
+    def folder(name):
+        """NAME holds one plain path that only passes through a folder named like a client, and no use of it ends in one."""
+        values = re.findall(r"(?<!\w)" + name + r"\+?=(\S*?)(?=[\s;&|)]|$)", ORIG)
+        return len(values) == 1 and bool(re.fullmatch(r"[\w.~/-]+", values[0])) and not client.search(values[0]) and not re.search(r"\$\{?" + name + r"\}?[\x27\"]?/(?:[\w.-]+/)*(?:" + client.pattern + ")", ORIG)
+
+    def keep(r):
+        if stored(r): return writes or re.search(r"[$`]", " ".join(r[2]))
+        if not UNREAD.match(r[1]): return True
+        if again and not first: return False
+        if r[1].startswith("a shell function") or r[1].startswith("a shell alias"): return unsure and (on_host(r) or not apart)
+        if r[1].startswith("command held in"): return unsure and not folder(r[1].split()[5])
+        return unsure and near and r[1].startswith("the command to execute")
+    kept = [r for r in rows if keep(r)]
+    return kept if any(not r[1].startswith("the whole") and r[1] not in {"tmux target", "screen target", "ssh connection options"} for r in kept) else []
+
+
+# The first reading stops at a function or alias and reads a substitution before the variables around it are known. Where
+# it finds nothing, a second one goes on past the first and reads the substitutions last.
+SECOND, AGAIN = [False], [False]
 remote = []
 if REMOTE or os.environ.get("RD_PROBE") == "1":
     try:
         cwd = os.environ.get("RD_CWD", "")
         # A file hit only schedules analysis. It must not turn uncertainty in a
         # transport-free typed command into an ask about a local script.
-        if REMOTE or files_hit(ORIG, cwd):
-            remote = remote_findings(ORIG, cwd)
-        # Typed uncertainty requires a typed transport. Local script findings
-        # are independent and contain only lexical floor matches.
-        if not (TRANSPORTS or REACH[0]): remote = []
+        if not REMOTE and not files_hit(ORIG, cwd): NEW_ONLY[0] = True
+        for SECOND[0] in (False, True):
+            if REMOTE or files_hit(ORIG, cwd):
+                remote = remote_findings(ORIG, cwd)
+            # Typed uncertainty requires a typed transport. Local script findings
+            # are independent and contain only lexical floor matches.
+            if not (TRANSPORTS or REACH[0]): remote = []
+            if not SECOND[0]: first = bool(remote)
+            remote = worth_asking(remote, SECOND[0], first)
+            if remote or LOCAL_SCRIPT_FINDINGS or not AGAIN[0]: break
         remote += LOCAL_SCRIPT_FINDINGS
         REMOTE = bool(remote)
     except Exception:
@@ -4585,7 +4837,7 @@ PY
   exec 3<&-
   fi
   _RD_RC=0
-  _RD_OUT=$(printf '%s' "$COMMAND" | RD_LOCAL=$_RD_LOCAL RD_REMOTE=$_RD_REMOTE RD_PROBE=$_RD_PROBE RD_FILEHIT=$_RD_FILEHIT RD_CWD="$_TRASH_CWD" python3 -c "$_RD_PY" 2>/dev/null) || _RD_RC=$?
+  _RD_OUT=$(printf '%s' "$COMMAND" | RD_LOCAL=$_RD_LOCAL RD_REMOTE=$_RD_REMOTE RD_PROBE=$_RD_PROBE RD_FILEHIT=$_RD_FILEHIT RD_NEW=$_RD_NEW RD_CWD="$_TRASH_CWD" python3 -c "$_RD_PY" 2>/dev/null) || _RD_RC=$?
   # A failed parser still gets the local lexical floor before the typed fallback.
   if [ "$_RD_RC" != 0 ] || [[ $_RD_OUT != *CHECKED ]]; then _rd_script_floor; fi
   if { [ "$_RD_RC" != 0 ] || [[ $_RD_OUT != *CHECKED ]]; } && [ "$_RD_REMOTE" = 1 ] && [ "$_RD_FILEHIT" = 0 ]; then
