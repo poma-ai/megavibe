@@ -581,8 +581,9 @@ reset
 check "no ANNOUNCE_ARGS in the launcher" '! grep -q "ANNOUNCE_ARGS" "$REPO/megavibe"'
 check "no announce_prompt_args in the launcher" '! grep -q "announce_prompt_args" "$REPO/megavibe"'
 check "no auto-typed summary prompt in the launcher" '! grep -q "Summarise the megavibe update" "$REPO/megavibe"'
-line=$(grep 'claude --dangerously-skip-permissions --remote-control' "$REPO/megavibe" | grep 'rc_name_prefix' | tail -n 1)
-check "the claude launch line ends with the user's own args, no prompt after them" 'printf "%s\n" "$line" | grep -qF "\"\${CLAUDE_EXTRA_ARGS[@]}\"} &" && printf "%s" "$line" | grep -q "} &\$"'
+# Both launch lines (fresh and resume) go through launch_claude, which hands its arguments to claude unchanged.
+lines=$(grep 'rc_name_prefix)" launch_claude ' "$REPO/megavibe")
+check "both claude launch lines end with the user's own args, no prompt after them" '[ "$(printf "%s\n" "$lines" | wc -l | tr -d " ")" = 2 ] && ! printf "%s\n" "$lines" | grep -Evq "\"\\\$\{CLAUDE_EXTRA_ARGS\[@\]\}\"\}? &\$" && grep -q "^  exec claude \"\$@\"\$" "$REPO/megavibe"'
 check "the hook no longer asks the model to summarise" '! grep -q "additionalContext\|Open your next message" "$HOOK"'
 check "no chaining, claiming or orphan recovery left in the launcher or the hook" '! grep -q "\.updating\|restore_orphan\|restore_changelog_claim\|CHANGELOG_FILE\|prev_old\|update-summary\|UPDATE_SUMMARY_FILE" "$REPO/megavibe" "$HOOK"'
 

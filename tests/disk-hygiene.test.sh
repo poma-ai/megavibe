@@ -89,7 +89,8 @@ git check-ignore -q megavibe-deliverables/media
 cp .gitignore "$T/ignore-once"
 # An upgrade must remove the registration and neutralize a cached legacy hook.
 LEGACY_HOOK="$PWD/.claude/hooks/block-disk-growth.sh"
-LEGACY_COMMAND="\"$HOME/.megavibe/scripts/guard-run.sh\" \"$LEGACY_HOOK\""
+# The runner path is registered with a literal $HOME, as init writes it.
+LEGACY_COMMAND="\"\$HOME/.megavibe/scripts/guard-run.sh\" \"$LEGACY_HOOK\""
 printf '#!/bin/bash\nexit 2\n' > "$LEGACY_HOOK"
 jq --arg command "$LEGACY_COMMAND" '.hooks.PreToolUse[0].hooks += [{type:"command", command:$command}] | .permissions.allow = ["Read"]' \
   .claude/settings.json > "$T/legacy-settings"

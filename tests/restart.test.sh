@@ -273,6 +273,7 @@ update_lock_pid() { :; }
 record_launch() { echo recorded >> "$FIXTURE/recorded"; }
 rc_name_prefix() { echo fixture; }
 compute_router_args() { :; }
+user_default_check() { :; }
 compact_window_setup() { COMPACT_LINE=""; COMPACT_CARRY_ARGS=(); }
 launch_claude() {
   bash -c 'echo "$PPID"' > "$FIXTURE/child-pid"

@@ -1,7 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd -P)
-T=$(mktemp -d "${TMPDIR:-/tmp}/mv-t.XXXXXX")
+# Under /tmp, not TMPDIR: the session TMPDIR under test has a socket-path length limit.
+T=$(mktemp -d /tmp/mv-t.XXXXXX)
 T=$(cd "$T" && pwd -P)
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" CLAUDE_ENV_FILE="$T/env" CLAUDE_CODE_TMPDIR="$T"

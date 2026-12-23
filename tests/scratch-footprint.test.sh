@@ -1,7 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd -P)
-T=$(mktemp -d "${TMPDIR:-/tmp}/scratch-footprint.XXXXXX")
+# The footprint counts the boot volume only, so the fixture lives there even when
+# TMPDIR is on another one.
+base=${TMPDIR:-/tmp}
+[ "$(uname)" != Darwin ] || base=/private/tmp
+T=$(mktemp -d "$base/scratch-footprint.XXXXXX")
 T=$(cd "$T" && pwd -P)
 export HOME="$T/home" TMPDIR="$T/tmp" CLAUDE_CODE_TMPDIR="$T/boot scratch"
 unset MEGAVIBE_HOME MEGAVIBE_DISK_PATH MEGAVIBE_DISK_WATCH MEGAVIBE_DISK_WARN_GB
