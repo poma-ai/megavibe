@@ -91,6 +91,7 @@ sub stop_inspector {
     print {$pulse} "ps 0\n" if $pulse;
 }
 sub snapshot {
+    my ($quiet) = @_; # a pre-start try that will be repeated reports nothing
     return if $inspection_failed;
     pipe(my $read, my $write) or die "ps pipe: $!";
     $inspector = fork();
@@ -131,7 +132,7 @@ sub snapshot {
     }
     if (!$done || !defined($rc) || $rc != 0) {
         $inspection_failed = 1;
-        print {$diag} "inspection unavailable: cannot inspect worker descendants with ps\n";
+        print {$diag} "inspection unavailable: cannot inspect worker descendants with ps\n" unless $quiet;
         return;
     }
     my %rows;
@@ -179,7 +180,15 @@ if ($t eq "cleanup") {
     signal_observed("KILL", $observed);
     exit 0;
 }
-snapshot(); # Bounded pre-start check: refuse if process inspection is unavailable.
+# Bounded pre-start check: refuse if process inspection is unavailable. Nothing runs yet, so one
+# slow or failed ps (a busy moment) gets two more tries, each with the same bound as any other.
+for my $try (1 .. 3) {
+    $inspection_failed = 0;
+    eval { snapshot($try < 3) };
+    if ($@) { print {$diag} "supervisor error: $@"; stop_inspector(); exit 3; }
+    last unless $inspection_failed && !$cancel;
+    sleep 0.2 if $try < 3;
+}
 exit $cancel if $cancel;
 exit 3 if $inspection_failed;
 
@@ -314,6 +323,7 @@ waitpid($guard, 0) if $guard;
 warn $error if $error;
 # Rescue eligibility, on the private channel only: inspection was lost, and nothing else went wrong.
 print {$diag} "worker-ok\n" if $inspection_failed && !$cancel && !$error && defined($status) && $status == 0;
+print {$diag} "supervisor error: $error" if $error && $diag != \*STDERR;
 close $diag if $diag != \*STDERR;
 exit($cancel || ($error || $inspection_failed ? 3 : ($status & 127 ? 128 + ($status & 127) : $status >> 8)));
 '
@@ -493,11 +503,18 @@ CTL=$(perl -e "$POLICY" "$SC" "$TOOLDIR" "$TOOLS") || die "cannot isolate the co
 
 # Subscription login only, supervised and interruptible just like the worker.
 for attempt in 1 2; do
-  "${CLEAN[@]}" perl -e "$SUP" 30 "$PS_BIN" "$CTL/descendants" "$CLAUDE_BIN" auth status > "$CTL/auth.json" 2> "$CTL/auth.err" &
+  : > "$CTL/auth.sup"
+  "${CLEAN[@]}" CLAUDE_REVIEW_DIAG="$CTL/auth.sup" perl -e "$SUP" 30 "$PS_BIN" "$CTL/descendants" "$CLAUDE_BIN" auth status > "$CTL/auth.json" 2> "$CTL/auth.err" &
   SUP_PID=$!
   AUTH_RC=0
   wait "$SUP_PID" || AUTH_RC=$?
   SUP_PID=''
+  # Exit 3 with a note on the supervisor's channel is the supervisor's status, not the CLI's. After a
+  # clean CLI exit only process inspection was lost: its output is judged below like any other.
+  SUP_ERR=''
+  if [ "$AUTH_RC" = 3 ] && [ -s "$CTL/auth.sup" ]; then
+    if grep -q '^worker-ok$' "$CTL/auth.sup"; then AUTH_RC=0; else SUP_ERR=$(head -n 1 "$CTL/auth.sup"); fi
+  fi
   [ "$AUTH_RC" = 0 ] && break
   # Auth output can contain credentials. Match diagnostics without copying any output.
   if [ "$AUTH_RC" = 124 ]; then
@@ -512,6 +529,7 @@ for attempt in 1 2; do
     AUTH_REASON='other error'
   fi
   AUTH_ERROR="cannot verify the login ('claude auth status' failed, rc=$AUTH_RC): $AUTH_REASON"
+  [ -z "$SUP_ERR" ] || AUTH_ERROR="cannot check the login: the process supervisor failed (rc=$AUTH_RC): $SUP_ERR"
   [ "$attempt" = 1 ] || die "$AUTH_ERROR"$'\n'"refusing to send anything"
   printf '%s: %s\nretrying the login check\n' "$PROG" "$AUTH_ERROR" >&2
 done

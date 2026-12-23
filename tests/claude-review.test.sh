@@ -54,6 +54,21 @@ if [ "${1:-}" = auth ]; then
     loggedout) echo '{"loggedIn":false,"authMethod":"claude.ai"}' ;;
     badjson) echo 'oauth_access_token=auth-canary-stdout-invalid' ;;
     unknown) echo '{"loggedIn":true,"authMethod":"sk-auth-canary-stdout-method"}' ;;
+    psloss*|nostate)
+      echo attempt >> "$FAKE_OUTSIDE/auth.attempts"
+      if [ "$FAKE_AUTH" = nostate ]; then
+        # a directory where the supervisor publishes its descendants file: it cannot be written
+        # (the supervisor rewrites the file every few ms, so retry until the directory is in place)
+        for d in "$FAKE_OUTSIDE"/../tmp/claude-review-ctl.*; do n=0; until mkdir "$d/descendants" 2>/dev/null || [ -d "$d/descendants" ] || [ "$n" -ge 200 ]; do mv -f "$d/descendants" "$d/descendants.old" 2>/dev/null; n=$((n + 1)); done; done
+        sleep 0.6
+      else
+        : > "$FAKE_OUTSIDE/auth.running"; sleep 0.6; : > "$FAKE_OUTSIDE/auth.finished"
+      fi
+      case "$FAKE_AUTH" in
+        psloss_fail) echo "Not logged in" >&2; exit 17 ;;
+        psloss_apikey) echo '{"loggedIn":true,"authMethod":"apiKey"}' ;;
+        *) echo '{"loggedIn":true,"authMethod":"claude.ai"}' ;;
+      esac ;;
     *) echo '{"loggedIn":true,"authMethod":"claude.ai"}' ;;
   esac
   exit 0
@@ -270,6 +285,16 @@ my $dir = "$FindBin::Bin/outside";
 my $mode = "";
 if (open my $f, "<", "$dir/ps.mode") { chomp($mode = <$f> // ""); }
 if ($mode eq "pre_fail") { exit 1; }
+sub count_call {
+    open my $f, ">>", "$dir/ps.calls" or die $!;
+    print $f "x\n"; close $f;
+    return -s "$dir/ps.calls";   # 2 bytes a call
+}
+if ($mode eq "pre_twice" && count_call() <= 4) { exit 1; }
+if ($mode eq "worker_once" && (() = glob("$dir/../tmp/claude-review-ctl.*/request.txt")) && count_call() <= 2) { exit 1; }
+if ($mode eq "worker_slow_once" && (() = glob("$dir/../tmp/claude-review-ctl.*/request.txt")) && count_call() <= 2) { select(undef, undef, undef, 0.6); }
+if ($mode eq "all_slow") { select(undef, undef, undef, 0.6); }
+if ($mode eq "auth_loss" && -e "$dir/auth.running" && !-e "$dir/auth.finished") { exit 1; }
 my ($sentinel, $worker);
 if ($mode =~ /^sentinel_/) {
     if (open my $f, "<", "$dir/sentinel.pid") { chomp($sentinel = <$f>); }
@@ -523,6 +548,37 @@ rm -f "$T/outside/worker.pid"
 echo pre_fail > "$T/outside/ps.mode"
 "$CR" --prompt p --tools none "$T/a.txt" >/dev/null 2>&1; rc=$?
 check "pre-start ps failure refuses to launch and cleans directories" '[ $rc -ne 0 ] && [ ! -e "$T/outside/worker.pid" ] && [ -z "$(kept)" ] && [ -z "$(ctl)" ]'
+
+# A supervisor problem is not a login failure: a ps that fails briefly or is slow must not refuse a
+# healthy login, and nothing is sent unless the auth output itself shows a claude.ai login.
+psrun() {  # ps-mode fake-auth
+  local f
+  for f in ps.calls auth.attempts auth.running auth.finished worker.pid; do
+    [ ! -e "$T/outside/$f" ] || mv -f "$T/outside/$f" "$T/outside/$f.prev"
+  done
+  clean_kept
+  echo "$1" > "$T/outside/ps.mode"
+  fk FAKE_AUTH="$2" -- "$CR" --prompt p --tools none "$T/a.txt" >"$T/ps.out" 2>"$T/ps.err"
+}
+psrun pre_twice sub; rc=$?
+check "ps failing twice before the login check: the review still runs" '[ $rc -eq 0 ] && grep -q "F1 | P2" "$T/ps.out"'
+psrun worker_once sub; rc=$?
+check "ps failing once before the worker start: the review still runs" '[ $rc -eq 0 ] && grep -q "F1 | P2" "$T/ps.out"'
+psrun worker_slow_once sub; rc=$?
+check "one slow ps before the worker start: the review still runs" '[ $rc -eq 0 ] && grep -q "F1 | P2" "$T/ps.out"'
+psrun all_slow sub; rc=$?
+check "a ps that always takes 0.6 s is refused and nothing starts" '[ $rc -eq 2 ] && grep -q "process supervisor failed (rc=3): inspection unavailable" "$T/ps.err" && [ ! -e "$T/outside/worker.pid" ]'
+psrun auth_loss psloss; rc=$?
+check "ps lost during a successful login check: accepted on the auth output, one attempt" '[ $rc -eq 0 ] && grep -q "F1 | P2" "$T/ps.out" && [ "$(wc -l < "$T/outside/auth.attempts")" -eq 1 ]'
+psrun auth_loss psloss_apikey; rc=$?
+check "ps lost and an API-key login: refused, nothing sent" '[ $rc -eq 2 ] && grep -q "subscription login not verified" "$T/ps.err" && [ ! -e "$T/outside/worker.pid" ]'
+psrun auth_loss psloss_fail; rc=$?
+check "ps lost and a failed login: refused as a supervisor failure, nothing sent" '[ $rc -eq 2 ] && grep -q "process supervisor failed (rc=3): inspection unavailable" "$T/ps.err" && [ ! -e "$T/outside/worker.pid" ]'
+psrun pre_fail sub; rc=$?
+check "ps never usable: the message names the supervisor, not the login" '[ $rc -eq 2 ] && grep -q "process supervisor failed (rc=3): inspection unavailable" "$T/ps.err" && ! grep -q "auth status. failed" "$T/ps.err" && [ ! -e "$T/outside/worker.pid" ]'
+psrun ok nostate; rc=$?
+check "an unwritable descendants file is reported as a supervisor failure" '[ $rc -eq 2 ] && grep -q "process supervisor failed (rc=3): supervisor error: descendant state" "$T/ps.err" && [ ! -e "$T/outside/worker.pid" ]'
+clean_kept
 
 # a ps that works but is slower than the supervisor allows (1.2 s per table, a loaded machine)
 rm -f "$T/outside/worker.pid"
