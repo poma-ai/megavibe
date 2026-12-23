@@ -654,6 +654,8 @@ A session hands you work in one visible place instead of burying it in the hidde
 
 ## Installed files and hooks
 
+To opt a project out of individual Megavibe hooks (for example, a coordinator session whose recurring commands are known), create `.claude/megavibe-hooks.off` with one shipped hook filename per line; `#` comments and blank lines are ignored, unknown names warn once and are ignored, and no file is created by default. Launch, initialization and update sync remove those registrations only in that project; the launcher names the disabled hooks and `megavibe doctor` lists them (the mandatory reviewer is an agent, unaffected by this hook list). Listing `block-dangerous-bash.sh` gives up its guards for pattern kills, production exec, remote deletes and emptying the Trash, along with its other Bash checks.
+
 ### Machine-wide (by setup)
 
 | What | Where |

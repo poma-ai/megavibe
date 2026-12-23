@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 INSTALL = Path(__file__).resolve().parents[1]
 TEMPLATE = INSTALL / "template"
@@ -126,6 +127,10 @@ def generated_commands(project):
         "kube-token.sh"))
     # Generic retired names (session-start.sh, snapshot.sh) are ambiguous even
     # beside a complete bundle. Only explicit manifest entries own them.
+    return command_forms(project, paths)
+
+
+def command_forms(project, paths):
     commands = set()
     for relative in paths:
         if not relative.startswith(".claude/hooks/"):
@@ -380,12 +385,82 @@ def merge_user_settings(original_path, defaults, jq_filter):
         print(f"updated (backup at {backup})")
 
 
+# The non-switchable reviewer is an agent, not a hook. No shipped hook is
+# documented as mandatory; keep this explicit for future protocol additions.
+REQUIRED_HOOKS = frozenset()
+
+
+def hooks_off(project, *, quiet=False):
+    path = project / ".claude/megavibe-hooks.off"
+    if not path.exists():
+        return []
+    shipped = {p.name for p in (TEMPLATE / ".claude/hooks").glob("*.sh") if p.is_file()}
+    disabled = []
+    seen = set()
+    with path.open(newline=None) as stream:
+        for number, line in enumerate(stream, 1):
+            line = line.rstrip("\r\n")
+            if any(unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp") for char in line):
+                if not quiet:
+                    print(f"megavibe: control character in {path} line {number}; ignored", file=sys.stderr)
+                continue
+            name = line.split("#", 1)[0].strip()
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            if name in REQUIRED_HOOKS:
+                if not quiet:
+                    print(f"megavibe: hook {name} cannot be switched off (required by the protocol)", file=sys.stderr)
+            elif name not in shipped:
+                if not quiet:
+                    print(f"megavibe: unknown hook {name} in megavibe-hooks.off; ignored", file=sys.stderr)
+            else:
+                disabled.append(name)
+    return disabled
+
+
+def filter_hooks(project, settings, disabled):
+    if not disabled:
+        return settings
+    settings = copy.deepcopy(settings)
+    # Match the generated command forms, including the guard runner, rather
+    # than substrings: quoted prose and another project's hooks are custom.
+    commands = command_forms(project, (".claude/hooks/" + name for name in disabled))
+    unregister(settings, commands)
+    return settings
+
+
+def validate_optout_target(project, disabled):
+    """Reject external settings before any initialization or transaction writes."""
+    original = project / ".claude/settings.json"
+    target = original.resolve()
+    if not disabled or project in target.parents:
+        return target
+    # The dedicated worktree command shares .claude with its own main checkout.
+    # Use Git's registered checkout paths, never infer ownership from a symlink.
+    if (project / ".claude").is_symlink():
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        result = subprocess.run(["git", "-C", str(project), "worktree", "list", "--porcelain", "-z"],
+                                env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        roots = [Path(os.fsdecode(field[len(b"worktree "):])).resolve()
+                 for field in result.stdout.split(b"\0") if field.startswith(b"worktree ")]
+        if result.returncode == 0 and roots and project in roots[1:]:
+            main = roots[0]
+            shared = (main / ".claude").resolve()
+            if (main in shared.parents and (project / ".claude").resolve() == shared
+                    and main in target.parents):
+                return target
+    raise ValueError(f"refusing hook opt-out: {original} resolves outside the project root ({target})")
+
+
 def sync_settings(project, template):
     """Replace owned commands using one locked settings snapshot."""
     list(hook_commands(template))
+    disabled = hooks_off(project)
+    path = validate_optout_target(project, disabled)
+    template = filter_hooks(project, template, disabled)
     original_path = project / ".claude/settings.json"
-    # Preserve an intentional settings symlink and coordinate at its target.
-    path = original_path.resolve()
+    # Preserve an intentional settings symlink and coordinate at its validated target.
     with settings_lock(path.parent):
         before = read_bytes_or_missing(path)
         settings = json.loads(before) if before is not None else {}
@@ -395,6 +470,7 @@ def sync_settings(project, template):
         previous = copy.deepcopy(settings)
         manifest = read_manifest(project)
         owned = generated_commands(project) | set(manifest["commands"]) | legacy_commands(settings, project)
+        settings = filter_hooks(project, settings, disabled)
         unregister(settings, owned)
         if settings.get("plansDirectory") is None:
             settings["plansDirectory"] = template.get("plansDirectory")
@@ -526,8 +602,10 @@ def uninstall(project, apply):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("record", "uninstall", "sync-settings", "set-env",
-                                          "protect-metadata", "merge-user-settings"))
+                                          "protect-metadata", "merge-user-settings",
+                                          "filter-hooks", "hook-status", "validate-optout"))
     parser.add_argument("project", type=Path)
+    parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--key")
     parser.add_argument("--value", default="")
@@ -545,9 +623,19 @@ def main():
             set_env(args.project, args.key, args.value)
             return
         project = args.project.resolve(strict=True)
-        if project == Path.home().resolve():
+        if project == Path.home().resolve() and args.action != "hook-status":
             parser.error("the home directory is not a project")
-        if args.action == "record":
+        if args.action == "validate-optout":
+            validate_optout_target(project, hooks_off(project, quiet=True))
+        elif args.action in ("filter-hooks", "hook-status"):
+            disabled = hooks_off(project, quiet=args.quiet)
+            if args.action == "filter-hooks":
+                json.dump(filter_hooks(project, json.load(sys.stdin), disabled), sys.stdout)
+            elif disabled:
+                print("megavibe: project hooks switched off: " + ", ".join(disabled))
+            else:
+                print("megavibe: project hooks switched off: none")
+        elif args.action == "record":
             record(project)
         elif args.action == "protect-metadata":
             protect_metadata(project / ".claude")
