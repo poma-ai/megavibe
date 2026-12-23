@@ -88,7 +88,7 @@ check() {
 help_ok() {
   [ "$RC" = 0 ] && [ "${OUT%%$'\n'*}" = 'Usage: megavibe [subcommand | options | claude-args...]' ] &&
     [ "$(printf '%s\n' "$OUT" | wc -l)" -lt 60 ] &&
-    [[ "$OUT" == *'claude --help'* ]] && [[ "$OUT" == *'restart-all [--dry-run] [--others]'* ]] && unchanged
+    [[ "$OUT" == *'claude --help'* ]] && [[ "$OUT" == *'restart-all [--dry-run] [--others]'* ]] && [[ "$OUT" == *'  ledger ...'* ]] && unchanged
 }
 version_ok() {
   [ "$RC" = 0 ] && [ "$OUT" = "$1" ] && unchanged

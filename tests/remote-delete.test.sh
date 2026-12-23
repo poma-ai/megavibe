@@ -151,6 +151,22 @@ passes|docker attached log level|docker -H ssh://192.0.2.44 -lpanic exec app jq 
 passes|docker spaced log level|docker -l panic -H ssh://192.0.2.44 exec app jq -c '$filter' /config/x.json|
 asks|docker two hosts|docker -H ssh://192.0.2.44 -H ssh://other.example exec app jq '$filter' /config/x.json|
 asks|docker env plus context|DOCKER_HOST=ssh://192.0.2.44 docker --context other exec app jq '$filter' /config/x.json|
+passes|docker bundled host|docker -DH ssh://192.0.2.44 exec app jq -c '$filter' /config/x.json|
+passes|docker host after equals sign|docker -H=ssh://192.0.2.44 exec app jq -c '$filter' /config/x.json|
+passes|docker bundled log level|docker -Dl debug -H ssh://192.0.2.44 exec app jq -c '$filter' /config/x.json|
+passes|docker host from the environment|DOCKER_HOST=ssh://192.0.2.44 docker exec app jq '$filter' /config/x.json|
+passes|two docker commands with their own host|DOCKER_HOST=ssh://192.0.2.44 docker ps; DOCKER_HOST=ssh://192.0.2.44 docker exec app jq '$filter' /config/x.json|
+asks|docker bundled second host|docker -H ssh://192.0.2.44 -DHssh://other.example exec app jq '$filter' /config/x.json|
+asks|docker bundled context|docker -H ssh://192.0.2.44 -Dcother exec app jq '$filter' /config/x.json|
+asks|docker unlisted bundled host|docker -DH ssh://other.example exec app jq '$filter' /config/x.json|
+asks|docker exported context|export DOCKER_CONTEXT=other; docker -H ssh://192.0.2.44 exec app jq '$filter' /config/x.json|
+asks|docker exported host|export DOCKER_HOST=ssh://192.0.2.44; docker exec app jq '$filter' /config/x.json|
+asks|docker exported other host|export DOCKER_HOST=ssh://other.example && docker -H ssh://192.0.2.44 exec app jq '$filter' /config/x.json|
+asks|docker assigned then exported context|DOCKER_CONTEXT=other; export DOCKER_CONTEXT; docker -H ssh://192.0.2.44 exec app jq '$filter' /config/x.json|
+asks|docker context exported by eval|eval 'export DOCKER_CONTEXT=other'; docker -H ssh://192.0.2.44 exec app jq '$filter' /config/x.json|
+asks|docker quoted context name|export "DOCKER_CON"TEXT=other; docker -H ssh://192.0.2.44 exec app jq '$filter' /config/x.json|
+asks|docker unknown global option|docker --future -H ssh://192.0.2.44 exec app jq '.a' /config/x.json|could not be resolved
+asks|docker escaped context name|export DOCKER_CON$'\x54'EXT=other; docker -H ssh://192.0.2.44 exec app jq '$filter' /config/x.json|
 CASES
   asks 'trusted: remote heredoc unchanged' $'ssh 192.0.2.44 bash <<\'EOF\'\njq "$filter" /config/x.json\nEOF' 'could not be resolved'
   asks 'trusted: local heredoc unchanged' $'bash <<\'EOF\'\nssh 192.0.2.44 \'jq "$filter" /config/x.json\'\nEOF' 'could not be resolved'
@@ -1487,6 +1503,104 @@ passes 'variant: f() { ls "$@"; }; ssh host.example f' 'f() { ls "$@"; }; ssh ho
 passes 'variant: for h in a b; do ssh $h uptime; done' 'for h in a b; do ssh $h uptime; done'
 passes 'variant: ssh host.example uptime; bash $X' 'ssh host.example uptime; bash $X'
 
+# docker's global options are read flag by flag, as docker reads them: bundles, attached and = values
+# (explains reads the first line only, so the destination echoed with the command does not count)
+while IFS= read -r COMMAND; do explains "docker option: $COMMAND" "$COMMAND" ' on host.example over docker'; done <<'DOCKER_ASKS'
+docker -DH ssh://host.example rm -f app
+docker -DHssh://host.example rm -f app
+docker -DH=ssh://host.example rm -f app
+docker -H=ssh://host.example rm -f app
+docker -Hssh://host.example rm -f app
+docker --host=ssh://host.example rm -f app
+docker -D=true -H ssh://host.example rm -f app
+docker --tls=false --debug -H ssh://host.example rm -f app
+docker -H ssh://host.example -- rm -f app
+docker -Dl debug -H ssh://host.example exec app rm -rf /srv/x
+docker -H ssh://host.example -Dl debug exec app rm -rf /srv/x
+docker -H ssh://host.example -Dl=debug exec app rm -rf /srv/x
+docker -H ssh://host.example -Dldebug volume prune -f
+docker -H ssh://host.example --log-level debug exec app rm -rf /srv/x
+docker --config /tmp/c -DH ssh://deploy@host.example image prune -af
+docker -c ctx -H ssh://host.example rm -f app
+DOCKER_HOST=ssh://host.example docker -Dl debug rm -f app
+DOCKER_HOST=ssh://host.example docker -Dc other exec app rm -rf /srv/x
+sudo docker -DH ssh://host.example rm -f app
+docker -H ssh://host.example ps -aq | xargs docker -DH ssh://host.example rm -f
+export DOCKER_HOST=ssh://host.example; docker rm -f app
+export DOCKER_HOST=ssh://host.example && docker ps && docker system prune -af
+declare -x DOCKER_HOST=ssh://host.example; docker exec app rm -rf /srv/x
+DOCKER_HOST=ssh://host.example; export DOCKER_HOST; docker compose down -v
+export DOCKER_HOST=ssh://other.example; docker -H ssh://host.example rm -f app
+export DOCKER_HOST=ssh://other.example; DOCKER_HOST=ssh://host.example docker rm -f app
+export DOCKER_HOST=ssh://other.example; docker ps; export DOCKER_HOST=ssh://host.example; docker rm -f app
+export DOCKER_HOST=ssh://host.example; DOCKER_CONTEXT=ctx docker rm -f app
+export DOCKER_HOST=ssh://host.example; unset DOCKER_HOST; docker rm -f app
+export DOCKER_HOST=ssh://host.example; (unset DOCKER_HOST); docker rm -f app
+export DOCKER_HOST=ssh://host.example; false && unset DOCKER_HOST; docker rm -f app
+export DOCKER_HOST=ssh://host.example; (export DOCKER_HOST=unix:///var/run/docker.sock); docker rm -f app
+export DOCKER_HOST=ssh://host.example; env -u OTHER docker rm -f app
+docker -H ssh://host.example compose -p x down
+docker -H ssh://host.example compose -px --profile dev down -v
+docker -H ssh://host.example compose --project-name x --file=a.yml -f b.yml rm -sf
+docker -H ssh://host.example compose --env-file e --project-directory /srv --parallel 2 --progress plain --ansi never --compatibility down
+docker -H ssh://host.example compose --future x down
+docker -H ssh://host.example compose $OPTIONS down
+docker -H ssh://host.example container rm -f app
+docker -H ssh://host.example image rm app
+docker -H ssh://host.example image prune -af
+docker -H ssh://host.example volume remove data
+docker -H ssh://host.example network rm web
+docker -H ssh://host.example buildx --builder b prune -f
+docker -H ssh://host.example stack down web
+DOCKER_ASKS
+while IFS= read -r COMMAND; do explains "docker unresolved: $COMMAND" "$COMMAND" 'Uses docker to host.example; '; done <<'DOCKER_UNRESOLVED'
+docker --future -H ssh://host.example rm -f app
+docker -xH ssh://host.example ps
+docker --future value --host=ssh://host.example exec app ls
+docker $OPTIONS -H ssh://host.example rm -f app
+export DOCKER_HOST=ssh://host.example; docker --future rm -f app
+DOCKER_UNRESOLVED
+while IFS= read -r COMMAND; do passes "docker quiet: $COMMAND" "$COMMAND"; done <<'DOCKER_QUIET'
+docker ps -a
+docker rm -f app
+docker -D rm -f app
+docker -Dl debug system prune -af
+docker exec app rm -rf /tmp/cache
+docker compose down -v
+docker -c ctx rm -f app
+docker --context=ctx rm -f app
+DOCKER_CONTEXT=ctx docker rm -f app
+docker -DH unix:///var/run/docker.sock rm -f app
+docker -H=tcp://127.0.0.1:2375 rm -f app
+docker -DH ssh://host.example ps -a
+docker -DHssh://host.example logs --tail 50 app
+docker -H=ssh://host.example images
+docker -H ssh://host.example -Dl debug exec app ls /srv
+docker -Dl rm -H ssh://host.example ps
+docker -H ssh://host.example exec -it app cat /etc/hosts
+docker run --rm image git clone ssh://git@host.example/x.git
+docker run --rm image tool -H ssh://host.example rm x
+export DOCKER_HOST=ssh://host.example; docker ps; docker logs app
+export DOCKER_HOST=ssh://host.example; DOCKER_HOST=unix:///var/run/docker.sock docker rm -f app
+export DOCKER_HOST=ssh://host.example; DOCKER_HOST= docker rm -f app
+export DOCKER_HOST=ssh://host.example; docker -H unix:///var/run/docker.sock rm -f app
+export DOCKER_HOST=ssh://host.example; docker --host=unix:///var/run/docker.sock rm -f app
+export DOCKER_HOST=ssh://host.example; docker -c default rm -f app
+export DOCKER_HOST=ssh://host.example; docker -D --context=default rm -f app
+export DOCKER_HOST=ssh://host.example; env -u DOCKER_HOST docker rm -f app
+docker -H ssh://host.example -- ps -a
+docker -H ssh://host.example logs rm
+docker -H ssh://host.example compose logs down
+docker -H ssh://host.example compose -p down logs rm
+docker -H ssh://host.example compose -f a.yml ps
+docker -H ssh://host.example container logs rm
+docker -H ssh://host.example container ls
+DOCKER_HOST=ssh://host.example docker ps; docker rm -f app
+echo DOCKER_HOST=ssh://host.example; docker rm -f app
+podman -DH ssh://host.example rm -f app
+nerdctl -H=ssh://host.example rm -f app
+DOCKER_QUIET
+
 # realistic read-only and non-delete commands that must stay silent (false-prompt measure)
 QUIET_COUNT=0
 while IFS= read -r COMMAND; do
@@ -1656,6 +1770,10 @@ for PIECE in 'ssh host.example uptime; ' 'bash plain2.sh; ' 'torsocks ssh host.e
   LONG=''; for _ in $(seq 1 300); do LONG+="$PIECE"; done
   START=$SECONDS; run "$LONG"
   if [ $((SECONDS - START)) -le 3 ]; then ok; else bad "long chain of ${PIECE%%;*} took $((SECONDS - START)) s"; fi
+done
+for PIECE in 'docker ps; ' 'DOCKER_HOST=ssh://host.example docker ps; '; do
+  LONG='export DOCKER_HOST=ssh://host.example; '; for _ in $(seq 1 3000); do LONG+="$PIECE"; done
+  passes "long docker chain of ${PIECE%%;*}" "$LONG"
 done
 f_result 'lead cases'
 fi

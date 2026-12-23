@@ -46,6 +46,7 @@ Subcommands:
   auth [HOURS]          Check how long the Claude login lasts
   tick ...              Run one unattended watch tick
   sessions ...          Show live Claude sessions and their parent tree
+  ledger ...            Keep an opt-in ledger of decisions, tasks and questions
   restart-all [--dry-run] [--others]  Report sessions needing manual restart
   doctor                Diagnose memory stores and list project hook opt-outs
   trash-greenlight      Install managed Trash permission rules (asks for sudo)
@@ -1063,7 +1064,7 @@ case "${1:-}" in
   worktree) case "${2:-list}" in list|"") ;; *) require_installed_launcher ;; esac ;;
   default) [ "${2:-}" != clear ] || require_installed_launcher ;;
   # Guard whole helper commands rather than duplicate their evolving argument parsers.
-  node|tick|usage|route|assistant|personal|trash-greenlight) require_installed_launcher ;;
+  node|tick|ledger|usage|route|assistant|personal|trash-greenlight) require_installed_launcher ;;
 esac
 
 # ─── Update subcommand ──────────────────────────────────────────────
@@ -1407,6 +1408,14 @@ if [ "${1:-}" = "default" ]; then
   shift
   _s="$MEGAVIBE_HOME/scripts/user-default.py"
   [ -f "$_s" ] || { echo "megavibe default: $_s not installed; run bash ~/.megavibe/setup.sh" >&2; exit 1; }
+  exec python3 -I "$_s" "$@"
+fi
+
+# megavibe ledger ...: the opt-in system of record, one JSON file per item (scripts/ledger.py).
+if [ "${1:-}" = "ledger" ]; then
+  shift
+  _s="$MEGAVIBE_HOME/scripts/ledger.py"
+  [ -f "$_s" ] || { echo "megavibe ledger: $_s not installed; run bash ~/.megavibe/setup.sh" >&2; exit 1; }
   exec python3 -I "$_s" "$@"
 fi
 
@@ -2050,6 +2059,7 @@ if [ "${#LAUNCH_ARGV[@]}" -eq 1 ] && [ $# -eq 1 ] && [ -n "${1:-}" ] && [ "${1#-
   echo "  memory                Show or change the shared-memory settings (list|set|unset)"
   echo "  tick                  One unattended watch tick: review requests, comments,"
   echo "                        login lifetime, usage (scheduled in a session by /watch)"
+  echo "  ledger                An opt-in ledger of decisions, tasks and questions (ledger --help)"
   echo "  auth                  How long the Claude login lasts (the refresh token)"
   echo "  update                Update megavibe (--check to peek only)"
   echo "  --parallel-branch NAME (or --parallel-branch=NAME) sets the branch for a parallel session"
