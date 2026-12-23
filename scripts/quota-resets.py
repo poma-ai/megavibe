@@ -309,6 +309,13 @@ WINDOW_SECONDS = {"weekly": 604800, "five-hour": 18000}
 SETTLE = 120  # a row this soon after a window opens can carry the previous window's percentage
 
 
+def carried_over(row, window):
+    """A Claude weekly reading of 5 percent or more from the first 10 minutes of its window
+    is the old week's value under the new reset time (the router's rule, usage-route.sh)."""
+    return (window == "weekly" and row["provider"] == "claude" and row["used_percent"] >= 5
+            and -JITTER <= row["observed_at"] - (row["resets_at"] - WINDOW_SECONDS[window]) <= 600)
+
+
 def epoch_rows(points, window):
     """The current epoch's rows and the row carrying its peak.
 
@@ -320,7 +327,8 @@ def epoch_rows(points, window):
     """
     # A reset further ahead than one window from its own observation is impossible
     # (a corrupt or mis-scaled row); it must not become the current epoch.
-    points = [r for r in points if r["resets_at"] <= r["observed_at"] + WINDOW_SECONDS[window] + JITTER]
+    points = [r for r in points if r["resets_at"] <= r["observed_at"] + WINDOW_SECONDS[window] + JITTER
+              and not carried_over(r, window)]
     if not points:
         return [], None, None
     anchor_row = max(points, key=lambda r: (r["resets_at"], r["observed_at"]))

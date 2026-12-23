@@ -304,4 +304,23 @@ export MEGAVIBE_QUOTA_DIR="$T/no-ledger"
 bash "$T/tick-scripts/tick.sh" > "$T/tick"
 check 'normal tick unchanged' 'grep -Eq "nothing to watch" "$T/tick" && ! grep -Eq quota-reset "$T/tick" && [ ! -e "$MEGAVIBE_QUOTA_DIR" ]'
 check 'no provider CLI or network ever invoked' '[ ! -e "$QUOTA_TRIPWIRE" ]'
+cat > "$T/early.py" <<'PY'
+import importlib.util, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("qr", sys.argv[1])
+q = importlib.util.module_from_spec(spec); spec.loader.exec_module(q)
+reset = 1800600000
+def row(offset, used, provider="claude"):
+    return dict(provider=provider, observed_at=reset - 604800 + offset, used_percent=used, resets_at=reset)
+assert q.epoch_rows([row(300, 99), row(400, 3)], "weekly")[1]["used_percent"] == 3, "carried value became the peak"
+assert q.epoch_rows([row(300, 99)], "weekly")[1] is None
+assert q.epoch_rows([row(300, 4)], "weekly")[1]["used_percent"] == 4
+assert q.epoch_rows([row(601, 9)], "weekly")[1]["used_percent"] == 9
+assert q.epoch_rows([row(300, 9, "codex")], "weekly")[1]["used_percent"] == 9
+# A dropped reading moves neither the reset time nor the newest reading.
+later = dict(row(300, 99), resets_at=reset + 120)
+group, peak, anchor = q.epoch_rows([row(200, 3), later, row(400, 2)], "weekly")
+assert peak["used_percent"] == 3 and anchor["resets_at"] == reset and later not in group
+PY
+check 'an early-window carried weekly reading never sets the peak' 'python3 "$T/early.py" "$REPO/scripts/quota-resets.py"'
 printf 'quota-resets: %s passed, 0 failed\n' "$PASS"

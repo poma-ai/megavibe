@@ -239,6 +239,16 @@ def local_readings(now, providers):
         elif at == previous[0]:
             snapshots[provider] = (at, present & previous[1])
 
+    def carried_over(val, at):
+        """A weekly reading of 5 percent or more from the first 10 minutes of its window is the
+        old week's value under the new reset time (the router's rule, usage-route.sh)."""
+        used, reset = val.get("p"), val.get("r")
+        if not (number(used, 5, 1000) and number(at, 0, MAX_TIME) and number(reset, 1, MAX_TIME * 1000)):
+            return False
+        if reset > 100000000000:
+            reset /= 1000
+        return -RESET_SLOP <= at - (reset - 604800) <= 600
+
     def add(provider, window, at, used, reset):
         try:
             if number(reset, 100000000000, MAX_TIME * 1000):
@@ -260,6 +270,11 @@ def local_readings(now, providers):
             reported = set()
             for key, window in (("sd", "weekly"), ("fh", "five_hour")):
                 val = row.get(key)
+                if window == "weekly" and isinstance(val, dict) and carried_over(val, row.get("t")):
+                    # Ignored, not missing: it says nothing about the other readings.
+                    reported.add(window)
+                    present.add(window)
+                    continue
                 unreported = val is None or (isinstance(val, dict) and {"p", "r"} <= val.keys()
                                               and val["p"] is None and val["r"] is None)
                 if not unreported:
