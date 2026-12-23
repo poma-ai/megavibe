@@ -118,6 +118,17 @@ project; echo "$TOKEN" > local-token; busy
 MEGAVIBE_OAUTH_TOKEN_FILE=local-token launch out 0 --parallel-branch=side --no-stash
 check "a relative token file is read from where the launcher was started" 'started set && ! grep -q "^cwd:$T/p$N\$" "$T/session"'
 
+# The retry's messages name the bound it really gets (capped at 120 s), with the call itself stubbed out.
+sed -n '/^read_auth_status()/,/^}/p' "$REPO/megavibe" > "$T/read_auth_status.sh"
+(
+  . "$T/read_auth_status.sh"
+  run_bounded() { echo "$1" >> "$T/bounds"; return 124; }
+  auth_tmpfile() { mktemp "$TMPDIR/auth.XXXXXX"; }
+  record_auth_method() { :; }
+  for t in 100 120; do MEGAVIBE_CLAUDE_STATUS_TIMEOUT=$t read_auth_status; done
+) > "$T/out" 2>&1
+check "the retry is bounded and announced at 120 s at most" '[ "$(tr "\n" " " < "$T/bounds")" = "100 120 120 120 " ] && [ "$(grep -c "trying once more (up to 120 s)" "$T/out")" = 2 ] && grep -q "after 100 s, and again after 120 s" "$T/out" && grep -q "after 120 s, and again after 120 s" "$T/out"'
+
 # Ctrl-C during the status call ends the launcher; it is not a logged-out answer.
 project
 rm -f "$T/session" "$T/login" "$T/status-calls"

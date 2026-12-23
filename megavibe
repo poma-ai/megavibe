@@ -559,21 +559,24 @@ auth_tmpfile() {
 # came) and AUTH_UNKNOWN to 1 when it could not be had in time. A hanging CLI or network
 # would otherwise park an unattended start for good. Unknown is never "logged out".
 # MEGAVIBE_CLAUDE_STATUS_TIMEOUT sets the bound in seconds (default 15, clamped to 1-120);
-# a call that times out is tried once more with twice the bound. Without perl it is unbounded.
+# a call that times out is tried once more with twice the bound (120 at most). Without perl it is unbounded.
 read_auth_status() {
-  local secs="${MEGAVIBE_CLAUDE_STATUS_TIMEOUT:-15}" out rc bound
+  local secs="${MEGAVIBE_CLAUDE_STATUS_TIMEOUT:-15}" out rc bound again try
   case "$secs" in
     [0-9]|[0-9][0-9]|[0-9][0-9][0-9]) secs=$((10#$secs)) ;;
     *) secs=15 ;;
   esac
   if [ "$secs" -lt 1 ]; then secs=1; elif [ "$secs" -gt 120 ]; then secs=120; fi
+  again=$((secs * 2)); [ "$again" -le 120 ] || again=120
   AUTH_JSON=""; AUTH_UNKNOWN=0
   if ! command -v perl >/dev/null 2>&1; then
     AUTH_JSON=$(claude auth status 2>/dev/null) || true
   # A file, not a pipe: a process that escapes the group cannot hold the read open.
   elif out=$(auth_tmpfile); then
-    for bound in "$secs" $((secs * 2)); do
-      [ "$bound" = "$secs" ] || echo "megavibe: the login check did not answer within $secs s, trying once more (up to $bound s)" >&2
+    try=0
+    for bound in "$secs" "$again"; do
+      try=$((try + 1))
+      [ "$try" = 1 ] || echo "megavibe: the login check did not answer within $secs s, trying once more (up to $bound s)" >&2
       rc=0; run_bounded "$bound" /dev/null "$out" claude auth status || rc=$?
       [ "$rc" = 124 ] || break
     done
@@ -581,7 +584,7 @@ read_auth_status() {
       # Ctrl-C reaches run_bounded, not the call's own group; bash would carry on as if it had answered.
       130) rm -f "$out"; exit 130 ;;
       124) AUTH_UNKNOWN=1
-           echo "megavibe: the login check timed out after $secs s, and again after $((secs * 2)) s" >&2 ;;
+           echo "megavibe: the login check timed out after $secs s, and again after $again s" >&2 ;;
       2) AUTH_UNKNOWN=1 ;;
       *) AUTH_JSON=$(cat "$out" 2>/dev/null) || AUTH_JSON="" ;;
     esac
