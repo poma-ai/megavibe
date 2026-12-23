@@ -129,7 +129,7 @@ out=$(env -i TMPDIR="$TMPDIR" PATH="$FB:$PATH" HOME="$T" MEGAVIBE_NOW=$NOW MEGAV
 check "the age limit is configurable" '[ "$RC" = 0 ] && [ "$out" = "$TOKEN" ]'
 
 # The launcher: launch_claude is extracted and run with a fake claude, so the real wiring is exercised.
-FN="$T/launch_claude.sh"; sed -n '/^launch_claude() {/,/^}/p' "$REPO/megavibe" > "$FN"
+FN="$T/launch_claude.sh"; sed -n '/^auth_tmpfile() {/,/^}/p;/^launch_claude() {/,/^}/p' "$REPO/megavibe" > "$FN"
 check "launch_claude was extracted" '[ -s "$FN" ]'
 FH="$T/home/scripts"; mkdir -p "$FH"
 printf '#!/bin/sh\necho "args:$*" > "%s/seen"; echo "tok:${CLAUDE_CODE_OAUTH_TOKEN:+set}" >> "%s/seen"; echo "src:${MEGAVIBE_OAUTH_TOKEN_SOURCE:-}" >> "%s/seen"\n' "$T" "$T" "$T" > "$FB/claude"; chmod +x "$FB/claude"
@@ -137,7 +137,7 @@ printf '#!/bin/sh\necho "%s"\n' "$TOKEN" > "$FH/oauth-token-fallback.sh"
 launch() {   # launch [env assignments...] -- args: runs the extracted function; the fake claude records what it saw
   local e=(); while [ "$1" != "--" ]; do e+=("$1"); shift; done; shift
   : > "$T/seen"
-  env -i TMPDIR="$TMPDIR" PATH="$FB:$SAFE:/usr/bin:/bin" HOME="$T" MEGAVIBE_HOME="$T/home" MEGAVIBE_SCRATCH_FOLLOWS_PROJECT=0 AUTH_USE_TOKEN=1 ${e[@]+"${e[@]}"} bash -c 'set -euo pipefail; source "$1"; shift; launch_claude "$@"' _ "$FN" "$@" 2>"$T/lerr"
+  env -i TMPDIR="$TMPDIR" PATH="$FB:$SAFE:/usr/bin:/bin" HOME="$T" MEGAVIBE_HOME="$T/home" MEGAVIBE_SCRATCH_FOLLOWS_PROJECT=0 AUTH_JSON='{}' AUTH_LOGGED_IN=true ${e[@]+"${e[@]}"} bash -c 'set -euo pipefail; source "$1"; shift; launch_claude "$@"' _ "$FN" "$@" 2>"$T/lerr"
 }
 launch -- --dangerously-skip-permissions --remote-control --foo
 check "fallback: the token reaches claude, --remote-control is dropped, the rest is kept" 'grep -q "^tok:set" "$T/seen" && grep -q "^src:fallback" "$T/seen" && grep -q "^args:--dangerously-skip-permissions --foo$" "$T/seen"'
@@ -145,7 +145,7 @@ check "fallback: one notice, never the token" 'grep -q "Remote Control is off" "
 check "fallback: exactly one notice line" '[ "$(grep -c "Remote Control is off" "$T/lerr")" = 1 ]'
 # Under bash -x the token must not appear anywhere on stderr (the launcher's own trace included).
 : > "$T/seen"
-env -i TMPDIR="$TMPDIR" PATH="$FB:$SAFE:/usr/bin:/bin" HOME="$T" MEGAVIBE_HOME="$T/home" MEGAVIBE_SCRATCH_FOLLOWS_PROJECT=0 AUTH_USE_TOKEN=1 bash -x -c 'source "$1"; shift; launch_claude "$@"' _ "$FN" --remote-control 2>"$T/xerr"
+env -i TMPDIR="$TMPDIR" PATH="$FB:$SAFE:/usr/bin:/bin" HOME="$T" MEGAVIBE_HOME="$T/home" MEGAVIBE_SCRATCH_FOLLOWS_PROJECT=0 AUTH_JSON='{}' AUTH_LOGGED_IN=true bash -x -c 'source "$1"; shift; launch_claude "$@"' _ "$FN" --remote-control 2>"$T/xerr"
 check "bash -x: the token still reached claude" 'grep -q "^tok:set" "$T/seen"'
 check "bash -x: the token appears nowhere in the trace" '! grep -q "$TOKEN" "$T/xerr" && grep -q "+ launch_claude\|+ source\|+ exec" "$T/xerr"'
 launch CLAUDE_CODE_OAUTH_TOKEN=explicit -- --remote-control
@@ -168,14 +168,13 @@ PF="$T/preflight.sh"
 sed -n '/^# Check subscription login/,/^# Barred: a launch/p' "$REPO/megavibe" | sed '$d' > "$PF"
 check "the preflight block was extracted" '[ -s "$PF" ] && grep -q "claude auth login" "$PF"'
 HELPERS="$T/helpers.sh"
-for f in run_bounded auth_tmpfile read_auth_status record_auth_method auth_recorded_subscription settings_have_api_key_helper launch_claude; do
+for f in run_bounded auth_tmpfile read_auth_status auth_record_file record_auth_method auth_record_allows auth_refuse settings_have_api_key_helper launch_claude; do
   sed -n "/^$f() {/,/^}/p" "$REPO/megavibe"
 done > "$HELPERS"
-grep '^user_settings_file()' "$REPO/megavibe" >> "$HELPERS"
 PROJ="$T/proj"; mkdir -p "$PROJ/.claude" "$T/.claude"   # the launch's project and user settings
 PH="$T/pfhome/scripts"; mkdir -p "$PH"; cp "$REPO/scripts/oauth-token-fallback.sh" "$REPO/scripts/claude-auth-check.sh" "$PH/"
 PB="$T/pfbin"; mkdir -p "$PB"
-REC="$T/pfhome/state/auth-method"
+REC="$T/pfhome/state/auth-method.$(printf "%s" "$T/.claude" | cksum | tr -cd "0-9")"   # one record per config directory
 # A stub claude: the body (on stdin) handles `auth status`; $n is the number of this status call.
 stub() {
   { printf '#!/bin/sh\nT="%s"\n' "$T"
@@ -192,7 +191,7 @@ pf() {   # pf [env...]: a launch up to claude. o = its output, RC = its exit cod
   rm -f "$T/login-called" "$T/calls" "$T/seen" "$T/pids" "$T/after-env"; : > "$T/seen"
   { echo 'set -euo pipefail'; cat "$HELPERS" "$PF"
     echo 'echo "wrapper:${CLAUDE_CODE_OAUTH_TOKEN:+set}" > "$HOME/after-env"'
-    echo 'echo after'; echo 'launch_claude --remote-control'; } > "$PF.run"
+    echo 'echo after'; echo 'rc=0; (launch_claude --remote-control) || rc=$?; [ "$rc" != 78 ] || exit 1; exit "$rc"'; } > "$PF.run"
   o=$(cd "$PROJ" && env -i TMPDIR="$TMPDIR" PATH="$PB:$SAFE:/usr/bin:/bin" HOME="$T" MEGAVIBE_HOME="$T/pfhome" MEGAVIBE_NOW=$NOW \
       MEGAVIBE_SCRATCH_FOLLOWS_PROJECT=0 YELLOW= RED= DIM= RESET= "$@" bash "$PF.run" 2>&1); RC=$?
 }
@@ -249,7 +248,7 @@ check "hanging status: no stub child survives" 'gone'
 for c in "none:none 0" "40 days old:claude.ai 40" "an API key:api_key 1"; do
   forget; [ "${c#*:}" = "none 0" ] || record ${c#*:}
   pf "$NOTOK" MEGAVIBE_CLAUDE_STATUS_TIMEOUT=1
-  check "hanging status, no token, record ${c%%:*}: refused, one line with the remedy" '[ "$RC" = 1 ] && ! printf "%s\n" "$o" | grep -qx after && [ ! -e "$T/login-called" ] && [ "$(printf "%s\n" "$o" | grep -c "Refusing to launch.*MEGAVIBE_ALLOW_API_BILLING=1")" = 1 ]'
+  check "hanging status, no token, record ${c%%:*}: refused, one line with the remedy" '[ "$RC" = 1 ] && [ ! -s "$T/seen" ] && [ ! -e "$T/login-called" ] && [ "$(printf "%s\n" "$o" | grep -c "Refusing to launch.*MEGAVIBE_ALLOW_API_BILLING=1")" = 1 ]'
 done
 forget; pf "$NOTOK" MEGAVIBE_CLAUDE_STATUS_TIMEOUT=1 MEGAVIBE_ALLOW_API_BILLING=1
 check "hanging status, API billing accepted: starts" '[ "$RC" = 0 ] && [[ "$o" == *after* ]]'
@@ -259,7 +258,7 @@ check "hanging status, no record, stored token: starts on the token" '[ "$RC" = 
 forget; pf "$NOTOK" MEGAVIBE_CLAUDE_STATUS_TIMEOUT=1 CLAUDE_CODE_OAUTH_TOKEN=explicit
 check "hanging status, no record, explicit token: starts on it" '[ "$RC" = 0 ] && grep -q "^tok:set" "$T/seen" && grep -q "^args:--remote-control$" "$T/seen"'
 # An apiKeyHelper outranks both tokens and the login, so with one configured nothing clears an unknown login.
-refused() { [ "$RC" = 1 ] && ! printf '%s\n' "$o" | grep -qx after && [ "$(printf '%s\n' "$o" | grep -c "Refusing to launch.*MEGAVIBE_ALLOW_API_BILLING=1")" = 1 ]; }
+refused() { [ "$RC" = 1 ] && [ ! -s "$T/seen" ] && [ "$(printf '%s\n' "$o" | grep -c "Refusing to launch.*MEGAVIBE_ALLOW_API_BILLING=1")" = 1 ]; }
 for s in "$T/.claude/settings.json" "$PROJ/.claude/settings.json" "$PROJ/.claude/settings.local.json"; do
   echo '{"apiKeyHelper":"/bin/helper"}' > "$s"; n=${s#"$T"/}
   record claude.ai 1; pf "$NOTOK" MEGAVIBE_CLAUDE_STATUS_TIMEOUT=1
@@ -290,7 +289,7 @@ stub <<'EOF'
 cat "$T/key.json"
 EOF
 forget; pf "$NOTOK" MEGAVIBE_CLAUDE_STATUS_TIMEOUT=1
-check "slow once: the second answer is used, silently" '[ "$RC" = 0 ] && [ "$o" = after ] && [ "$(calls)" = 2 ] && grep -q "^api_key_helper " "$REC"'
+check "slow once: the second answer is used, after one line about the retry" '[ "$RC" = 0 ] && [[ "$o" == *"trying once more"* ]] && [[ "$o" != *"timed out"* ]] && [ "$(calls)" = 2 ] && grep -q "^api_key_helper " "$REC"'
 
 # The re-check after a login attempt is bounded the same way and is not a failed login.
 stub <<'EOF'
@@ -328,9 +327,31 @@ EOF
 acheck
 check "checker: a completed exit 1 with JSON still says logged out" '[ "$RC" = 1 ] && [[ "$o" == *"not logged in (claude auth status)"* ]]'
 
+# A refusal comes before a restart pickup is consumed.
+printf '#!/bin/sh\necho "$@" >> "%s/replaced"\n' "$T" > "$PH/restart.sh"; echo '{"sessionId":"abc"}' > "$T/marker"
+stub <<'INNER'
+exec sleep 8
+INNER
+forget; rm -f "$T/replaced"
+pf "$NOTOK" MEGAVIBE_CLAUDE_STATUS_TIMEOUT=1 MEGAVIBE_RESTART_PICKUP=g MEGAVIBE_RESTART_MARKER="$T/marker"
+check "refused start: the restart pickup is not consumed" '[ "$RC" = 1 ] && [ ! -e "$T/replaced" ]'
+record claude.ai 1
+pf "$NOTOK" MEGAVIBE_CLAUDE_STATUS_TIMEOUT=1 MEGAVIBE_RESTART_PICKUP=g MEGAVIBE_RESTART_MARKER="$T/marker"
+check "allowed start: the pickup is consumed" '[ "$RC" = 0 ] && grep -qx "replace abc" "$T/replaced"'
+stub <<'INNER'
+echo '{"loggedIn":false}'; exit 1
+INNER
+acheck SHELLOPTS=errexit
+check "checker under an exported errexit: a logged-out answer is still reported (exit $RC)" '[ "$RC" = 1 ] && [[ "$o" == *"not logged in (claude auth status)"* ]]'
+stub <<'INNER'
+exec sleep 8
+INNER
+acheck SHELLOPTS=errexit MEGAVIBE_CLAUDE_STATUS_TIMEOUT=1
+check "checker under an exported errexit: a timeout is still unknown (exit $RC)" '[ "$RC" = 2 ]'
+
 # Without perl there is no bound: the status is still read as before.
 NP="$T/noperl"; mkdir -p "$NP"
-for c in bash sh jq cat mktemp date mkdir wc; do ln -s "$(command -v "$c")" "$NP/$c"; done
+for c in bash sh jq cat mktemp date mkdir wc cksum tr dirname; do ln -s "$(command -v "$c")" "$NP/$c"; done
 ln -s /bin/rm "$NP/rm"; cp "$SAFE/security" "$NP/security"
 stub <<'EOF'
 echo '{"loggedIn":true,"authMethod":"claude.ai"}'

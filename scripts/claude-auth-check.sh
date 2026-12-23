@@ -73,13 +73,13 @@ elif [ -z "${MEGAVIBE_CLAUDE_CREDENTIALS:-}" ] && command -v perl >/dev/null 2>&
     trap 'rm -f "$st_file"' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
     st_file=$(mktemp "${TMPDIR:-/tmp}/claude-auth-status.XXXXXX" 2>/dev/null) || st_file=""
     if [ -n "$st_file" ]; then
+      st_rc=0   # an exported errexit must not end the script on the call's expected exit 1
       perl -e '
         my $t = shift; my $pid = fork; die unless defined $pid;
         if (!$pid) { setpgrp(0, 0); exec @ARGV; exit 127 }
         local $SIG{ALRM} = sub { kill "KILL", -$pid; exit 142 };
         alarm $t; waitpid($pid, 0); exit($? >> 8)' "${MEGAVIBE_CLAUDE_STATUS_TIMEOUT:-10}" \
-        "$CLAUDE_BIN" auth status >"$st_file" 2>/dev/null </dev/null
-      st_rc=$?
+        "$CLAUDE_BIN" auth status >"$st_file" 2>/dev/null </dev/null || st_rc=$?
       # 142 is the deadline: what a killed call had printed so far is not an answer.
       [ "$st_rc" = 142 ] || status=$(cat "$st_file" 2>/dev/null)
       rm -f "$st_file"
@@ -125,7 +125,7 @@ else
     # Bounded: a hung keychain must not stall the SessionStart hook that calls this. perl's
     # alarm kills the child (exit 142); without perl the call runs unbounded.
     if command -v perl >/dev/null 2>&1; then
-      json=$(perl -e 'alarm 5; exec @ARGV' security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null); rc=$?
+      rc=0; json=$(perl -e 'alarm 5; exec @ARGV' security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null) || rc=$?
       if [ "$rc" = 142 ]; then echo "claude-auth: the keychain did not answer within 5 s; login lifetime unknown"; exit 2; fi
       [ "$rc" = 0 ] && [ -n "$json" ] && src="keychain" || json=""
     else
