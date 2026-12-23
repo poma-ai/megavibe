@@ -454,7 +454,7 @@ Every megavibe session has [Remote Control](https://code.claude.com/docs/en/remo
 | **Claude Code** (required) | Subscription | Core: editing, commands, memory, context recovery via built-in subagent |
 | **ChatGPT/Codex CLI** | Run `codex` to log in | The primary backend: reviews, context recovery, research with web search, second opinions |
 | **Gemini CLI** | Set `GEMINI_API_KEY` (a key from a **billed** project — the free tier is 20 req/day and trains on prompts) | Codex's fallback reviewer; and, only on a machine without Codex, the metered backend for summaries and re-hydration (see below, inputs up to 300 KB) |
-| **Playwright** | Installed by setup | Browser automation, screenshots, UI testing |
+| **Playwright** | Installed by setup | Browser automation, screenshots, UI testing. Registered with Playwright's own Chromium (`--browser chromium`), so Google Chrome is not needed. In an existing, unpinned user-scope `@playwright/mcp` entry that names none of `--browser`, `--executable-path`, `--cdp-endpoint`, `--config`, `--extension` and sets no `PLAYWRIGHT_*` variable, setup adds that flag (and `--headless` if missing) and drops `--no-sandbox`, keeping the command, other arguments and environment; any other existing user-scope entry is left as it is |
 | **poma-memory** | Bundled (automatic) | Semantic search over project memory |
 
 Setup installs Gemini/Codex/Playwright CLIs and walks you through activation. You can skip any — megavibe adapts.
