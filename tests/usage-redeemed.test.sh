@@ -231,6 +231,18 @@ MAINR=""; git -C "$REPO" show origin/main:scripts/usage-route.sh > "$T/main-rout
 pr=0; python3 "$REPO/tests/usage-redeemed-property.py" "$R" "${MAINR:--}" "${PROPERTY_TRACES:-3}" > "$T/property.out" 2>&1 || pr=$?
 check "generated traces: $(tail -n 1 "$T/property.out")" '[ "$pr" = 0 ]'
 
+# --- a stale value logged in the first minutes of the week is not the peak before a credit
+export MEGAVIBE_NOW=1793109600; RS2=$((MEGAVIBE_NOW + 200000)); START=$((RS2 - 604800))
+printf '{"t":%s,"sid":"z","sd":{"p":100,"r":%s}}\n{"t":%s,"sid":"a","sd":{"p":20,"r":%s}}\n' \
+  "$((START + 60))" "$RS2" "$((MEGAVIBE_NOW - 600))" "$RS2" > "$T/early.jsonl"
+MEGAVIBE_USAGE_FILE="$T/early.jsonl" MEGAVIBE_USAGE_MARKS="$T/early-marks.jsonl" bash "$R" redeemed >/dev/null
+check 'an early-window reading is no peak, but stays that session'"'"'s old value' 'jq -e ".pk == 20 and .st == {a: 20, z: 100}" "$T/early-marks.jsonl" >/dev/null'
+printf '{"t":%s,"sid":"z","sd":{"p":100,"r":%s}}\n{"t":%s,"sid":"a","sd":{"p":2,"r":%s}}\n' \
+  "$((MEGAVIBE_NOW + 60))" "$RS2" "$((MEGAVIBE_NOW + 120))" "$RS2" >> "$T/early.jsonl"
+after=$(MEGAVIBE_NOW=$((MEGAVIBE_NOW + 180)) MEGAVIBE_USAGE_FILE="$T/early.jsonl" MEGAVIBE_USAGE_MARKS="$T/early-marks.jsonl" MEGAVIBE_USAGE_STATE="$T/early-state.json" bash "$R" status --peek | cut -d'|' -f2)
+check "the repeated old value does not count after the credit (used $after)" '[ "$after" = 2 ]'
+unset MEGAVIBE_NOW
+
 # --- the launcher command, from an installed copy
 M="$T/mv"; mkdir -p "$M/scripts"; cp "$REPO/megavibe" "$M/megavibe"; cp "$R" "$M/scripts/usage-route.sh"
 unset MEGAVIBE_NOW

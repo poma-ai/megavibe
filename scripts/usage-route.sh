@@ -621,6 +621,15 @@ $x"
   exit 0
 fi
 
+# The retained Claude history, one row per line. At a week change a session can write an old weekly percent under the new
+# reset time. A weekly reading of 5 percent or more from the first 10 minutes of its window (reset minus 7 days; 180 s of
+# slack before it, reset times jitter) does not count: real use climbs far slower, and it is cumulative, so the next
+# reading contains it. `early` is that rule, on one row.
+EARLY_JQ='def early: try (.sd.p >= 5 and (.t - (.sd.r | if . > 100000000000 then . / 1000 else . end) + 604800 | . >= -180 and . <= 600)) catch false;'
+claude_rows() {
+  tail -n 5000 "$FILE" 2>/dev/null | jq -cR 'fromjson? | select(type == "object") | '"$EARLY_JQ"' if early then .sd = null else . end' 2>/dev/null
+}
+
 if [ "$MODE" = redeemed ]; then
   at="${2:-$NOW}"
   case "$at" in ''|*[!0-9]*) echo "usage-route.sh redeemed: the time must be epoch seconds" >&2; exit 2 ;; esac
@@ -632,16 +641,16 @@ if [ "$MODE" = redeemed ]; then
   pk=""; st="{}"
   if command -v jq >/dev/null 2>&1; then
     if [ "$PROVIDER" = codex ]; then HROWS=$(codex_row 2>/dev/null | jq -c '.[]' 2>/dev/null)
-    elif [ -f "$FILE" ] && [ -r "$FILE" ]; then HROWS=$(tail -n 5000 "$FILE" 2>/dev/null)
+    elif [ -f "$FILE" ] && [ -r "$FILE" ]; then HROWS=$(tail -n 5000 "$FILE" 2>/dev/null)   # raw: st keeps every old value
     else HROWS=""; fi
     prevt=$( { [ -f "$MARKS_FILE" ] && tail -n 2000 "$MARKS_FILE" 2>/dev/null; } | jq -cR 'fromjson? | .t? | numbers' 2>/dev/null | jq -s --argjson at "$at" '[.[] | select(. < $at)] | max // 0' 2>/dev/null) || prevt=0
     case "$prevt" in ''|*[!0-9]*) prevt=0 ;; esac
     rec=$(printf '%s\n' "$HROWS" | jq -cR 'fromjson? | select(type == "object") | select((.t | type) == "number" and (.sd.p? | type) == "number" and (.sd.r? | type) == "number")' 2>/dev/null \
-      | jq -cs --argjson at "$at" --argjson prev "$prevt" 'def sec: if . > 100000000000 then . / 1000 else . end;
+      | jq -cs --argjson at "$at" --argjson prev "$prevt" --arg prov "$PROVIDER" "$EARLY_JQ"'def sec: if . > 100000000000 then . / 1000 else . end;
           ([.[] | .sd.r | sec | select(. > $at)] | min // 0) as $r   # the window the mark falls in: the nearest reset after it (an idle session logging an old window is not it)
           | [.[] | select(.t == $at and ((.sd.r | sec) - $r | fabs) <= 180)] as $same
           | [.[] | select(.t < $at and ((.sd.r | sec) - $r | fabs) <= 180)] | sort_by(.t) as $pre
-          | {pk: ([$pre[] | select(.t >= $prev) | .sd.p] | max),
+          | {pk: ([$pre[] | select(.t >= $prev and ($prov != "claude" or (early | not))) | .sd.p] | max),
              # a session whose only readings fall in the same second as the mark is known by the highest of them (a mark
              # written at the time of a reading must not miss a session that showed the old level in that same second)
              st: (([$same[] | select((.sid | type) == "string" and .sid != "")] | group_by(.sid) | map({key: .[0].sid, value: (map(.sd.p) | max)}) | from_entries)
@@ -673,11 +682,7 @@ if [ "$PROVIDER" = codex ]; then
 elif [ -f "$FILE" ] && [ -r "$FILE" ]; then
   # Bound the input before parsing it once. The decision engine reduces each
   # selected window to its accepted peak; forecast and pace use this same snapshot.
-  # At a week change a session can write an old weekly percent under the new reset time. A weekly reading of 5 percent or
-  # more from the first 10 minutes of its window (reset minus 7 days; 180 s of slack before it, reset times jitter) does not
-  # count: real use climbs far slower, and it is cumulative, so the next reading contains it.
-  HISTORY=$(tail -n 5000 "$FILE" 2>/dev/null | jq -cR 'fromjson? | select(type == "object")
-    | if (try (.sd.p >= 5 and (.t - (.sd.r | if . > 100000000000 then . / 1000 else . end) + 604800 | . >= -180 and . <= 600)) catch false) then .sd = null else . end' 2>/dev/null | jq -sc '.' 2>/dev/null) || none
+  HISTORY=$(claude_rows | jq -sc '.' 2>/dev/null) || none
   [ -n "$HISTORY" ] || none
   ROW=$(jq -c 'select(length > 0)' <<<"$HISTORY" 2>/dev/null) || none
 fi
