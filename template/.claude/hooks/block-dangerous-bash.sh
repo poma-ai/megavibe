@@ -1823,7 +1823,7 @@ case $_TE in
     fi ;;
 esac
 # ---- approval settings: the same text in both guards that ask, a test compares them ----
-# MEGAVIBE_APPROVAL_AWAY=deny is opt-in (README, "Refuse instead of asking"). The finished question
+# MEGAVIBE_APPROVAL_AWAY=deny and MEGAVIBE_APPROVAL_VERDICT=1 are opt-in (README, "Refuse instead of asking"). The finished question
 # is given to _approval_print. What that adds runs in a subshell; if it fails in any way, the question is
 # printed as it is.
 # _approval_bounded SECONDS SCRIPT: runs it with python3 in its own process group, which is ended when the script
@@ -1848,9 +1848,22 @@ _approval_answer() {    # $1: the question, as the JSON this hook prints
   case "$scripts" in /*) ;; *) return ;; esac
   case "$1" in *"$ask"*"$reason"*) ;; *) return ;; esac
   head=${1%%"$reason"*} rest=${1#*"$reason"}      # the key comes before any text that could hold its name
-  out=$(printf '%s' "$INPUT" | _approval_bounded 6 "$scripts/attendance.py")
-  [ $? = 1 ] && [[ "$out" == *[![:space:]]* ]] || return      # 1 with a reason; an interpreter that fails says nothing
-  printf '%s"permissionDecision": "deny"%s%s%s%s' "${head%%"$ask"*}" "${head#*"$ask"}" "$reason" "$_APPROVAL_AWAY" "$rest"
+  if [ "${MEGAVIBE_APPROVAL_AWAY:-}" = deny ]; then
+    out=$(printf '%s' "$INPUT" | _approval_bounded 6 "$scripts/attendance.py")
+    if [ $? = 1 ] && [[ "$out" == *[![:space:]]* ]]; then      # 1 with a reason; an interpreter that fails says nothing
+      printf '%s"permissionDecision": "deny"%s%s%s%s' "${head%%"$ask"*}" "${head#*"$ask"}" "$reason" "$_APPROVAL_AWAY" "$rest"
+      return
+    fi
+  fi
+  [ "${MEGAVIBE_APPROVAL_VERDICT:-}" = 1 ] || return
+  local LC_ALL=C one='^(yes|no|unsure) ([] !#-[^-~]|\\u[0-9a-f]{4})+$'      # nothing that could end the JSON string
+  out=$(printf '%s\0%s' "$INPUT" "$1" | _approval_bounded 12 "$scripts/approval-verdict.py") || return
+  [ "${#out}" -le 2000 ] && [[ "$out" =~ $one ]] || return
+  case "$out" in      # a "no" is only a description: the guard asks because it could not see everything
+    no\ *) out=": ${out#no }" ;;
+    *) out=". Destructive: ${out%% *}. ${out#* }" ;;
+  esac
+  printf '%s%sA model%ss reading, not a check%s\\n%s' "$head" "$reason" "'" "$out" "$rest"
 }
 _APPROVAL_AWAY='Refused, because nobody is there to approve it: do not retry it or try another spelling, record it as an open decision for the user and continue with other work (files on a remote host can be moved to a quarantine directory there instead of deleted).\n'
 _approval_print() {
@@ -1863,7 +1876,7 @@ _approval_print() {
 }
 # ---- end of approval settings ----
 _rd_remote_ask() {    # $1: host<TAB>finding<TAB>paths; $2: optional parser failure
-  if [ -z "${_RD_PLAIN:-}" ] && { [ "${MEGAVIBE_APPROVAL_AWAY:-}" = deny ]; }; then
+  if [ -z "${_RD_PLAIN:-}" ] && { [ "${MEGAVIBE_APPROVAL_AWAY:-}" = deny ] || [ "${MEGAVIBE_APPROVAL_VERDICT:-}" = 1 ]; }; then
     _approval_print "$(_RD_PLAIN=1; _rd_remote_ask "$@")"
     exit 0
   fi
