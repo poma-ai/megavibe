@@ -1948,6 +1948,10 @@ EOF
 out=$(env MEGAVIBE_VOLUMES_DIR="$VV" python3 "$T/stall.py" "$REPO/scripts/trash-review.py")
 check "a stalled volume alone is not measured; healthy ones keep their result" '[ "$(printf "%s\n" "$out" | grep -c "Trash on volume")" = 2 ] && printf "%s" "$out" | grep -q "astall\": not measured" && printf "%s" "$out" | grep -q "disk one\": 3 MB"'
 check "status changed nothing in the volume Trash" '[ -f "$VV/disk one/.Trashes/$(id -u)/secretdir/private-name.bin" ]'
+ln "$VV/disk one/.Trashes/$(id -u)/secretdir/private-name.bin" "$VV/disk one/.Trashes/$(id -u)/second-name.bin"
+mkdir -p "$VV/disk two/.Trashes/$(id -u)"; head -c 2097152 /dev/zero > "$VV/disk two/.Trashes/$(id -u)/a"; ln "$VV/disk two/.Trashes/$(id -u)/a" "$VV/disk two/.Trashes/$(id -u)/b"
+out=$(vst)
+check "a hard-linked file counts once per volume" 'printf "%s" "$out" | grep -q "disk one\": 3 MB" && printf "%s" "$out" | grep -q "disk two\": 2 MB"'
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

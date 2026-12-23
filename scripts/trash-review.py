@@ -1453,10 +1453,15 @@ except (FileNotFoundError, NotADirectoryError):
 if not any(n not in (".DS_Store", "._.DS_Store") for n in names): sys.exit(0)
 def fail(e): raise e
 blocks = 0
+linked = set()      # inodes with several names already counted (one volume per process)
 for d, dirs, files in os.walk(root, onerror=fail):
     for n in dirs + files:
         st = os.lstat(os.path.join(d, n))
-        if st.st_dev == top.st_dev: blocks += st.st_blocks
+        if st.st_dev == top.st_dev:
+            if st.st_nlink > 1 and n not in dirs:
+                if st.st_ino in linked: continue
+                linked.add(st.st_ino)
+            blocks += st.st_blocks
         elif n in dirs: dirs.remove(n)
 print(blocks // 2)
 """
