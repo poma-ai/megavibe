@@ -223,7 +223,7 @@ gate_line=$(grep -n '^second_writer_gate "\$@" || exit' "$W" | cut -d: -f1 | hea
 lock_line=$(grep -n '^# ─── Session lock' "$W" | cut -d: -f1)
 check 'wrapper: gate runs once, before the session lock and both launch paths' '[ -n "$gate_line" ] && [ "$(grep -c "^second_writer_gate " "$W")" = 1 ] && [ "$gate_line" -lt "$lock_line" ]'
 init_line=$(grep -n '^bash "\$INIT_SCRIPT" \.' "$W" | cut -d: -f1 | head -1)
-auth_line=$(grep -n '^AUTH_JSON=.(claude auth status' "$W" | cut -d: -f1 | head -1)
+auth_line=$(grep -n '^read_auth_status$' "$W" | cut -d: -f1 | head -1)
 check 'wrapper: the guard runs before project initialisation and the auth check' '[ -n "$init_line" ] && [ "$gate_line" -lt "$init_line" ] && [ "$gate_line" -lt "$auth_line" ]'
 check 'wrapper: the refusal message does not claim more than the guard knows' 'grep -q "No session was started here" "$W"'
 check 'wrapper: the override flag is consumed, never passed to claude' 'grep -q "\"\$_a\" = \"--allow-second-writer\" ] && ALLOW_SECOND_WRITER=1" "$W" && grep -q "\"--allow-second-writer\" ] || CLAUDE_ARGV+=" "$W"'

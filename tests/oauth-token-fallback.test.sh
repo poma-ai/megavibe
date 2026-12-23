@@ -132,7 +132,7 @@ printf '#!/bin/sh\necho "%s"\n' "$TOKEN" > "$FH/oauth-token-fallback.sh"
 launch() {   # launch [env assignments...] -- args: runs the extracted function; the fake claude records what it saw
   local e=(); while [ "$1" != "--" ]; do e+=("$1"); shift; done; shift
   : > "$T/seen"
-  env -i PATH="$FB:/usr/bin:/bin" HOME="$T" MEGAVIBE_HOME="$T/home" MEGAVIBE_SCRATCH_FOLLOWS_PROJECT=0 ${e[@]+"${e[@]}"} bash -c 'source "$1"; shift; launch_claude "$@"' _ "$FN" "$@" 2>"$T/lerr"
+  env -i PATH="$FB:/usr/bin:/bin" HOME="$T" MEGAVIBE_HOME="$T/home" MEGAVIBE_SCRATCH_FOLLOWS_PROJECT=0 ${e[@]+"${e[@]}"} bash -c 'set -euo pipefail; source "$1"; shift; launch_claude "$@"' _ "$FN" "$@" 2>"$T/lerr"
 }
 launch -- --dangerously-skip-permissions --remote-control --foo
 check "fallback: the token reaches claude, --remote-control is dropped, the rest is kept" 'grep -q "^tok:set" "$T/seen" && grep -q "^src:fallback" "$T/seen" && grep -q "^args:--dangerously-skip-permissions --foo$" "$T/seen"'
@@ -167,7 +167,9 @@ PB="$T/pfbin"; mkdir -p "$PB"
 printf '#!/bin/sh\nif [ "$1 $2" = "auth status" ]; then printf "%%s\\n" "{\\"loggedIn\\":false,\\"authMethod\\":\\"none\\"}"; exit 1; fi\nif [ "$1 $2" = "auth login" ]; then echo login >> "%s/login-called"; exit 1; fi\nexit 0\n' "$T" > "$PB/claude"; chmod +x "$PB/claude"
 pf() {   # pf [env...]: runs the extracted preflight; prints "after" when it falls through, leaves the exit code in RC
   rm -f "$T/login-called"
-  o=$(env -i PATH="$PB:/usr/bin:/bin" HOME="$T" MEGAVIBE_HOME="$T/pfhome" YELLOW= RED= DIM= RESET= "$@" bash -c 'source "$1"; echo after' _ "$PF" 2>&1); RC=$?
+  # The block calls the launcher's status helpers: they go in front of it, under the launcher's shell options.
+  { echo 'set -euo pipefail'; sed -n '/^run_bounded() {/,/^}/p;/^read_auth_status() {/,/^}/p' "$REPO/megavibe"; cat "$PF"; } > "$PF.run"
+  o=$(env -i PATH="$PB:/usr/bin:/bin" HOME="$T" MEGAVIBE_HOME="$T/pfhome" YELLOW= RED= DIM= RESET= "$@" bash -c 'source "$1"; echo after' _ "$PF.run" 2>&1); RC=$?
 }
 pf MEGAVIBE_OAUTH_TOKEN_FILE="$T/tok"
 check "lapsed login + stored token: no interactive login, the launch goes on" '[ "$RC" = 0 ] && [[ "$o" == *after* ]] && [ ! -e "$T/login-called" ] && [[ "$o" == *"starts on the stored long-lived token"* ]] && [[ "$o" != *"$TOKEN"* ]]'
@@ -175,6 +177,67 @@ pf MEGAVIBE_OAUTH_TOKEN_FILE="$T/missing"
 check "lapsed login, no token: the interactive login is attempted and a failure exits 1" '[ "$RC" = 1 ] && [ -e "$T/login-called" ] && [[ "$o" != *after* ]]'
 pf MEGAVIBE_OAUTH_TOKEN_FILE="$T/tok" MEGAVIBE_OAUTH_TOKEN_FALLBACK=0
 check "fallback switched off: the interactive login is attempted" '[ "$RC" = 1 ] && [ -e "$T/login-called" ]'
+
+# A launcher started from inside a fallback session inherits the token. It is the launcher's own, not the
+# user's explicit value: drop it and decide again. An explicit value stays.
+printf '\necho "tokvar:${CLAUDE_CODE_OAUTH_TOKEN:+set} src:${MEGAVIBE_OAUTH_TOKEN_SOURCE:-}"\n' > "$T/after.sh"
+inherited() {   # inherited [env...]: runs the preflight, then reports what is left of the two variables
+  { echo 'set -euo pipefail'; sed -n '/^run_bounded() {/,/^}/p;/^read_auth_status() {/,/^}/p' "$REPO/megavibe"; cat "$PF" "$T/after.sh"; } > "$PF.run"
+  o=$(env -i PATH="$PB:/usr/bin:/bin" HOME="$T" MEGAVIBE_HOME="$T/pfhome" YELLOW= RED= DIM= RESET= "$@" bash "$PF.run" 2>&1); RC=$?
+}
+cp "$PB/claude" "$T/claude.loggedout"
+printf '#!/bin/sh\n[ "$1 $2" = "auth status" ] && echo "{\\"loggedIn\\":true}"\nexit 0\n' > "$PB/claude"
+inherited CLAUDE_CODE_OAUTH_TOKEN="$TOKEN" MEGAVIBE_OAUTH_TOKEN_SOURCE=fallback MEGAVIBE_OAUTH_TOKEN_FILE="$T/tok"
+check "an inherited fallback token is dropped before the login check" '[ "$RC" = 0 ] && [[ "$o" == *"tokvar: src:"* ]] && [[ "$o" != *"$TOKEN"* ]]'
+inherited CLAUDE_CODE_OAUTH_TOKEN=explicit
+check "an explicit token is kept" '[ "$RC" = 0 ] && [[ "$o" == *"tokvar:set src:"* ]]'
+
+# A status call that never answers is bounded, reads as unknown (never as logged out) and leaves no child.
+stub() { { printf '#!/bin/sh\nT="%s"\n' "$T"; cat; } > "$PB/claude"; chmod +x "$PB/claude"; }
+stub <<'EOF'
+if [ "$1 $2" = "auth status" ]; then echo $$ >> "$T/pids"; sleep 8 & echo $! >> "$T/pids"; wait; exit 1; fi
+if [ "$1 $2" = "auth login" ]; then echo login >> "$T/login-called"; exit 1; fi
+exit 0
+EOF
+gone() { local p; [ -s "$T/pids" ] || return 1; for p in $(cat "$T/pids"); do kill -0 "$p" 2>/dev/null && return 1; done; return 0; }
+: > "$T/pids"; t0=$(date +%s)
+pf MEGAVIBE_OAUTH_TOKEN_FILE="$T/tok" MEGAVIBE_CLAUDE_STATUS_TIMEOUT=2
+took=$(( $(date +%s) - t0 ))
+check "hanging status: the login step returns within the bound ($took s)" '[ "$took" -lt 6 ]'
+check "hanging status: no interactive login, the launch goes on" '[ "$RC" = 0 ] && [[ "$o" == *after* ]] && [ ! -e "$T/login-called" ]'
+check "hanging status: one line says the check timed out" '[ "$(printf "%s\n" "$o" | grep -c "login check timed out after 2 s")" = 1 ] && [[ "$o" != *"has lapsed"* ]]'
+check "hanging status: no stub child survives" 'gone'
+# The re-check after a login attempt is bounded the same way and is not a failed login.
+stub <<'EOF'
+if [ "$1 $2" = "auth status" ]; then
+  [ -e "$T/login-called" ] || { echo '{"loggedIn":false}'; exit 1; }
+  echo $$ >> "$T/pids"; exec sleep 8
+fi
+if [ "$1 $2" = "auth login" ]; then echo login >> "$T/login-called"; fi
+exit 0
+EOF
+: > "$T/pids"; t0=$(date +%s)
+pf MEGAVIBE_OAUTH_TOKEN_FALLBACK=0 MEGAVIBE_CLAUDE_STATUS_TIMEOUT=2
+took=$(( $(date +%s) - t0 ))
+check "hanging re-check after login: bounded, the launch goes on ($took s)" '[ "$took" -lt 6 ] && [ "$RC" = 0 ] && [ -e "$T/login-called" ] && [[ "$o" == *after* ]] && [[ "$o" != *"Login failed"* ]] && gone'
+stub <<'EOF'
+if [ "$1 $2" = "auth status" ]; then echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit 0; fi
+if [ "$1 $2" = "auth login" ]; then echo login >> "$T/login-called"; fi
+exit 0
+EOF
+pf
+check "healthy status: no login, no notice" '[ "$RC" = 0 ] && [ "$o" = after ] && [ ! -e "$T/login-called" ]'
+# Without perl there is no bound: the status is still read as before.
+NP="$T/noperl"; mkdir -p "$NP"
+for c in bash sh jq cat mktemp; do ln -s "$(command -v "$c")" "$NP/$c"; done
+ln -s /bin/rm "$NP/rm"
+pf PATH="$PB:$NP"
+check "no perl: a healthy status is still read, no login" '[ "$RC" = 0 ] && [ "$o" = after ] && [ ! -e "$T/login-called" ]'
+cp "$T/claude.loggedout" "$PB/claude"
+pf PATH="$PB:$NP"
+check "no perl: a logged-out status still opens the login" '[ "$RC" = 1 ] && [ -e "$T/login-called" ]'
+check "the default bound is 15 s" 'grep -q "MEGAVIBE_CLAUDE_STATUS_TIMEOUT:-15" "$REPO/megavibe"'
+check "the only unbounded status call left is the no-perl one" '[ "$(grep -v "^[[:space:]]*#" "$REPO/megavibe" | grep -c "claude auth status 2>")" = 1 ]'
 
 # Both script lists carry the new script (the launcher sync and setup.sh must stay in step).
 check "launcher sync list names the script" 'grep -q "\"\$REPO_DIR/scripts/oauth-token-fallback.sh\"" "$REPO/megavibe"'
