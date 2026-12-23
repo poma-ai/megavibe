@@ -2828,6 +2828,16 @@ REMOTE_LAUNCH_SUBCOMMANDS = {
 }
 
 
+# rm, rmdir and their kin; sftp, ftp and lftp (mirror deletes with an option); docker; git; RouterOS; other tools
+SPELLS = re.compile(r"(?i)(?<![a-z0-9])(?:g?rm|rmtrash|g?rmdir|rmi|rmd|xrmd|rd|mrm|mrmdir|srm|del|dele|mdel|mdele|rem|mirror|uninstall|teardown|flush|reset|prune|autoprune|autoremove|flushall|flushdb|vacuum|drop|dropdb|dropuser|userdel|mkfs|wipefs|trash|discard|erase|purge|wipe|truncate|destroy|expunge)(?![a-z0-9])"
+                    r"|(?<![a-z0-9-])format(?![a-z0-9])|(?<![0-9a-f])(?:0x)?72\s+(?:0x)?6d|(?<![a-z0-9])(?:dist|auto)?clean|unlink|shred|rimraf|rmtree|rmsync|rmdirsync|emptydir|delet|remov|reset-configuration|--del|--move")
+# `/exit` typed into a pane is a command of the program there, `/ip address print` one of a router's menu: a word right
+# under / without an extension is no script when the text it stands in is literal, spells no delete and loads no file
+# (`/import file-name=x.rsc` runs one).
+LOADS = re.compile(r"(?i)[$`]|(?<![a-z0-9])(?:import|run|execute|source|load|fetch|restore|call)(?![a-z0-9])")
+MENU_WORD = re.compile(r"/[A-Za-z][A-Za-z0-9:_-]*")
+
+
 SYSTEM_COMMAND_DIRS = {"/bin", "/usr/bin", "/usr/sbin", "/sbin", "/usr/local/bin",
                        "/usr/local/sbin", "/opt/homebrew/bin"}
 
@@ -3600,6 +3610,8 @@ def script_dels(text, depth=0, inspect_unknown=True, outer_expansions=()):
     if ss is None: return [("the command could not be parsed", [])]
     for sub in live_subs(code):
         found += script_dels(sub, depth + 1, inspect_unknown, outer_expansions)
+    plain = re.sub(r"[\"\x27\\]", "", text)
+    spells = SPELLS.search(plain) or LOADS.search(plain)
     for k, (w, pre, red) in enumerate(ss):
         i = remote_command_start(w, inspect_paths=inspect_unknown)
         if i is None: continue
@@ -3610,7 +3622,7 @@ def script_dels(text, depth=0, inspect_unknown=True, outer_expansions=()):
             found.append(("part of the remote command could not be resolved", []))
         if b in {"jq", "yq"} and any(re.search(r"[$`]", a) for a in jq_unresolved(args, outer_expansions)):
             found.append(("the filter script could not be resolved", []))
-        if inspect_unknown and remote_script_path(w[i]):
+        if inspect_unknown and remote_script_path(w[i]) and (spells or not MENU_WORD.fullmatch(w[i])):
             found.append(("the guard cannot read a script stored on the remote host", [w[i]]))
         elif b in DEL_VERBS:
             paths = [shlex.quote(x) if re.search(r"\s", x) else x for x in operands(args)]
@@ -4282,6 +4294,41 @@ def files_hit(text, cwd):
     return False
 
 
+# programs that reach another machine, beyond the transports a function is searched for
+OTHER_CLIENTS = re.compile(r"docker|podman|nerdctl|compose|curl|wget|scp|pdcp|ftp|kubectl|oc$|helm|gcloud|gsutil|aws$|az$|rclone|ansible|salt|fab$|cap$|vagrant|multipass|lxc|virsh")
+
+RUNS_OTHERS = re.compile(r"(?:ba|z|da|k|mk|fi|tc|c)?sh[\d.]*|busybox|find|gfind|expect|make|gmake|just|task")      # beyond STARTERS
+
+
+def own_words(args, pre, red):
+    """The words of a command and the literal texts it is fed; None for a pipe or a file, which are not read here."""
+    if piped(pre) or any(op.lstrip("0123456789") == "<" and v != "/dev/null" for op, v in red): return None
+    return list(args) + [str(v) for _, v in red]
+
+
+def spelled_program(word, args):
+    """$D/run.sh, and $A where the call holds one plain A=tools/asks: only the folder is unknown, the program is not. Not
+    for a client, and not where the command, or what it is fed, spells a delete: it may reach another machine in its own
+    way. ARGS: its words and the texts redirected into it; None: it is fed something else."""
+    if args is None: return False
+    said = re.sub(r"[\"\x27\\]", "", " ".join(args))
+    if SPELLS.search(said) or SPELLS.search(re.sub(r"(?:^|(?<=\s))-[A-Za-z]", " ", said)): return False      # -c"drop ..." too
+    m = re.fullmatch(r"\$(?:\{(\w+)\}|(\w+))((?:/[\w.+@-]+)*)", word)
+    if not m: return False
+    name, tail = m.group(1) or m.group(2), m.group(3)
+    values = re.findall(r"(?<![\w$])%s\+?=([^\s;&|)]*)" % name, ORIG)
+    if any(FN_TRANSPORT.search(v) or OTHER_CLIENTS.search(v) for v in values): return False
+    if not tail:
+        value = values[0].strip("\x27\"") if len(values) == 1 else ""
+        if not re.fullmatch(r"[\w~.+@-]*(?:/[\w.+@-]+)+", value): return False
+        if re.search(r"(?<![\w-])(?:for|select|read|mapfile|readarray|printf)\b[^;\n]*\b%s\b" % name, ORIG): return False
+        tail = value
+    base = os.path.basename(tail)
+    # written out, a client, a shell or a launcher (STARTERS) is read together with what it sends or runs
+    if base in STARTERS or base in REMOTE_WRAPPER_VAL or RUNS_OTHERS.fullmatch(base): return False
+    return not any(r.search(base) for r in (FN_TRANSPORT, OTHER_CLIENTS, SPELLS))
+
+
 def remote_findings(text, cwd, depth=0):
     """Deletes or unresolved operations this text sends through a transport."""
     out = []
@@ -4360,7 +4407,8 @@ def remote_findings(text, cwd, depth=0):
             # a wrapper was given a whole command line as one word: watch "ssh host ..."
             out += remote_findings(w[i] + " " + join(w[i + 1:]), cwd, depth + 1)
             continue
-        if w[i] != "[" and (w[i] == "{}" or (re.search(r"[$`*?\[]", w[i]) and expand_word(w[i], cwd) is None)):
+        if w[i] != "[" and (w[i] == "{}" or (re.search(r"[$`*?\[]", w[i]) and expand_word(w[i], cwd) is None
+                                              and not spelled_program(w[i], own_words(w[i + 1:], pre, red)))):
             out.append(("?", "the command to execute could not be resolved", []))
         if b in ("cd", "pushd", "popd") and cwd is not REMOTE_FILE:
             new = cd_target(b, w[i + 1:], cwd)
@@ -4639,9 +4687,6 @@ def clean(s, cap):
 UNREAD = re.compile(r"the filter script could|the command to execute could|a shell (?:function|alias) is defined|command held in shell variable"
                     r"|a shell runs input|a shell is given names|a shell reads input|the guard cannot decode tmux|tmux input could not")
 STORED = "the guard cannot read a script stored on the remote host"
-# rm, rmdir and their kin; sftp, ftp and lftp (mirror deletes with an option); docker; git; RouterOS; other tools
-SPELLS = re.compile(r"(?i)(?<![a-z0-9])(?:g?rm|rmtrash|g?rmdir|rmi|rmd|xrmd|rd|mrm|mrmdir|srm|del|dele|mdel|mdele|rem|mirror|uninstall|teardown|flush|reset|prune|autoprune|autoremove|flushall|flushdb|vacuum|drop|dropdb|dropuser|userdel|mkfs|wipefs|trash|discard|erase|purge|wipe|truncate|destroy|expunge)(?![a-z0-9])"
-                    r"|(?<![a-z0-9-])format(?![a-z0-9])|(?<![0-9a-f])(?:0x)?72\s+(?:0x)?6d|(?<![a-z0-9])(?:dist|auto)?clean|unlink|shred|rimraf|rmtree|rmsync|rmdirsync|emptydir|delet|remov|reset-configuration|--del|--move")
 SPELL_PAIRS = [(r"(?i)docker|compose|podman", r"(?i)(?<![a-z0-9])down(?![a-z0-9])"), (r"(?i)(?<![a-z0-9])zip(?![a-z0-9])", r"(?<![\w-])-\w*m")]
 WRITES = re.compile(r"(?i)>|(?<![a-z0-9])(?:tee|cp|mv|ln|dd|ed|ex|vim?|nano|sed|awk|install|touch|split|patch|make|tar|unzip|zip|7z|jar|cpio|git|svn|hg"
                     r"|curl|wget|aria2c|fetch|ftp|sftp|scp|pscp|pdcp|prsync|rsync|rclone|gcloud|lftp|nc|npm|npx|yarn|pnpm|pip3?|pipx|uv|poetry|gem|bundle|cargo|go|composer|just|rake|cap|fly|flyctl|glab|zstd|unzstd|bunzip2?|apt|apt-get|dpkg|rpm|yum|dnf|apk"
