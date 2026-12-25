@@ -22,6 +22,7 @@ class Arrival(unittest.TestCase):
         for name in ('LEDGER', 'REVIEWED', 'LOCK', 'NUDGE', 'GROUPS'):
             setattr(m, name, str(self.base / name.lower()))
         m.DIR = str(self.base)
+        m._COPIED = None        # as in a worker that has just started
 
     def row(self, path, **kw):
         return dict(dict(path=path, kind='file', session='abc', cwd=str(self.base), kb=1), **kw)
@@ -244,6 +245,7 @@ class Arrival(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, env):
             for name, megabytes, copied in (('big.txt', 2.1, False), ('one.txt', 1.9, True), ('two.txt', 1.9, False), ('small.txt', 1, True)):
                 with self.subTest(name=name):
+                    m._COPIED = None
                     r = self.trash(name, 'x' * int(megabytes * 1000000))
                     m.cmd_classify()
                     r = next(x for x in m.ledger() if x['id'] == r['id'])
@@ -253,6 +255,13 @@ class Arrival(unittest.TestCase):
                         self.assertIn('over the limit', r['reason'])
                         self.assertNotIn(r['id'], [x['id'] for x in m.droppable()])
                     self.assertTrue(m.same_entry(r))
+
+    def test_the_limit_per_day_counts_within_one_batch(self):
+        with unittest.mock.patch.dict(os.environ, MEGAVIBE_TRASH_COPY_DAY_MB='3'):
+            for name in ('a.txt', 'b.txt', 'c.txt'):
+                self.trash(name, 'x' * 1400000)
+            m.cmd_classify()
+            self.assertEqual(len([x for x in m.ledger() if x.get('backup_path')]), 2)
 
     def test_limit_of_zero_means_no_copy_and_nonsense_means_the_default(self):
         for value, copied in (('0', False), ('many', True), ('-1', True)):

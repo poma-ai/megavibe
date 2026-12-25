@@ -709,13 +709,18 @@ def copy_at(srcfd, name, dstfd, dst, dev, expected=None):
         os.close(fd)
 
 
+_COPIED = None      # bytes copied automatically today: read from the ledger once, then counted here, since a batch is recorded only at its end
+
+
 def over_limit(need):
     """Why an automatic copy of that many bytes is not made, or None. 0 means no automatic copies;
     what is no number means the default. An explicit "Back up" does not come through here."""
-    day = '/' + time.strftime('%Y-%m-%d') + '/'
-    copied = sum(max(r.get('kb') or 0, 0) * 1024 for r in ledger() if day in (r.get('backup_path') or ''))
+    global _COPIED
+    if _COPIED is None:
+        day = '/' + time.strftime('%Y-%m-%d') + '/'
+        _COPIED = sum(r.get('backup_bytes') or 0 for r in ledger() if day in (r.get('backup_path') or ''))
     for name, default, used, what in (('MEGAVIBE_TRASH_COPY_ITEM_MB', 500, 0, 'one item'),
-                                      ('MEGAVIBE_TRASH_COPY_DAY_MB', 2000, copied, 'one day')):
+                                      ('MEGAVIBE_TRASH_COPY_DAY_MB', 2000, _COPIED, 'one day')):
         value = os.environ.get(name, '')
         limit = int(value) if value.isascii() and value.isdigit() else default
         if limit == 0 or used + need > limit * 1000000:
@@ -755,7 +760,7 @@ def backup_arrival(r):
         if vfs.f_bavail * vfs.f_frsize - need < floor:
             os.close(destfd)
             raise OSError('not enough free space for a backup copy')
-        global _BACKUP_FLOOR
+        global _BACKUP_FLOOR, _COPIED
         _BACKUP_FLOOR = floor
         try:
             components = [time.strftime('%Y-%m-%d')] + r['path'].strip('/').split('/')[:-1]
@@ -776,6 +781,8 @@ def backup_arrival(r):
                 copy_at(src, name, slotfd, 'item', os.fstat(src).st_dev, r)
             finally:
                 os.close(slotfd)
+            _COPIED += need
+            r['backup_bytes'] = need
             return os.path.join(root, *components, slot, 'item')
         finally:
             os.close(destfd)
@@ -900,6 +907,7 @@ def cmd_classify():
                 if r['classification'] == 'backup':
                     try:
                         update['backup_path'] = backup_arrival(r)
+                        update['backup_bytes'] = r['backup_bytes']
                     except Exception as e:           # any failure: the item stays reviewable
                         update.update(classification='unsure', reason='backup failed: ' + str(e), backup_failed=True)
                 updates[r['id']] = update
