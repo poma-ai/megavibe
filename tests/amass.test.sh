@@ -869,5 +869,14 @@ newlog 2
 check "a commit during the sweep makes the gate refuse" 'git -C "$T/gitc" log --oneline | grep -q during && ( cd "$T/gitc" && bash "$(dirname "$AM")/amass-gate.sh" check >/dev/null 2>&1; [ $? -eq 6 ] )'
 
 check "a run in a git checkout records its fingerprint" '[ -n "$fpw" ] && tail -1 "$AMASS_LEDGER" | jq -e --arg f "$fpw" ".cmd == \"run\" and .fingerprint == \$f" >/dev/null'
+# the row carries hash and path of every FILE (not the context), one row per run
+newlog 2; mkdir -p "$T/gitc/my dir"; printf 'n\n' > "$T/gitc/my dir/n.sh"
+( cd "$T/gitc" && "$AM" run --out "$T/o2j" --no-lens --whole 1 "my dir/n.sh" "$T/a.txt" --context "$T/b.txt" >/dev/null 2>&1 )
+check "the run row records its files" 'tail -1 "$AMASS_LEDGER" | jq -e --arg h "$(git hash-object "$T/a.txt")" --arg p "$T/gitc/my dir/n.sh" ".files | length == 2 and .[0].path == \$p and .[1].sha == \$h" >/dev/null'
+# a file edited while the input is being frozen is recorded with a hash nothing matches (a gate whose second answer differs)
+newlog 2; cp -R "$REPO/scripts" "$T/scripts"
+printf '#!/bin/bash\n[ "$1" = hashes ] || exit 0\nn=$(cat "%s" 2>/dev/null || echo 0); echo $((n+1)) > "%s"; printf "h%%s\\t/x/a b\\n" "$n"\n' "$T/hn" "$T/hn" > "$T/scripts/amass-gate.sh"
+( cd "$T/gitc" && "$T/scripts/amass.sh" run --out "$T/o2k" --no-lens --whole 1 "$T/a.txt" >/dev/null 2>&1 )
+check "a file edited while it is read is not credited" 'tail -1 "$AMASS_LEDGER" | jq -e ".files == [{sha:\"changed-while-reading\",path:\"/x/a b\"}]" >/dev/null'
 printf 'amass.test.sh: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
