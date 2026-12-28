@@ -60,7 +60,7 @@ print('{{"type":"result","is_error":false,"result":"F1 | P2 | a:1 | x | y","tota
                            text=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
         assert not ok or r.returncode == 0, (entry, args, r.stdout, r.stderr)
         # scratch and answer file names end in a random part
-        text = re.sub(r"(/codex-ans\.|/tmp/[A-Za-z-]+\.)[A-Za-z0-9]+", r"\1X", log.read_text())
+        text = re.sub(r"(/codex-ans\.|/tmp/[A-Za-z-]+\.)[A-Za-z0-9.]+", r"\1X", log.read_text())
         return [json.loads(l) for l in text.splitlines()], [l for l in r.stderr.splitlines() if l.startswith("effort cap:")]
 
     def effort(argv):

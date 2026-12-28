@@ -72,7 +72,7 @@ COMMAND=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // ""' 2>/dev/null |
 # \rm, /bin/rm, /usr/bin/rm (not terraform/confirm/xterm).
 printf '%s' "$COMMAND" | grep -Eq '(^|[^[:alnum:]_])rm([^[:alnum:]_]|$)' || exit 0
 
-TMPOUT=$(mktemp -t mv-rmtrash) || exit 0
+TMPOUT=$(mktemp -t mv-rmtrash.XXXXXX) || exit 0
 trap 'rm -f "$TMPOUT" 2>/dev/null' EXIT
 PY_RC=0   # a failing analysis must reach the fallback below, not the ERR trap (which exits 0 = rm stays real)
 mkdir -p "${HOME:-/tmp}/.megavibe" 2>/dev/null || true

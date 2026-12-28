@@ -345,8 +345,8 @@ fi
 
 # Assemble the request in a temp file — a 1M-character body must not pass
 # through argv. jq -Rs escapes the text exactly.
-REQ=$(mktemp -t gemini-req)
-if [ -n "$OUT" ]; then RAW="$OUT.raw.json"; KEEP_RAW=1; else RAW=$(mktemp -t gemini-raw); KEEP_RAW=""; fi
+REQ=$(mktemp -t gemini-req.XXXXXX)
+if [ -n "$OUT" ]; then RAW="$OUT.raw.json"; KEEP_RAW=1; else RAW=$(mktemp -t gemini-raw.XXXXXX); KEEP_RAW=""; fi
 trap '_unlock; [ -n "$KEEP_RAW" ] || rm -f "$RAW"; rm -f "$REQ" "$REQ.txt" "$REQ.hdr"' EXIT
 # The key goes to curl in a header file (owner-only), not on its command line, where any local
 # process could read it with ps.
