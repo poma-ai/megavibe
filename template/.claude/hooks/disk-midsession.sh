@@ -72,7 +72,15 @@ if [ -n "${DISK_SESSION_ID:-}" ]; then
   rm -f "$TMP" 2>/dev/null || true
 fi
 }
-trap 'scratch_report; exit 0' EXIT
+# The growth log (README-disk-growth.md): one free-space row per MEGAVIBE_DISK_GROWTH_MINS, silent. One
+# statvfs and a file append: no du, no child process worth a deadline. The directory sizes come from the
+# on-demand `disk-watch.sh growth scan`, never from here, because the caller (log-tool-event.sh) reads this
+# hook's output only after it exits and kills its process group at 55 s. Runs from the EXIT trap, after every
+# warning has been printed; the 4 s alarm only covers a hung filesystem call.
+growth_record() {
+  perl -e 'alarm shift; exec @ARGV' 4 bash "$DISK_SCRIPT" growth record >/dev/null 2>&1 || true
+}
+trap 'scratch_report; growth_record; exit 0' EXIT
 # Persistent causes remain visible even with an unchanged warning level.
 perl -e 'alarm shift; exec @ARGV' 32 bash "$DISK_SCRIPT" hygiene 2>/dev/null || true
 [ "$NOW" = UNKNOWN ] && exit 0
@@ -86,6 +94,6 @@ perl -e 'alarm shift; exec @ARGV' 8 bash "$DISK_SCRIPT" check --space-only > "$T
 OUT=$(cat "$TMP" 2>/dev/null); rm -f "$TMP" 2>/dev/null || true
 [ -n "$OUT" ] || OUT="disk: free space is $NOW (the sizes scan did not finish in time)."
 printf '%s\n' "## Low disk space (mid-session check: $NOW)" "$OUT" \
-  "Managed worktrees, review copies and sweeps refuse critical disk or excessive Trash usage. Other commands receive disk warnings only. Do not delete anything you did not create or empty the Trash. Trash moves and snapshot-retained deletions do not establish free space; only the user decides about emptying the Trash."
+  "Managed worktrees, review copies and sweeps refuse critical disk or excessive Trash usage. Other commands receive disk warnings only. Do not delete anything you did not create or empty the Trash. Trash moves and snapshot-retained deletions do not establish free space; only the user decides about emptying the Trash. To see what filled the disk, run ~/.megavibe/scripts/disk-watch.sh growth scan (measures the usual growers, read-only) and later growth report."
 printf '%s' "$NOW" > "$DISK_LEVEL_FILE" 2>/dev/null || true   # cached only after the warning is out: a kill before this repeats it next time
 exit 0
