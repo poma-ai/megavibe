@@ -203,8 +203,8 @@ fi
 
 # The prompt goes in via STDIN, not argv: a review of several files is far past
 # any safe argv length, and `codex exec -` reads instructions from stdin.
-REQ=$(mktemp -t codex-req)
-ANS=$(mktemp -t codex-ans)
+REQ=$(mktemp -t codex-req.XXXXXX)
+ANS=$(mktemp -t codex-ans.XXXXXX)
 SCRATCH=""
 # Cleanup must never change the exit code (a reviewer can leave a chmod 000 dir behind) and must reach everything.
 trap 'rm -f "$REQ" "$REQ.err" "$ANS" || true; if [ -n "$SCRATCH" ]; then chmod -R u+rwX "$SCRATCH" 2>/dev/null || true; rm -rf "$SCRATCH" 2>/dev/null || true; fi' EXIT   # before anything below can fail
