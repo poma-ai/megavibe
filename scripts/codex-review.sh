@@ -232,7 +232,7 @@ if [ -n "$AS_REVIEWER" ] && [ ! -f "$_RVDIR/amass-gate.sh" ]; then
   echo "warning: amass-gate.sh is missing next to this script, the sweep gate was skipped (run setup.sh)" >&2
 elif [ -n "$AS_REVIEWER" ]; then
   if [ -n "$NO_AMASS" ]; then bash "$_RVDIR/amass-gate.sh" waive "$NO_AMASS" ${FILES[@]+"${FILES[@]}"} || exit 2
-  else bash "$_RVDIR/amass-gate.sh" check || { _ag=$?; [ "$_ag" -eq 6 ] && exit 6; }; fi
+  else bash "$_RVDIR/amass-gate.sh" check ${FILES[@]+"${FILES[@]}"} || { _ag=$?; [ "$_ag" -eq 6 ] && exit 6; }; fi
 fi
 
 # --skip-git-repo-check: reviews run against arbitrary paths, including temp

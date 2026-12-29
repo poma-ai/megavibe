@@ -14,6 +14,7 @@ PASS=0; FAIL=0
 ok() { PASS=$((PASS+1)); }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
 G="$REPO/scripts/amass-gate.sh"
+export HOME="$T/home"; mkdir -p "$HOME"   # amass.sh registers its output directories under HOME
 export AMASS_LEDGER="$T/ledger.jsonl"; unset MEGAVIBE_AMASS_GATE
 P="$T/proj"; mkdir -p "$P"; cd "$P" || exit 2
 P=$PWD
@@ -163,4 +164,117 @@ reset; printf 'aaaa\n' > f.sh; git commit -qam racy; fprow "$("$G" fingerprint)"
 git checkout -q HEAD -- f.sh
 reset; printf '{"ts":"%s","cmd":"run","project":"repo","cwd":"%s","ok":1}\n' "$(now 1)" "$R" >> "$AMASS_LEDGER"; [ "$(rc_check)" = 0 ] && ok || bad "a row without a fingerprint counts by the window"
 cd "$P" || exit 2; [ -z "$("$G" fingerprint)" ] && ok || bad "no fingerprint outside git"
+
+# --- the reader's FILES are compared with what the sweep read (real amass.sh runs, a fake model)
+S="$T/stub"; mkdir -p "$S"
+cat > "$S/claude" <<'FAKE'
+#!/bin/bash
+case "$*" in *"auth status"*) echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit 0 ;; esac
+cat >/dev/null
+[ -e "$(dirname "$0")/fail" ] && exit 1
+if mv "$(dirname "$0")/fail-once" "$(dirname "$0")/failed-once" 2>/dev/null; then exit 1; fi
+echo '[{"type":"result","is_error":false,"result":"F1 | P2 | a:1 | x | y","total_cost_usd":0.001}]'
+FAKE
+chmod +x "$S/claude"
+SN=0; RN=0
+sweep() { SN=$((SN+1)); AMASS_CLAUDE="$S/claude" AMASS_STAGGER=0 bash "$REPO/scripts/amass.sh" run --provider claude --out "$T/sweep.$SN" --no-lens --whole 1 "$@" >"$T/sweep.log" 2>&1; }
+gate() { out=$("$G" check "$@" 2>&1); rc=$?; }
+passes() { local m=$1; shift; gate "$@"; [ $rc -eq 0 ] && ok || bad "$m (rc=$rc): $out"; }
+# refuses MESSAGE TEXT FILE...: TEXT (normally the file's name) must be in the refusal
+refuses() { local m=$1 n=$2; shift 2; gate "$@"; [ $rc -eq 6 ] && [[ "$out" == *"$n: "* || "$out" == *"$n"*"other content"* ]] && ok || bad "$m (rc=$rc): $out"; }
+# a repository with three tracked files, and $X, a directory outside it whose name starts like the repository's
+newrepo() {
+  RN=$((RN+1)); X="$T/r$RN-notes"; mkdir -p "$T/r$RN/src" "$X"; cd "$T/r$RN" || exit 2; reset
+  git init -q; git config user.email t@t; git config user.name t
+  printf 'a\n' > src/a.sh; printf 'l\n' > ledger.json; printf 'old\n' > src/old.sh; git add -A; git commit -qm one
+}
+
+# 1. a new file, swept while untracked, then committed unchanged
+newrepo; printf 'new\n' > new.sh; sweep new.sh || bad "the fake sweep runs: $(cat "$T/sweep.log")"
+passes "a swept untracked file passes" new.sh
+git add new.sh; git commit -qm new; passes "a new file swept and then committed unchanged passes" new.sh
+git diff HEAD~1 HEAD > "$X/c.patch"; passes "a patch of that commit passes" "$X/c.patch"
+# 2. an untracked file edited after the sweep, or never given to it
+newrepo; printf 'new\n' > new.sh; sweep new.sh; printf 'edited\n' > new.sh
+refuses "an untracked file edited after the sweep is refused" new.sh new.sh
+printf 'other\n' > other.sh; sweep src/a.sh; refuses "an untracked file no sweep was given is refused" other.sh src/a.sh other.sh
+git diff --no-index /dev/null other.sh > "$X/o.patch"; refuses "a patch that names that file is refused" other.sh "$X/o.patch"
+sweep src/a.sh --context other.sh; refuses "a --context file is not a swept file" other.sh other.sh
+git add other.sh; sweep src/a.sh; passes "a file the sweep left out, staged before it, passes" src/a.sh other.sh
+# 3. another tracked file changes between sweep and reader
+newrepo; printf 'b\n' > src/a.sh; sweep src/a.sh; printf 'l2\n' > ledger.json
+passes "an unrelated tracked edit does not refuse the round" src/a.sh src/old.sh
+git commit -qam all; passes "nor does committing it" src/a.sh src/old.sh
+git diff HEAD~1 HEAD -- src > "$X/s.patch"; passes "a patch of the swept change passes" "$X/s.patch"
+git diff HEAD~1 HEAD > "$X/all.patch"; refuses "a patch that names an unswept file is refused" ledger.json "$X/all.patch"
+gate; [ $rc -eq 6 ] && ok || bad "without files the tree rule stays (rc=$rc): $out"
+printf 'c\n' > src/a.sh; refuses "an edit of the reviewed file is refused" src/a.sh src/a.sh
+# an ordinary review of an unchanged candidate is never refused: files, patch, series, frozen copy; before and after the commit
+newrepo; printf 'b\n' > src/a.sh; printf '# d\n' > "my doc.md"; printf 'n\n' > new.py; git rm -q src/old.sh; git mv ledger.json moved.json
+mkdir .agent; printf 'n\n' > .agent/n.md; sweep src/a.sh "my doc.md" new.py
+unchanged() {
+  passes "$1: files" src/a.sh "$PWD/my doc.md" ./new.py moved.json; mkdir -p "$X/$1"; cp src/a.sh "my doc.md" new.py "$X/$1"
+  passes "$1: frozen copy" "$X/$1/a.sh" "$X/$1/my doc.md" "$X/$1/new.py"
+  git diff "$2" > in.patch; git diff -U0 "$2" > "$X/$1.diff"; passes "$1: new patches, in the repository and outside" in.patch "$X/$1.diff"
+}
+unchanged before HEAD; git add src "my doc.md" new.py .agent; git commit -qm work; unchanged after HEAD~1
+git format-patch -q -o "$X/p" HEAD~1; passes "a format-patch file" "$X"/p/*.patch
+diff -u .agent/n.md src/a.sh > "$X/plain.diff"; passes "a plain diff cannot be compared and passes" "$X/plain.diff"; [[ "$out" == *"not compared"*plain.diff* ]] && ok || bad "with a line: $out"
+printf 'top\n' > a.sh; ( cd src && printf 'c\n' > a.sh && sweep a.sh; printf 'top2\n' > ../a.sh; git diff --relative -- a.sh > "$X/rel.patch"; "$G" check "$X/rel.patch" >/dev/null 2>&1 ) && ok || bad "a patch from a subdirectory whose name fits two files passes"
+SN=$((SN+1))   # that sweep ran in a subshell
+newrepo; printf 'src/*.sh text eol=lf\n' > .gitattributes; printf 'x\r\n' > src/w.sh; printf 'y\r\n' > src/v.sh; git add -A 2>/dev/null; sweep src/w.sh; cp src/w.sh "$X/w.sh"
+passes "files git converts: swept, a frozen copy, and one only in the tree" src/w.sh "$X/w.sh" src/v.sh
+# what the swept tree cannot say: a tracked file in a left-out directory, a file a patch stops tracking
+newrepo; mkdir -p t/megavibe-deliverables; printf 's\n' > t/megavibe-deliverables/S.md; printf 'K=1\n' > local.env; git add -A; git commit -qm d
+sweep src/a.sh; passes "a tracked file in a left-out directory" t/megavibe-deliverables/S.md; printf 'r\n' > t/megavibe-deliverables/r.md
+refuses "an untracked one has to be swept" r.md t/megavibe-deliverables/r.md
+printf 'K=2\n' > local.env; printf 'local.env\n' > .gitignore; git rm -q --cached local.env; git add .gitignore; sweep .gitignore; git diff --cached > "$X/u.patch"
+passes "a patch that stops tracking a file does not ask for a sweep of the local copy" "$X/u.patch"; refuses "given as a file it is refused" local.env local.env
+# several sweeps cover the files together; a sweep with failed calls
+newrepo; printf '1\n' > n1.sh; printf '2\n' > n2.sh; sweep n1.sh; refuses "one of two files swept" n2.sh n1.sh n2.sh
+sweep n2.sh; passes "two sweeps together cover both files" n1.sh n2.sh
+printf '3\n' > n3.sh; touch "$S/fail"; sweep n3.sh; rm "$S/fail"; refuses "a sweep whose calls all failed covers nothing" n3.sh n3.sh
+touch "$S/fail-once"; sweep n3.sh --whole 2; passes "one successful call read every file" n3.sh
+[ -e "$S/failed-once" ] && ok || bad "a call of that sweep failed"
+# paths: through a symlink, spaces and quotes
+newrepo; Q="it's \"a\" b.sh"; mkdir "my dir"; printf 'q\n' > "my dir/$Q"; sweep "my dir/$Q"; ln -s "$PWD" "$X/link"
+passes "absolute path" "$PWD/my dir/$Q"; passes "path through a symlink" "$X/link/my dir/$Q"
+printf 'q2\n' > "my dir/$Q"; refuses "an edited file with spaces is named" "$Q" "$PWD/my dir/$Q"
+# beside the reviewed files: data, .agent/, notes outside the repository
+newrepo; printf 'n\n' > n.sh; sweep n.sh; mkdir .agent; for f in run.log .agent/t.md "$X/triage.md"; do printf 't\n' > "$f"; done
+passes "data and notes beside a swept file" n.sh run.log .agent/t.md "$X/triage.md"
+[[ "$out" == *triage.md* && "$out" == *run.log* ]] && ok || bad "they are named as not compared: $out"
+printf 'x\n' > "$X/tool.sh"; refuses "an outside script no sweep saw is refused" tool.sh n.sh "$X/tool.sh"
+printf 'z\n' > note.md; refuses "an untracked document in the repository is refused" note.md note.md
+printf 'p\n' > "$X/plan.md"; sweep "$X/plan.md"; passes "a swept outside document passes" "$X/plan.md"
+printf 'p2\n' > "$X/plan.md"; refuses "an outside document edited after its sweep is refused" plan.md "$X/plan.md"
+# outside git, and before the first commit
+mkdir -p "$T/nogit"; cd "$T/nogit" || exit 2; reset; printf 'a\n' > a.sh; sweep a.sh; passes "outside git a swept file passes" a.sh
+printf 'b\n' > a.sh; refuses "outside git an edited file is refused" a.sh a.sh
+mkdir -p "$T/fresh"; cd "$T/fresh" || exit 2; git init -q; git config user.email t@t; git config user.name t
+reset; printf 'a\n' > a.sh; sweep a.sh; git add a.sh; git commit -qm one; passes "the first commit of a swept file passes" a.sh
+printf 'z\n' > a.sh; git commit -qam two; refuses "an edit committed after it is refused" a.sh a.sh
+# rows without file hashes keep the tree rule; a helper that fails leaves the gate open
+newrepo; printf 'u\n' > u.sh
+printf '{"ts":"%s","cmd":"run","cwd":"%s","ok":1,"fingerprint":"%s"}\n' "$(now 1)" "$PWD" "$("$G" fingerprint)" > "$AMASS_LEDGER"
+passes "an older row without file hashes counts by the tree" u.sh
+printf 'l2\n' > ledger.json; gate u.sh; [ $rc -eq 6 ] && [[ "$out" == *"other content"* ]] && ok || bad "and is refused by the tree (rc=$rc): $out"
+newrepo; printf 'u\n' > u.sh; sweep u.sh; printf 'v\n' > v.sh; mkdir "$X/bin"
+broken() { printf '#!/bin/bash\n%s\nexec "%s" "$@"\n' "$2" "$(command -v "$1")" > "$X/bin/$1"; chmod +x "$X/bin/$1"; out=$(PATH="$X/bin:$PATH" "$G" check "${3:-v.sh}" 2>&1); rc=$?; rm "$X/bin/$1"; [ $rc -eq 0 ] && [ -n "$out" ] && ok || bad "a failing $1 leaves the gate open (rc=$rc): $out"; }
+refuses "with working helpers it is refused" v.sh v.sh
+broken git 'exit 1'; broken git '[ "$1" = ls-tree ] && exit 1'; broken git 'case "$*" in *hash-object*) exit 1 ;; esac'; broken grep 'case "$*" in "-q -- ^"*) exit 2 ;; esac'
+broken grep '[ "$1" = "-v" ] || [ $# != 1 ] || exit 2'; broken grep 'case "$1" in -qxF) exit 2 ;; esac'
+for h in grep cut awk jq; do broken $h 'exit 2'; done
+printf 'x\n' > src/a.sh; sweep src/a.sh; printf 'y\n' > src/a.sh; sweep v.sh; passes "edited after its own sweep, but in the tree of a later one" src/a.sh
+broken git '[ "$1" = ls-tree ] && exit 1' src/a.sh; reset; sweep u.sh; printf 'v2\n' > v.sh
+printf '{"ts":"%s","cmd":"run","cwd":"%s","ok":1,"fingerprint":7,"files":[3,{"sha":4}]}\n' "$(now 1)" "$PWD" >> "$AMASS_LEDGER"
+refuses "a malformed row does not open the gate" v.sh v.sh
+# both review scripts hand their files over
+out=$(PATH="$T/bin:$PATH" bash "$REPO/scripts/codex-review.sh" --as-reviewer --prompt x v.sh 2>&1); rc=$?
+[ $rc -eq 6 ] && [[ "$out" == *v.sh* ]] && ok || bad "codex-review passes its files (rc=$rc): $out"
+out=$(bash "$REPO/scripts/claude-review.sh" --as-reviewer --tools none --prompt x v.sh 2>&1); rc=$?
+[ $rc -eq 6 ] && [[ "$out" == *v.sh* ]] && ok || bad "claude-review passes its files (rc=$rc): $out"
+sweep v.sh; out=$(PATH="$T/bin:$PATH" bash "$REPO/scripts/codex-review.sh" --as-reviewer --prompt x "$PWD/v.sh" 2>&1); rc=$?
+[ $rc -ne 6 ] && ok || bad "codex-review passes the gate after the sweep (rc=$rc): $out"
+cd "$P" || exit 2
 echo "amass-gate tests: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

@@ -572,7 +572,7 @@ if [ "$AS_REVIEWER" = 1 ]; then
   if [ ! -f "$SELF_DIR/amass-gate.sh" ]; then
     echo "$PROG: warning: amass-gate.sh is missing next to this script, the sweep gate was skipped (run setup.sh)" >&2
   elif [ -n "$NO_AMASS" ]; then bash "$SELF_DIR/amass-gate.sh" waive "$NO_AMASS" ${FILES[@]+"${FILES[@]}"} || exit 2
-  else bash "$SELF_DIR/amass-gate.sh" check || { _ag=$?; [ "$_ag" -eq 6 ] && exit 6; }; fi
+  else bash "$SELF_DIR/amass-gate.sh" check ${FILES[@]+"${FILES[@]}"} || { _ag=$?; [ "$_ag" -eq 6 ] && exit 6; }; fi
 fi
 
 case $TOOLS in

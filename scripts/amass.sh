@@ -3,8 +3,8 @@
 # input, one lens per prompt, then ONE dedupe call. It is a source of LEADS, never a review
 # or a verdict (the review tiers in .claude/skills/delegation/SKILL.md are unchanged), but a
 # successful run must PRECEDE every reader round: codex-review.sh and claude-review.sh
-# --as-reviewer exit 6 without one from this directory, of this content (a tree hash of the
-# tracked files, taken when the input is frozen), in the last 120 minutes, unless the call passes a checked waiver
+# --as-reviewer exit 6 unless one from this directory in the last 120 minutes covers the reader's files with
+# their present content (hashes of the FILEs and of the tracked tree, taken when the input is frozen), or the call passes a checked waiver
 # --no-amass "oversize|prose|hotfix: ..." (amass-gate.sh).
 #
 #   amass.sh run    --out DIR [--change TEXT | --task-file F] [--provider auto|mix|claude|codex] [--split N:M]
@@ -447,10 +447,10 @@ alive() { kill -0 "$1" 2>/dev/null; }
 ledger() { # cmd model calls ok cost input_kb unknown_costs tokens provider   (cost is null whenever any call's cost is unknown; cost_known is the known subtotal)
   local f=${AMASS_LEDGER:-$HOME/.megavibe/amass-usage.jsonl}
   mkdir -p "$(dirname "$f")" 2>/dev/null || return 0
-  local fp=""; [ "$1" = run ] && fp=${RUN_FP:-}   # the candidate this run read (taken around freezing its input), for the reader gate
-  jq -cn --arg fp "$fp" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg cmd "$1" --arg model "$2" --arg proj "$(basename "$PWD")" --arg cwd "$PWD" \
+  local fp="" fh=""; [ "$1" = run ] && { fp=${RUN_FP:-}; fh=${RUN_FILES:-}; }   # the candidate this run read (taken around freezing its input), for the reader gate
+  jq -cn --arg fp "$fp" --arg fh "$fh" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg cmd "$1" --arg model "$2" --arg proj "$(basename "$PWD")" --arg cwd "$PWD" \
     --arg provider "$9" --arg tokens "${8:-?}" --argjson calls "$3" --argjson ok "$4" --arg cost "$5" --argjson kb "$6" --argjson unk "${7:-0}" \
-    '{ts:$ts,cmd:$cmd,model:$model,provider:$provider,tokens:($tokens|tonumber? // null),project:$proj,cwd:$cwd,calls:$calls,ok:$ok,cost:(if $unk > 0 then null else ($cost|tonumber? // null) end),cost_known:(if $provider == "codex" and $unk == $calls then null else ($cost|tonumber? // null) end),cost_unknown_calls:$unk,input_kb:$kb} + (if $provider == "codex" then {cost_estimated:($unk < $calls)} else {} end) + (if $fp != "" then {fingerprint:$fp} else {} end)' >> "$f" 2>/dev/null || true
+    '{ts:$ts,cmd:$cmd,model:$model,provider:$provider,tokens:($tokens|tonumber? // null),project:$proj,cwd:$cwd,calls:$calls,ok:$ok,cost:(if $unk > 0 then null else ($cost|tonumber? // null) end),cost_known:(if $provider == "codex" and $unk == $calls then null else ($cost|tonumber? // null) end),cost_unknown_calls:$unk,input_kb:$kb} + (if $provider == "codex" then {cost_estimated:($unk < $calls)} else {} end) + (if $fp != "" then {fingerprint:$fp} else {} end) + (if $fh != "" then {files:[$fh | split("\n")[] | split("\t") | {sha:.[0],path:.[1]}]} else {} end)' >> "$f" 2>/dev/null || true
 }
 
 codex_summary() { # worker provider of the run's calls: claude or codex
@@ -682,10 +682,11 @@ cmd_run() {
   mkdir "$OUT/raw" "$OUT/lists" "$OUT/prompts" "$OUT/work"
   OUT=$(cd "$OUT" && pwd -P); WORK="$OUT/work"
   [ "$DRY" = 1 ] || python3 "$(dirname "$0")/project-storage.py" register "$OUT" || die "cannot register sweep output"
-  # The reader gate counts this sweep only for the candidate it read: take the fingerprint before
-  # and after freezing the input; an edit in between records a value no candidate matches.
-  local gate fp0=""; gate="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd -P)/amass-gate.sh"
-  [ -f "$gate" ] && fp0=$(bash "$gate" fingerprint 2>/dev/null)
+  # The reader gate counts this sweep only for the candidate it read: take the fingerprint and the
+  # hashes of the reviewed files (not the context) before and after freezing the input; an edit in
+  # between records a value no candidate matches.
+  local gate fp0="" fh0=""; gate="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd -P)/amass-gate.sh"
+  [ -f "$gate" ] && { fp0=$(bash "$gate" fingerprint 2>/dev/null); fh0=$(bash "$gate" hashes "${FILES[@]}" 2>/dev/null) || fh0=""; }
   {
     if [ -n "$TASK_FILE" ]; then cat < "$TASK_FILE"; else
       printf '%s\n' "$DEFAULT_HEAD"
@@ -700,6 +701,8 @@ cmd_run() {
   } > "$OUT/base.txt"
   RUN_FP=$fp0
   if [ -n "$fp0" ] && [ "$(bash "$gate" fingerprint 2>/dev/null)" != "$fp0" ]; then RUN_FP="changed-while-reading"; fi
+  RUN_FILES=$fh0
+  if [ -n "$fh0" ] && [ "$(bash "$gate" hashes "${FILES[@]}" 2>/dev/null)" != "$fh0" ]; then RUN_FILES=$(sed 's/^[^	]*/changed-while-reading/' <<< "$fh0"); fi
   local bytes kb
   bytes=$(wc -c < "$OUT/base.txt" | tr -d ' '); kb=$(( (bytes + 1023) / 1024 ))
   printf 'input %d KB (about %d tokens at 1.8 bytes per token)\n' "$kb" $(( bytes * 10 / 18 ))
