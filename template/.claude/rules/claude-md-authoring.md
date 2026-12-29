@@ -2,11 +2,13 @@
 paths:
   - "**/CLAUDE.md"
   - "**/CLAUDE.local.md"
+  - "**/SKILL.md"
+  - ".claude/skills/**/SKILL.md"
 ---
 
 # CLAUDE.md authoring
 
-Rules for writing or maintaining a project's `CLAUDE.md`. Apply when editing the file, when running `/init`, or when the user asks for documentation cleanup.
+Rules for writing or maintaining a project's `CLAUDE.md` or a skill (`SKILL.md`). Apply when editing either, when running `/init`, or when the user asks for documentation cleanup. The size rules below govern `CLAUDE.md`; "Writing for the agent" governs both.
 
 ## Index, not encyclopedia
 
@@ -53,3 +55,16 @@ If the project has expensive operations, long-running pipelines, or non-obvious 
 Generic rules (verification, `.agent/` writes, second opinions, doc hygiene, fallback chains) live in the megavibe protocol at `~/.claude/CLAUDE.md`. Project `CLAUDE.md` exists for **project-specific** conventions only.
 
 If a rule would apply to any project, it belongs in the protocol, not here. When you find such a rule sitting in a project CLAUDE.md, propose lifting it to the protocol and stripping the project-level copy.
+
+## Writing for the agent
+
+Applies to every document an agent consumes: `CLAUDE.md`, a skill, a README reached by a pointer.
+
+- **A pointer's wording decides when material loads.** A skill description or a CLAUDE.md line naming a doc is a trigger. Put the distinguishing word first, give one trigger per distinct case (synonyms are one case written twice) and cut what the body already says.
+- **Two costs.** Eager text costs context on every turn. Each skill or file the user must remember to reach for costs attention. Pay the second only where human judgement matters.
+- **Order by need.** In-file steps first, in-file reference second, a separate file behind a pointer last. Inline what every path needs and disclose what only some paths reach. Keep a concept's rules and caveats under one heading.
+- **End each step on a checkable condition.** "Every modified file accounted for" holds; "understanding reached" invites stopping early. Sharpen the condition before adding a step.
+- **One source of truth per meaning.** Do not restate what the environment already shows (scripts, config, `--help`). Keep what it cannot: the reason behind a choice, the unwritten convention, the gotcha.
+- **Delete no-ops.** If the agent already does it by default, the sentence changes nothing. Test by running the document without it. Delete the whole sentence.
+- **State the target behaviour.** A prohibition keeps the forbidden act in view. Use "never" for hard safety limits and say the wanted action everywhere else.
+- **Prefer one established word over a sentence.** A term the model already knows ("tight loop", "red") compresses a repeated explanation.
